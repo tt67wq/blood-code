@@ -56,7 +56,7 @@ pub fn engine_pump(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: 
 
 /// One turn, inline on the calling thread (UI 分时复用同一线程). Returns after
 /// TurnEnd so the UI can repaint between turns.
-fn run_one_turn(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, text: str, events: std.sync.Sink<shell.Msg>)
+priv fn run_one_turn(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, text: str, events: std.sync.Sink<shell.Msg>)
     needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, lua.LuaC, std.Unsafe, std.mem.Arena, GatewayConsole }
 {
     run_one_turn_with(mut t, mut messages, budget, text, events, { => () })
