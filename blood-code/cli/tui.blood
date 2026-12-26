@@ -59,8 +59,19 @@ pub fn engine_pump(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: 
 fn run_one_turn(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, text: str, events: std.sync.Sink<shell.Msg>)
     needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, lua.LuaC, std.Unsafe, std.mem.Arena, GatewayConsole }
 {
+    run_one_turn_with(mut t, mut messages, budget, text, events, { => () })
+}
+
+/// Same turn, with a repaint hook fired after every engine event: the --tui
+/// loop passes a closure that drains the inbox into the shell and flushes the
+/// frame, so streaming deltas reach the screen while run_turn is still running
+/// (single thread; LuaC never crosses a worker).
+fn run_one_turn_with(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, text: str, events: std.sync.Sink<shell.Msg>, repaint: () -> ())
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, lua.LuaC, std.Unsafe, std.mem.Arena, GatewayConsole }
+{
     {
         let _ = events.try_send(shell.Msg.TurnBegin)
+        repaint()
         let logged = try { t.log.append_user(t.turn, text)?
             true
         } catch {
@@ -73,7 +84,7 @@ fn run_one_turn(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64
         }
         messages.push(gateway.ChatMessage { role: "user", content: text.clone() })
         let settings = t.settings.clone()
-        let run: Option<TurnOutcome> = try { .Some(run_turn(settings, mut t, mut messages, budget, { ev => { let _ = events.try_send(msg_of(ev)) } })?) } catch {
+        let run: Option<TurnOutcome> = try { .Some(run_turn(settings, mut t, mut messages, budget, { ev => { let _ = events.try_send(msg_of(ev)); repaint() } })?) } catch {
             http.ClientError.Request { .. } => .None,
             http.ClientError.Response { .. } => .None,
             std.sys.IoError { .. } => .None,
@@ -96,6 +107,7 @@ fn run_one_turn(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64
             },
         }
         let _ = events.try_send(shell.Msg.TurnEnd)
+        repaint()
     }
 }
 
@@ -241,8 +253,17 @@ fn tui_run(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64) -> 
         rt.compact_rx()
         if quitting { break }
         if submitted is .Some(text) {
-            // 引擎在本线程内联跑一个回合；期间 UI 不重绘（回合事件先入队）
-            run_one_turn(mut t, mut messages, budget, text, sink)
+            // 引擎在本线程内联跑一个回合；每个引擎事件后回调重绘（真流式上屏）
+            run_one_turn_with(mut t, mut messages, budget, text, sink, { =>
+                loop {
+                    match inbox.try_recv() {
+                        .Ok(m) => { let _ = shell.apply(mut state, move m) },
+                        .Err(_) => break,
+                    }
+                }
+                let _ = rt.render(h.now(), { mut v => shell.draw(state, mut v) })
+                let _ = rt.flush(mut h)
+            })
             rt.mark_dirty()
         }
     }
