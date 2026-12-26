@@ -1,0 +1,359 @@
+namespace lua
+
+/// Host callback bridge: T-6 implements the real bridge; this signature is fixed.
+/// tools.call(name, args_json) -> result_json; errors also return JSON {"error": "..."}.
+@derive(Copy)
+pub struct Bridge {
+    pub call: fn(str, str) -> str,
+}
+
+pub struct RunResult {
+    pub ok: bool,
+    /// Lines accumulated by text(s) inside the script, joined by newlines.
+    pub text_output: str,
+    /// Lua error message when ok=false.
+    pub error: str,
+    /// JSON object snapshot of store/load values.
+    pub stored: str,
+}
+
+/// The script-facing globals as a Lua prelude instead of lua_CFunction
+/// callbacks: Blood stored closures cannot capture, so no C callback crosses
+/// the FFI (no allow_callbacks grant needed). text/store/load live in the
+/// prelude's upvalue table H; tools.call yields (name, args_json) through the
+/// coroutine and the Blood driver resumes it with bridge.call's JSON result.
+/// The prelude compiles the user chunk (mode "t" refuses bytecode) before
+/// nil-ing the loaders, and mirrors output through __fx_text/__fx_stored.
+/// shortcut: 无硬超时, M4 上 interrupt (Zig host uses a lua_sethook deadline).
+/// shortcut: store/load 是每次 run 新建的内存 map, 跨 run 持久化 M4 再做.
+/// shortcut: searchTools/describeTool 不做, M2 工具面只有固定名, M4 再上发现.
+priv const PRELUDE: str = r#"local builtin_load = load
+local H = {lines = {}, size = 0, dropped = false, store = {}}
+local function encode(v, seen)
+  local t = type(v)
+  if v == nil then return "null" end
+  if t == "boolean" then return tostring(v) end
+  if t == "number" then
+    if v ~= v or v == math.huge or v == -math.huge then return "null" end
+    if math.type(v) == "integer" then return string.format("%d", v) end
+    return string.format("%.17g", v)
+  end
+  if t == "string" then
+    local out = v:gsub('[%c"\\]', function(c)
+      local b = string.byte(c)
+      if c == '"' then return '\\"' end
+      if c == '\\' then return '\\\\' end
+      if b == 8 then return '\\b' end
+      if b == 9 then return '\\t' end
+      if b == 10 then return '\\n' end
+      if b == 12 then return '\\f' end
+      if b == 13 then return '\\r' end
+      return string.format('\\u%04x', b)
+    end)
+    return '"' .. out .. '"'
+  end
+  if t == "table" then
+    seen = seen or {}
+    if seen[v] then error("cannot encode cyclic table") end
+    seen[v] = true
+    local n = #v
+    local parts = {}
+    if n > 0 or next(v) == nil then
+      for i = 1, n do parts[i] = encode(v[i], seen) end
+      seen[v] = nil
+      return "[" .. table.concat(parts, ",") .. "]"
+    end
+    local keys = {}
+    for k in pairs(v) do
+      if type(k) ~= "string" then error("cannot encode non-string key") end
+      keys[#keys + 1] = k
+    end
+    table.sort(keys)
+    for i, k in ipairs(keys) do parts[i] = encode(k) .. ":" .. encode(v[k], seen) end
+    seen[v] = nil
+    return "{" .. table.concat(parts, ",") .. "}"
+  end
+  error("cannot encode " .. t)
+end
+local function decode(s)
+  local pos = 1
+  local function skip()
+    pos = s:find("[^ \t\r\n]", pos) or (#s + 1)
+  end
+  local function fail(msg) error("bad json at " .. pos .. ": " .. msg) end
+  local value
+  local function str()
+    pos = pos + 1
+    local out = {}
+    while true do
+      local c = s:sub(pos, pos)
+      if c == "" then fail("unterminated string") end
+      pos = pos + 1
+      if c == '"' then break end
+      if c == "\\" then
+        local e = s:sub(pos, pos)
+        pos = pos + 1
+        if e == "n" then out[#out + 1] = "\n"
+        elseif e == "t" then out[#out + 1] = "\t"
+        elseif e == "r" then out[#out + 1] = "\r"
+        elseif e == "b" then out[#out + 1] = "\b"
+        elseif e == "f" then out[#out + 1] = "\f"
+        elseif e == "u" then
+          local hex = s:sub(pos, pos + 3)
+          pos = pos + 4
+          local cp = tonumber(hex, 16)
+          if not cp then fail("bad unicode escape") end
+          out[#out + 1] = utf8.char(cp)
+        elseif e == '"' or e == "\\" or e == "/" then out[#out + 1] = e
+        else fail("bad escape") end
+      else
+        out[#out + 1] = c
+      end
+    end
+    return table.concat(out)
+  end
+  local function object()
+    pos = pos + 1
+    local o = {}
+    skip()
+    if s:sub(pos, pos) == "}" then pos = pos + 1 return o end
+    while true do
+      skip()
+      if s:sub(pos, pos) ~= '"' then fail("expected key") end
+      local k = str()
+      skip()
+      if s:sub(pos, pos) ~= ":" then fail("expected colon") end
+      pos = pos + 1
+      o[k] = value()
+      skip()
+      local c = s:sub(pos, pos)
+      pos = pos + 1
+      if c == "}" then return o end
+      if c ~= "," then fail("expected comma") end
+    end
+  end
+  local function array()
+    pos = pos + 1
+    local a = {}
+    skip()
+    if s:sub(pos, pos) == "]" then pos = pos + 1 return a end
+    while true do
+      a[#a + 1] = value()
+      skip()
+      local c = s:sub(pos, pos)
+      pos = pos + 1
+      if c == "]" then return a end
+      if c ~= "," then fail("expected comma") end
+    end
+  end
+  value = function()
+    skip()
+    local c = s:sub(pos, pos)
+    if c == '"' then return str() end
+    if c == "{" then return object() end
+    if c == "[" then return array() end
+    if s:sub(pos, pos + 3) == "true" then pos = pos + 4 return true end
+    if s:sub(pos, pos + 4) == "false" then pos = pos + 5 return false end
+    if s:sub(pos, pos + 3) == "null" then pos = pos + 4 return nil end
+    local num = s:match("^-?%d+%.?%d*[eE]?[-+]?%d*", pos)
+    if num and num ~= "" then
+      pos = pos + #num
+      local v = tonumber(num)
+      if v == nil then fail("bad number") end
+      return v
+    end
+    fail("unexpected character")
+  end
+  local v = value()
+  skip()
+  if pos <= #s then fail("trailing garbage") end
+  return v
+end
+local function render(v)
+  local ok, s = pcall(tostring, v)
+  if ok then return s end
+  return "<unprintable " .. type(v) .. ">"
+end
+function text(v)
+  if H.dropped then return false end
+  local s = render(v)
+  local room = 1048576 - H.size
+  local complete = true
+  if #s > room then
+    s = s:sub(1, room)
+    H.dropped = true
+    complete = false
+  end
+  H.lines[#H.lines + 1] = s
+  H.size = H.size + #s + 1
+  return complete
+end
+print = text
+function store(k, v)
+  assert(type(k) == "string", "store() key must be a string")
+  if v == nil then
+    H.store[k] = nil
+  else
+    H.store[k] = encode(v)
+  end
+end
+function load(k)
+  assert(type(k) == "string", "load() key must be a string")
+  local j = H.store[k]
+  if j == nil then return nil end
+  return decode(j)
+end
+tools = {}
+function tools.call(name, args)
+  assert(type(name) == "string", "tools.call requires a tool name")
+  local aj
+  if type(args) == "table" then aj = encode(args)
+  elseif type(args) == "string" then aj = args
+  else aj = "{}" end
+  local res = coroutine.yield(name, aj)
+  local ok, v = pcall(decode, res)
+  if ok then return v end
+  return res
+end
+-- Host-visible mirrors: the Blood driver reads these globals after the run
+-- (success or failure) instead of reaching into the prelude's upvalues.
+function __fx_text()
+  local s = table.concat(H.lines, "\n")
+  if H.dropped then s = s .. "\n[output truncated at 1MiB]" end
+  return s
+end
+function __fx_stored()
+  local keys = {}
+  for k in pairs(H.store) do keys[#keys + 1] = k end
+  table.sort(keys)
+  local parts = {}
+  for i, k in ipairs(keys) do parts[i] = encode(k) .. ":" .. H.store[k] end
+  return "{" .. table.concat(parts, ",") .. "}"
+end
+-- Compile the user chunk through the saved builtin ("t" refuses
+-- precompiled bytecode); the global load is already the store reader.
+local chunk, err = builtin_load(SCRIPT_SOURCE, "codemode.lua", "t")
+-- Sandbox: nil the base loaders and the never-opened library globals. io,
+-- os, package and debug were never opened; removing the loaders keeps the
+-- filesystem unreachable. The builtin load was already replaced above by
+-- the store reader load(k), so no chunk-loading load remains reachable.
+-- collectgarbage stays: it cannot escape.
+dofile, loadfile, loadstring, require = nil, nil, nil, nil
+io, os, package, debug = nil, nil, nil, nil
+if not chunk then error(err, 0) end return chunk()
+"#
+
+/// Reads one Lua stack string (idx) as an owned str; "" when not a string.
+priv fn stack_str(l: std.ffi.Ptr<u8>, idx: i32) -> str needs { LuaC, std.Unsafe, std.mem.Arena } {
+    let len = std.slice.new<u64>(1, 0)
+    let p = LuaC.tolstring(l, idx, mut len)
+    let .Some(ptr) = p else { return "" }
+    let n = len[0]
+    let bytes = std.slice.new<u8>(n, 0)
+    for i in 0..n {
+        bytes[i] = ptr.read_at(i)
+    }
+    return bytes.to_str() ?? ""
+}
+
+/// Reads the error object at the stack top. Strings/numbers come straight
+/// from lua_tolstring; anything else renders through luaL_tolstring so a
+/// hostile __tostring still yields a message (Zig captureErrorMessage).
+priv fn error_message(l: std.ffi.Ptr<u8>) -> str needs { LuaC, std.Unsafe, std.mem.Arena } {
+    let direct = stack_str(l, -1)
+    if direct.len() > 0 {
+        return direct
+    }
+    let len = std.slice.new<u64>(1, 0)
+    let p = LuaC.aux_tolstring(l, -1, mut len)
+    if p is .Some(_) {
+        let rendered = stack_str(l, -1)
+        LuaC.settop(l, -2)
+        return rendered
+    }
+    LuaC.settop(l, -2)
+    return "lua error (no message)"
+}
+
+/// Opens only the safe libraries, mirroring the Zig host's installGlobals:
+/// base, table, string, math, utf8, coroutine. io/os/package/debug are never
+/// opened; the prelude nils the base loaders afterwards.
+priv fn open_safe_libs(l: std.ffi.Ptr<u8>) needs { LuaC } {
+    LuaC.open_base(l)
+    LuaC.settop(l, -2)
+    LuaC.requiref(l, c"table", LuaC.open_table(), 1)
+    LuaC.settop(l, -2)
+    LuaC.requiref(l, c"string", LuaC.open_string(), 1)
+    LuaC.settop(l, -2)
+    LuaC.requiref(l, c"math", LuaC.open_math(), 1)
+    LuaC.settop(l, -2)
+    LuaC.requiref(l, c"utf8", LuaC.open_utf8(), 1)
+    LuaC.settop(l, -2)
+    LuaC.requiref(l, c"coroutine", LuaC.open_coroutine(), 1)
+    LuaC.settop(l, -2)
+}
+
+/// Calls one no-arg global helper (__fx_text / __fx_stored) on the main
+/// state and returns its string result. Runs under pcallk so a failure
+/// degrades to the fallback instead of aborting.
+priv fn read_mirror(l: std.ffi.Ptr<u8>, name: std.ffi.CStr, fallback: str) -> str needs { LuaC, std.Unsafe, std.mem.Arena } {
+    LuaC.getglobal(l, name)
+    if LuaC.pcallk(l, 0, 1, 0, 0, .None) != 0 {
+        LuaC.settop(l, -2)
+        return fallback.clone()
+    }
+    let s = stack_str(l, -1)
+    LuaC.settop(l, -2)
+    return s
+}
+
+/// Runs one script in a fresh lua_State: sandbox globals from the prelude,
+/// tools.call forwarded to bridge.call across coroutine yields. Globals
+/// never leak between runs (Zig host parity).
+pub fn run(script: str, bridge: Bridge) -> RunResult needs { LuaC, std.Unsafe, std.mem.Arena } {
+    let state = LuaC.newstate()
+    let .Some(l) = state else {
+        return RunResult { ok: false, text_output: "", error: "lua state allocation failed", stored: "{}" }
+    }
+    defer LuaC.close(l)
+    open_safe_libs(l)
+    // The script source travels as a global so the prelude stays a
+    // compile-time constant (no interpolation into Lua source).
+    LuaC.pushlstring(l, script)
+    LuaC.setglobal(l, c"SCRIPT_SOURCE")
+    // Create the coroutine first: lua_newthread pushes it on l's stack,
+    // anchoring it against GC; the prelude function loads above it and
+    // xmove carries only the function over.
+    let co = LuaC.newthread(l)
+    let prelude_src = PRELUDE
+    if LuaC.loadbufferx(l, prelude_src, c"=prelude", c"t") != 0 {
+        let msg = error_message(l)
+        return RunResult { ok: false, text_output: "", error: msg, stored: "{}" }
+    }
+    LuaC.xmove(l, co, 1)
+    let nres = std.slice.new<i32>(1, 0)
+    let first = LuaC.resume(co, .Some(l), 0, mut nres)
+    let status = loop (status: i32 = first) {
+        if status != 1 {
+            break status
+        }
+        // Yielded (name, args_json): forward to the bridge and resume.
+        let name = stack_str(co, -2)
+        let args = stack_str(co, -1)
+        LuaC.settop(co, -3)
+        let call = bridge.call
+        let result = call(name, args)
+        LuaC.pushlstring(co, result)
+        let next = LuaC.resume(co, .Some(l), 1, mut nres)
+        continue(next)
+    }
+    // Mirrors are globals on the shared main state, readable even after
+    // a script error, so partial text and stores survive a failed run.
+    let text_output = read_mirror(l, c"__fx_text", "")
+    let stored = read_mirror(l, c"__fx_stored", "{}")
+    if status != 0 {
+        let msg = error_message(co)
+        return RunResult { ok: false, text_output: text_output, error: msg, stored: stored }
+    }
+    return RunResult { ok: true, text_output: text_output, error: "", stored: stored }
+}

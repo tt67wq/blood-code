@@ -2,7 +2,7 @@ Package {
     name: "lua"
     version: "0.1.0"
     ffi: Ffi {
-        symbols: ["lua_*", "luaL_*", "@indirect"]
+        symbols: ["lua_*", "luaL_*", "luaopen_*", "@indirect", "@c_symbol"]
         common: Link {
             c_sources: [
                 "c/lapi.c", "c/lauxlib.c", "c/lbaselib.c", "c/lcode.c", "c/lcorolib.c",
