@@ -91,7 +91,7 @@ assert(loadstring == nil, "loadstring leaked")
 assert(require == nil, "require leaked")
 assert(package == nil, "package leaked")
 assert(debug == nil, "debug leaked")
-assert(type(load) == "function", "load must stay for the JSON decoder")
+assert(load == nil, "load leaked")
 text("sandboxed")
 "#, Bridge { call: fake_bridge })
         assert r.ok
@@ -124,5 +124,19 @@ test "text output truncates at 1MiB with marker" {
         assert r.text_output.contains("truncated")
         assert r.text_output.len() < 1100000
         assert r.text_output.len() > 1048576
+    }
+}
+
+test "string args pass through as raw json" {
+    provide { LuaC } {
+        let r = run(r#"
+local res = tools.call("echo", "{\"raw\":true}")
+text("raw=" .. tostring(res.echoed.raw))
+local res2 = tools.call("echo")
+assert(type(res2.echoed) == "table")
+text("empty-ok")
+"#, Bridge { call: fake_bridge })
+        assert r.ok
+        assert r.text_output == "raw=true\nempty-ok"
     }
 }
