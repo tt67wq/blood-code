@@ -24,6 +24,10 @@ pub struct Frame {
     pub turn: u64,
     pub item_type: str,
     pub text: str,
+    /// assistant tool-turn: raw JSON tool_calls array ("" for plain frames).
+    pub tool_calls_json: str = "",
+    /// tool_result frames: the originating tool_call id.
+    pub tool_call_id: str = "",
 }
 
 /// Append-only session log at <dir>/log.jsonl, fx v2 envelope subset for M1.
@@ -53,6 +57,28 @@ pub fn Log.append_assistant(mut l: Log, turn: u64, text: str) needs { std.sys.Fs
     l.emit("item", "\"turn\":${turn},\"type\":\"assistant\",\"data\":{\"text\":${std.json.encode(text)}}")?
 }
 
+/// Assistant tool-turn frame: empty text plus the raw tool_calls JSON array
+/// passed through verbatim (escaping stays with the producer, cli.tool_calls_array).
+pub fn Log.append_assistant_tools(mut l: Log, turn: u64, tool_calls_json: str) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    l.emit("item", "\"turn\":${turn},\"type\":\"assistant\",\"data\":{\"text\":\"\",\"tool_calls\":${tool_calls_json}}")?
+}
+
+/// Tool result frame for one tool_call: id + content, both JSON-escaped here.
+pub fn Log.append_tool_result(mut l: Log, turn: u64, tool_call_id: str, content: str) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    l.emit("item", "\"turn\":${turn},\"type\":\"tool_result\",\"data\":{\"tool_call_id\":${std.json.encode(tool_call_id)},\"content\":${std.json.encode(content)}}")?
+}
+
+/// Reopen an existing session log: full crc replay first (a corrupt line is
+/// rejected with its 1-based line number), then seq continues after the last frame.
+pub fn Log.open_existing(dir: str) -> Log needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, BadLine } {
+    let frames = replay("${dir}/log.jsonl")?
+    let seq = 0u64
+    for f in frames.view_of() {
+        if f.seq > seq { seq = f.seq }
+    }
+    return Log { dir: dir.clone(), seq: seq }
+}
+
 fn append_line(path: str, line: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     let fd = std.sys.Fs.open(path, .Append)?
     defer std.sys.Fs.close_quiet(fd)
@@ -64,20 +90,22 @@ pub fn replay(path: str) -> Vec<Frame> needs { std.sys.Fs } fails { std.sys.IoEr
     let bytes = std.sys.Fs.read_regular_bounded(path, 64_000_000u64)?
     let text = bytes.to_str()?
     let out = Vec.new<Frame>()
+    let line_no = 0u64
     for line in std.text.lines(text) {
+        line_no += 1u64
         if line.len() == 0 { continue }
-        let payload = check_line(line)?
+        let payload = try { check_line(line)? } catch { BadLine {} => fail BadLine { line: line_no } }
         let cur = std.json.Cursor.new(payload)
-        let kind = try { cur.field("kind")?.as_str()? } catch { _ => fail BadLine {} }
-        let seq = try { cur.field("seq")?.as_u64()? } catch { _ => fail BadLine {} }
-        let turn_opt = try { cur.get_field("turn")? } catch { _ => fail BadLine {} }
+        let kind = try { cur.field("kind")?.as_str()? } catch { _ => fail BadLine { line: line_no } }
+        let seq = try { cur.field("seq")?.as_u64()? } catch { _ => fail BadLine { line: line_no } }
+        let turn_opt = try { cur.get_field("turn")? } catch { _ => fail BadLine { line: line_no } }
         let turn = match turn_opt {
-            .Some(c) => try { c.as_u64()? } catch { _ => fail BadLine {} },
+            .Some(c) => try { c.as_u64()? } catch { _ => fail BadLine { line: line_no } },
             .None => 0u64,
         }
-        let type_opt = try { cur.get_field("type")? } catch { _ => fail BadLine {} }
+        let type_opt = try { cur.get_field("type")? } catch { _ => fail BadLine { line: line_no } }
         let item_type = match type_opt {
-            .Some(c) => try { c.as_str()? } catch { _ => fail BadLine {} },
+            .Some(c) => try { c.as_str()? } catch { _ => fail BadLine { line: line_no } },
             .None => "",
         }
         let text_val = try {
@@ -87,12 +115,28 @@ pub fn replay(path: str) -> Vec<Frame> needs { std.sys.Fs } fails { std.sys.IoEr
                 .None => "",
             }
         } catch { _ => "" }
-        out.push(Frame { kind: kind, seq: seq, turn: turn, item_type: item_type, text: text_val })
+        let tool_calls_json = try {
+            let d = cur.field("data")?
+            match d.get_field("tool_calls")? {
+                .Some(t) => std.text.from_utf8_slice(t.raw()?)?,
+                .None => "",
+            }
+        } catch { _ => "" }
+        let tool_call_id = try { cur.field("data")?.field("tool_call_id")?.as_str()? } catch { _ => "" }
+        let content = if item_type == "tool_result" {
+            try { cur.field("data")?.field("content")?.as_str()? } catch { _ => "" }
+        } else { "" }
+        let frame_text = if item_type == "tool_result" { content } else { text_val }
+        out.push(Frame { kind: kind, seq: seq, turn: turn, item_type: item_type, text: frame_text, tool_calls_json: tool_calls_json, tool_call_id: tool_call_id })
     }
     return out
 }
 
-pub struct BadLine {}
+/// A log line failed crc/format validation; line is its 1-based position.
+@derive(Copy)
+pub struct BadLine {
+    pub line: u64,
+}
 
 /// One line must end with ,"crc":"xxxxxxxx"} and the crc must match.
 /// Returns the sealed JSON object: payload (unterminated prefix, no trailing
@@ -100,15 +144,15 @@ pub struct BadLine {}
 fn check_line(line: str) -> str fails { BadLine } {
     // ,"crc":" = 8 chars, 8 hex digits, "} = 2 chars → 18 total
     let n = line.len()
-    if n < 18u64 { fail BadLine {} }
+    if n < 18u64 { fail BadLine { line: 0u64 } }
     let payload_len = n - 18u64
     let suffix = line[payload_len..n]
-    if !std.text.starts_with(suffix, ",\"crc\":\"") { fail BadLine {} }
-    if !std.text.ends_with(suffix, "\"}") { fail BadLine {} }
+    if !std.text.starts_with(suffix, ",\"crc\":\"") { fail BadLine { line: 0u64 } }
+    if !std.text.ends_with(suffix, "\"}") { fail BadLine { line: 0u64 } }
     let payload = line[0u64..payload_len].clone()
     let hex = suffix[8u64..16u64]
-    let stored = try { std.num.parse_u64_radix(hex, 16u8)? } catch { _ => fail BadLine {} }
-    if payload_crc(payload).to_u64() != stored { fail BadLine {} }
+    let stored = try { std.num.parse_u64_radix(hex, 16u8)? } catch { _ => fail BadLine { line: 0u64 } }
+    if payload_crc(payload).to_u64() != stored { fail BadLine { line: 0u64 } }
     let sealed = payload.clone()
     sealed.push("}")
     return sealed

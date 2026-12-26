@@ -170,20 +170,26 @@ test "prepare_resume with a missing id fails BadArgs" {
             false
         } catch {
             cli.BadArgs { .. } => true,
-            _ => false,
+            cli.NoMessage { .. } => false,
+            config.MissingSettings { .. } => false,
+            config.BadSettings { .. } => false,
+            std.sys.IoError { .. } => false,
+            std.Malformed { .. } => false,
+            std.json.Bad { .. } => false,
+            session.BadLine { .. } => false,
         }
         assert hit
     }
 }
 
 test "argv parsing routes --resume and --list" {
-    let a = cli.parse_args(["--resume", "abc", "hello"])
+    let a = cli.parse_args(["--resume", "abc", "hello"])?
     assert a.mode == "resume"
     assert a.id == "abc"
     assert a.message == "hello"
-    let b = cli.parse_args(["--list"])
+    let b = cli.parse_args(["--list"])?
     assert b.mode == "list"
-    let c = cli.parse_args(["plain question"])
+    let c = cli.parse_args(["plain question"])?
     assert c.mode == "ask"
     assert c.message == "plain question"
     let bad = try { let _ = cli.parse_args(["--resume", "abc"])?

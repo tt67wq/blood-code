@@ -1,0 +1,176 @@
+namespace cli
+
+/// Bad command line (e.g. --resume without id/message, unknown flag).
+pub struct BadArgs {
+    pub why: str,
+}
+
+/// Parsed argv: mode is "ask" | "resume" | "list".
+pub struct Args {
+    pub mode: str,
+    pub id: str = "",
+    pub message: str = "",
+}
+
+pub fn parse_args(args: [str]) -> Args fails { BadArgs } {
+    if args.len() == 0u64 { fail BadArgs { why: "usage: blood-code \"一句话\" | --resume <id> \"一句话\" | --list" } }
+    let first = args[0]
+    if first == "--list" {
+        return Args { mode: "list" }
+    }
+    if first == "--resume" {
+        if args.len() < 3u64 { fail BadArgs { why: "--resume needs <id> and a message" } }
+        return Args { mode: "resume", id: args[1].clone(), message: args[2].clone() }
+    }
+    if first.starts_with("--") { fail BadArgs { why: "unknown flag: ${first}" } }
+    return Args { mode: "ask", message: first.clone() }
+}
+
+/// Session directory for an id under the v2 root.
+pub fn resume_dir(home: str, id: str) -> str {
+    "${sessions_dir(home)}/${id}"
+}
+
+/// Rebuild the chat history from a session log: user / assistant (with
+/// tool_calls) / tool messages in frame order; session_created and unknown
+/// item types are skipped (forward compatible). Lives in cli because the
+/// message type is gateway.ChatMessage and session must not depend on gateway.
+pub fn history(path: str) -> Vec<gateway.ChatMessage> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, session.BadLine } {
+    let frames = session.replay(path)?
+    let out = Vec.new<gateway.ChatMessage>()
+    for f in frames.view_of() {
+        if f.kind != "item" { continue }
+        if f.item_type == "user" {
+            out.push(gateway.ChatMessage { role: "user", content: f.text.clone() })
+        } else if f.item_type == "assistant" {
+            out.push(gateway.ChatMessage { role: "assistant", content: f.text.clone(), tool_calls_json: f.tool_calls_json.clone() })
+        } else if f.item_type == "tool_result" {
+            out.push(gateway.ChatMessage { role: "tool", content: f.text.clone(), tool_call_id: f.tool_call_id.clone() })
+        }
+    }
+    return out
+}
+
+/// Everything ask_resume() needs before the network call: crc-verified
+/// reopen, prior history, continued turn number, user frame already appended.
+pub fn prepare_resume(id: str, args: [str]) -> Turn
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock }
+    fails { NoMessage, BadArgs, config.MissingSettings, config.BadSettings, std.sys.IoError, std.Malformed, std.json.Bad, session.BadLine }
+{
+    let msg = user_message(args)?
+    let settings = config.load()?
+    let home = std.sys.Env.var_non_empty("HOME") ?? ""
+    let dir = resume_dir(home, id)
+    if !std.sys.Fs.exists("${dir}/log.jsonl")? {
+        fail BadArgs { why: "no such session: ${id}" }
+    }
+    let hist = history("${dir}/log.jsonl")?
+    let log = session.Log.open_existing(dir)?
+    let frames = session.replay("${dir}/log.jsonl")?
+    let last_turn = 0u64
+    for f in frames.view_of() {
+        if f.turn > last_turn { last_turn = f.turn }
+    }
+    let turn = last_turn + 1u64
+    log.append_user(turn, msg)?
+    return Turn { msg: msg, settings: settings, home: home, id: id.clone(), dir: dir, log: log, turn: turn, history: hist }
+}
+
+/// One row of --list: session id, log mtime (ns), first user text preview.
+pub struct SessionInfo {
+    pub id: str,
+    pub mtime_ns: i64,
+    pub preview: str,
+}
+
+/// First `limit` characters of s (character-safe, never splits utf8).
+pub fn preview_n(s: str, limit: u64) -> str {
+    let at = 0u64
+    let n = 0u64
+    while at < s.len() && n < limit {
+        let d = std.text.decode_char(s, at)
+        at += d.len
+        n += 1u64
+    }
+    return s[0u64..at].clone()
+}
+
+/// --list preview: first 60 characters of the first user text.
+pub fn preview_of(s: str) -> str {
+    preview_n(s, 60u64)
+}
+
+fn first_user_text(path: str) -> str needs { std.sys.Fs } {
+    // A corrupt/unreadable log yields an empty preview; --list must not die on it.
+    let frames = try { session.replay(path)? } catch {
+        session.BadLine { .. } => return "",
+        std.sys.IoError { .. } => return "",
+        std.Malformed { .. } => return "",
+    }
+    for f in frames.view_of() {
+        if f.kind == "item" && f.item_type == "user" {
+            return f.text.clone()
+        }
+    }
+    return ""
+}
+
+/// Scan the v2 root: every session dir with a log, newest mtime first.
+pub fn recent_sessions(home: str) -> Vec<SessionInfo> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let root = sessions_dir(home)
+    let out = Vec.new<SessionInfo>()
+    if !std.sys.Fs.exists(root)? { return out }
+    for e in std.sys.Fs.list(root)? {
+        match e.kind {
+            .Dir => (),
+            _ => continue,
+        }
+        let path = "${root}/${e.name}/log.jsonl"
+        if !std.sys.Fs.exists(path)? { continue }
+        let st = std.sys.Fs.stat(path)?
+        out.push(SessionInfo { id: e.name.clone(), mtime_ns: st.modified.ns, preview: preview_of(first_user_text(path)) })
+    }
+    // Newest first; equal mtimes (e.g. SimFs) fall back to the id, which is
+    // the creation-time ns in hex, so a later session still sorts first.
+    out.sort_by({ a, b =>
+        if a.mtime_ns > b.mtime_ns { .Less } else if a.mtime_ns < b.mtime_ns { .Greater }
+        else if a.id > b.id { .Less } else if a.id < b.id { .Greater } else { .Equal }
+    })
+    return out
+}
+
+/// Render at most 20 rows (newest first) as a fixed-width stdout table.
+pub fn session_rows(entries: [SessionInfo]) -> Vec<str> {
+    let rows = Vec.new<str>()
+    let n = std.num.min(entries.len(), 20u64)
+    for i in 0..n {
+        let e = entries[i]
+        rows.push("${pad_right(e.id, 18u64)}  ${pad_right(mtime_text(e.mtime_ns), 20u64)}  ${e.preview}")
+    }
+    return rows
+}
+
+fn pad_right(s: str, width: u64) -> str {
+    let out = s.clone()
+    while out.len() < width {
+        out.push(" ")
+    }
+    return out
+}
+
+fn mtime_text(ns: i64) -> str {
+    let dt = std.time.utc(std.time.Timestamp { ns: ns })
+    return "${std.time.format_date(dt.date)} ${std.time.format_time(dt.time)}"
+}
+
+/// --list: table of the 20 most recent sessions on stdout, exit 0.
+pub fn list_sessions() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let home = std.sys.Env.var_non_empty("HOME") ?? ""
+    let entries = recent_sessions(home)?
+    std.sys.Stdio.write_out("${pad_right("ID", 18u64)}  ${pad_right("MTIME (UTC)", 20u64)}  FIRST USER MESSAGE\n")?
+    for row in session_rows(entries.view_of()) {
+        std.sys.Stdio.write_out("${row}\n")?
+    }
+    return 0
+}
+

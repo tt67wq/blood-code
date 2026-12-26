@@ -54,6 +54,10 @@ pub struct Turn {
     pub id: str,
     pub dir: str,
     pub log: session.Log,
+    /// 1 for a fresh session; last_turn + 1 when resumed.
+    pub turn: u64 = 1,
+    /// Prior chat messages on resume (empty for a fresh session).
+    pub history: Vec<gateway.ChatMessage> = Vec.new(),
 }
 
 pub fn prepare_turn(args: [str]) -> Turn
@@ -73,18 +77,47 @@ pub fn prepare_turn(args: [str]) -> Turn
 /// MAX_ROUNDS model<->sandbox rounds. A tool turn runs lua.run_with the real
 /// bridge (bridge.dispatch) and feeds each result back as a role:"tool"
 /// message; sandbox errors go back as text so the model can self-correct.
-/// The final text round streams to stdout. shortcut: session 落盘沿用
-/// record_turn 的 user+assistant 两帧, 工具轮帧 M3 再补.
+/// Every round is persisted: assistant tool_calls frames, tool_result frames,
+/// and the final assistant text frame (T-8; the M2 two-frame shortcut is gone).
 pub fn ask(args: [str]) -> u8
     needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, lua.LuaC, std.Unsafe, std.mem.Arena }
     fails { NoMessage, config.MissingSettings, config.BadSettings, std.sys.IoError, std.Malformed, std.json.Bad, http.ClientError }
 {
     let t = prepare_turn(args)?
-    let ctx = turn_context(std.sys.Env.var("PWD") ?? "", os_name(), today_utc(), git_branch())
-    let system = "${SYSTEM_PROMPT}${ctx}"
     let messages = Vec.new<gateway.ChatMessage>()
-    messages.push(gateway.ChatMessage { role: "system", content: system })
-    messages.push(gateway.ChatMessage { role: "user", content: t.msg })
+    messages.push(gateway.ChatMessage { role: "system", content: system_prompt() })
+    messages.push(gateway.ChatMessage { role: "user", content: t.msg.clone() })
+    return run_rounds(mut t, mut messages)?
+}
+
+/// Resume: crc-verified reopen, prior history ahead of the new user message,
+/// turn number continued; this turn's user/tool/assistant frames all persist.
+pub fn ask_resume(id: str, args: [str]) -> u8
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, lua.LuaC, std.Unsafe, std.mem.Arena }
+    fails { NoMessage, BadArgs, config.MissingSettings, config.BadSettings, std.sys.IoError, std.Malformed, std.json.Bad, http.ClientError, session.BadLine }
+{
+    let t = prepare_resume(id, args)?
+    let messages = Vec.new<gateway.ChatMessage>()
+    messages.push(gateway.ChatMessage { role: "system", content: system_prompt() })
+    for m in t.history.view_of() {
+        messages.push(gateway.ChatMessage { role: m.role.clone(), content: m.content.clone(), tool_calls_json: m.tool_calls_json.clone(), tool_call_id: m.tool_call_id.clone() })
+    }
+    messages.push(gateway.ChatMessage { role: "user", content: t.msg.clone() })
+    return run_rounds(mut t, mut messages)?
+}
+
+/// System prompt plus the best-effort runtime turn context.
+fn system_prompt() -> str needs { std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Fs } {
+    let ctx = turn_context(std.sys.Env.var("PWD") ?? "", os_name(), today_utc(), git_branch())
+    return "${SYSTEM_PROMPT}${ctx}"
+}
+
+/// The shared model<->sandbox round loop; writes every tool-turn frame and
+/// the final assistant frame under t.turn, then reports the exit status.
+fn run_rounds(mut t: Turn, mut messages: Vec<gateway.ChatMessage>) -> u8
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, lua.LuaC, std.Unsafe, std.mem.Arena }
+    fails { std.sys.IoError, std.Malformed, http.ClientError }
+{
     let final_text = ""
     let done = false
     for round in 0..MAX_ROUNDS {
@@ -94,14 +127,17 @@ pub fn ask(args: [str]) -> u8
             final_text = reply.text
             break
         }
-        messages.push(gateway.ChatMessage { role: "assistant", content: "", tool_calls_json: tool_calls_array(reply.tool_calls.view_of()) })
+        let calls_json = tool_calls_array(reply.tool_calls.view_of())
+        messages.push(gateway.ChatMessage { role: "assistant", content: "", tool_calls_json: calls_json.clone() })
+        t.log.append_assistant_tools(t.turn, calls_json)?
         for call in reply.tool_calls.view_of() {
             let result = run_tool_call(call)
-            messages.push(gateway.ChatMessage { role: "tool", content: result, tool_call_id: call.id.clone() })
+            messages.push(gateway.ChatMessage { role: "tool", content: result.clone(), tool_call_id: call.id.clone() })
+            t.log.append_tool_result(t.turn, call.id, result)?
         }
     }
     std.sys.Stdio.write_out("\n")?
-    t.log.append_assistant(1u64, final_text)?
+    t.log.append_assistant(t.turn, final_text)?
     if !done {
         std.sys.Stdio.eprintln("warning: stream ended without [DONE]; partial reply saved to ${t.dir}/log.jsonl")
         return 1
@@ -150,12 +186,35 @@ fn os_name() -> str {
     }
 }
 
+/// argv -> mode: plain message asks fresh, --resume continues, --list lists.
+fn dispatch(args: [str]) -> u8
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, lua.LuaC, std.Unsafe, std.mem.Arena }
+    fails { NoMessage, BadArgs, config.MissingSettings, config.BadSettings, std.sys.IoError, std.Malformed, std.json.Bad, http.ClientError, session.BadLine }
+{
+    let a = parse_args(args)?
+    if a.mode == "list" {
+        return list_sessions()?
+    }
+    if a.mode == "resume" {
+        return ask_resume(a.id, [a.message])?
+    }
+    return ask([a.message])?
+}
+
 pub fn main() -> u8 {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena } {
-        try { ask(std.os.args())? } catch {
+        try { dispatch(std.os.args())? } catch {
             NoMessage {} => {
-                std.sys.Stdio.eprintln("usage: blood-code \"一句话\"")
+                std.sys.Stdio.eprintln("usage: blood-code \"一句话\" | --resume <id> \"一句话\" | --list")
                 2
+            },
+            BadArgs { why } => {
+                std.sys.Stdio.eprintln("bad arguments: ${why}")
+                2
+            },
+            session.BadLine { line } => {
+                std.sys.Stdio.eprintln("session log corrupt at line ${line}; refusing to resume")
+                1
             },
             config.MissingSettings { path } => {
                 std.sys.Stdio.eprintln(missing_settings_hint(path))

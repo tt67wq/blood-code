@@ -91,10 +91,10 @@ test "open_existing continues seq after replay" {
         let log2 = session.Log.open_existing("/s/v2/reopen")?
         log2.append_user(2, "again")?
         let frames = session.replay("/s/v2/reopen/log.jsonl")?
-        assert frames.len() == 5
+        assert frames.len() == 4
         assert frames[3].seq == 4
+        assert frames[3].turn == 2
         assert frames[3].text == "again"
-        assert frames[4].seq == 5
     }
 }
 
@@ -110,7 +110,8 @@ test "open_existing rejects a corrupt line with its line number" {
             ""
         } catch {
             session.BadLine { line } => "line ${line}",
-            _ => "wrong error",
+            std.sys.IoError { .. } => "io error",
+            std.Malformed { .. } => "malformed",
         }
         assert why == "line 2"
     }
