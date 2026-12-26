@@ -1,0 +1,26 @@
+namespace lua
+
+test "lua runs return 40 + 2 and yields 42" {
+    provide { LuaC } {
+        let state = LuaC.newstate()
+        assert state is .Some(_)
+        let .Some(l) = state else { return }
+        defer LuaC.close(l)
+        LuaC.openlibs(l)
+        assert LuaC.loadstring(l, c"return 40 + 2") == 0
+        assert LuaC.pcallk(l, 0, 1, 0, 0, .None) == 0
+        assert LuaC.gettop(l) == 1
+        assert LuaC.tointeger(l, -1, .None) == 42
+    }
+}
+
+test "lua syntax error reports nonzero load status" {
+    provide { LuaC } {
+        let state = LuaC.newstate()
+        assert state is .Some(_)
+        let .Some(l) = state else { return }
+        defer LuaC.close(l)
+        LuaC.openlibs(l)
+        assert LuaC.loadstring(l, c"return 40 +") != 0
+    }
+}

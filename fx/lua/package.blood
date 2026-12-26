@@ -1,0 +1,20 @@
+Package {
+    name: "lua"
+    version: "0.1.0"
+    ffi: Ffi {
+        symbols: ["lua_*", "luaL_*", "@indirect"]
+        common: Link {
+            c_sources: [
+                "c/lapi.c", "c/lauxlib.c", "c/lbaselib.c", "c/lcode.c", "c/lcorolib.c",
+                "c/lctype.c", "c/ldblib.c", "c/ldebug.c", "c/ldo.c", "c/ldump.c",
+                "c/lfunc.c", "c/lgc.c", "c/linit.c", "c/liolib.c", "c/llex.c",
+                "c/lmathlib.c", "c/lmem.c", "c/loadlib.c", "c/lobject.c", "c/lopcodes.c",
+                "c/loslib.c", "c/lparser.c", "c/lstate.c", "c/lstring.c", "c/lstrlib.c",
+                "c/ltable.c", "c/ltablib.c", "c/ltm.c", "c/lundump.c", "c/lutf8lib.c",
+                "c/lvm.c", "c/lzio.c",
+            ]
+            include_dirs: ["c"]
+            c_flags: ["-DLUA_USE_POSIX"]
+        }
+    }
+}

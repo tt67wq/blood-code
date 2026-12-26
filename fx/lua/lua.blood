@@ -1,0 +1,15 @@
+namespace lua
+
+/// Minimal spike surface: enough C API to load and run a chunk that returns
+/// one integer. lua_pcall is a C macro, so bind lua_pcallk with ctx=0, k=NULL.
+/// luaL_newstate brings Lua's own realloc-based allocator (lauxlib.c l_alloc).
+/// The full codemode host grows this list in M4.
+pub extern service LuaC {
+    fn newstate() -> Option<std.ffi.Ptr<u8>> = "luaL_newstate";
+    fn close(l: std.ffi.Ptr<u8>) = "lua_close";
+    fn openlibs(l: std.ffi.Ptr<u8>) = "luaL_openlibs";
+    fn loadstring(l: std.ffi.Ptr<u8>, s: std.ffi.CStr) -> i32 = "luaL_loadstring";
+    fn pcallk(l: std.ffi.Ptr<u8>, nargs: i32, nresults: i32, errfunc: i32, ctx: u64, k: Option<std.ffi.Ptr<u8>>) -> i32 = "lua_pcallk";
+    fn tointeger(l: std.ffi.Ptr<u8>, idx: i32, isnum: Option<std.ffi.MutPtr<i32>>) -> i64 = "lua_tointegerx";
+    fn gettop(l: std.ffi.Ptr<u8>) -> i32 = "lua_gettop";
+}

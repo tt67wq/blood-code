@@ -172,7 +172,8 @@ blood new fx --workspace
 
 ## 8. 待办与缺口的活页（自用中随手记）
 
-- [ ] M0 三个 spike 未跑
+- [x] spike 1 完成（2026-12-26）：fx/lua 包，32 个 C 文件 + 7 个符号绑定，2 测试通过、lint 0 findings。注意：lua_pcall 是宏，绑 lua_pcallk；分配器用 luaL_newstate 自带，lua_newstate(NULL) 会段错误
+- [ ] spike 2（http.tls + SSE）、spike 3（tui）未跑
 - [ ] 夹具未录
 - [ ] pkg/tui 帧率是否够用：M0 spike 3 验证
 - [ ] http.tls 对真实网关握手：M0 spike 2 验证
