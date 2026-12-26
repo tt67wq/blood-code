@@ -20,3 +20,13 @@ test "log writes and replays envelopes in order" {
         assert frames[1].kind == "item"
     }
 }
+
+test "every sealed line is valid JSON as a whole (fixture parity)" {
+    let line = session.seal("{\"v\":1,\"seq\":1,\"kind\":\"item\"}")
+    // whole line must decode; extra closing brace before ,"crc" breaks this
+    let cur = std.json.Cursor.new(line)
+    let kind = cur.field("kind")?.as_str()?
+    assert kind == "item"
+    let crc = cur.field("crc")?.as_str()?
+    assert crc.len() == 8u64
+}
