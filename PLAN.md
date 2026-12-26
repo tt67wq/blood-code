@@ -130,7 +130,7 @@ blood new fx --workspace
 - gateway：请求编码 → http.tls 发送 → SSE 逐事件解码 → 文本增量回调。
   报文以 fixtures 为准，先只支持文本，无工具。
 - session：新会话写 ~/.blood-code/sessions/<id>/session.json（格式对照夹具），追加消息。
-- CLI：`fx "一句话"` 流式打印回复后退出；会话写 ~/.blood-code/sessions/。
+- CLI：`blood-code "一句话"` 流式打印回复后退出；会话写 ~/.blood-code/sessions/。（新 agent 名暂定 blood-code，与仓库/配置根一致；要改名说一声）
 
 验收：真实对话一轮成功；session.json 与 Zig 版同构（字段级对照夹具）。
 
@@ -175,10 +175,10 @@ blood new fx --workspace
 模型只见一个工具，提示词就是全部的"工具说明书"。骨架五段，按需填肉：
 
 ```
-你是 fx，一个跑在用户终端里的本地 coding agent。
+你是 blood-code，一个跑在用户终端里的本地 coding agent，用 Blood 语言写成。
 
 [1. 身份与环境]
-- 工作目录、OS、日期、git 分支由运行时注入（<fx-turn-context> 块）。
+- 工作目录、OS、日期、git 分支由运行时注入（<blood-code-turn-context> 块）。
 - 始终用中文回复，结论先行，白话，不堆术语。
 
 [2. 唯一工具 codemode]
