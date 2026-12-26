@@ -251,7 +251,7 @@ pub fn draw(s: State, mut v: tui.View<Msg>) {
             },
         )
         v.text(
-            "${phase_label(s.phase)} · Enter 发送 · Esc 清空 · PageUp/PageDown 滚动 · q 空输入退出 · Ctrl+C 退出",
+            "${phase_label(s.phase)} · Enter 发送 · Esc 清空 · PageUp/Down 滚动 · q 退出 · Ctrl+C 退出",
             tui.TextOptions { dim: true },
         )
     }
