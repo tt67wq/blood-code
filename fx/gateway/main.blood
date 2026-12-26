@@ -9,6 +9,7 @@ pub struct Reply {
     pub text: str,
     pub events: u64,
     pub done: bool,
+    pub tool_calls: Vec<ToolCall> = Vec.new(),
 }
 
 /// Encode the chat-completions request body: {"model":..,"messages":[..],"stream":true}.
@@ -31,6 +32,47 @@ pub fn request_body(model: str, messages: [ChatMessage]) -> str fails { std.Malf
     }
     body.push_str("]}")
     body.to_str()?
+}
+
+/// One complete tool call accumulated from SSE tool_calls deltas.
+pub struct ToolCall {
+    pub id: str,
+    pub name: str,
+    pub arguments: str,
+}
+
+/// Fold state for one streamed round: text plus tool_calls under assembly.
+/// Keys of the pending map are the wire "index" values as decimal strings.
+pub struct ChunkAcc {
+    pub text: str,
+    pub ids: Map<str, str>,
+    pub names: Map<str, str>,
+    pub args: Map<str, str>,
+    pub order: Vec<str>,
+}
+
+pub fn acc_new() -> ChunkAcc {
+    ChunkAcc { text: "", ids: Map.new(), names: Map.new(), args: Map.new(), order: Vec.new() }
+}
+
+/// Fold one SSE data JSON chunk into acc. Empty-choices usage tails, role-only
+/// openers, finish chunks and malformed data are no-ops. Returns the text
+/// delta ("" when none) so the caller can stream it live.
+pub fn acc_apply(mut acc: ChunkAcc, data: str) -> str {
+    // red stub: not implemented
+    return ""
+}
+
+/// Finish assembly: tool calls in first-seen index order.
+pub fn acc_calls(acc: ChunkAcc) -> Vec<ToolCall> {
+    // red stub: not implemented
+    return Vec.new()
+}
+
+/// Request body with the codemode tools array (fixture tool_turn_request.json).
+pub fn request_body_tools(model: str, messages: [ChatMessage], tool_description: str) -> str fails { std.Malformed } {
+    // red stub: plain body without tools
+    return request_body(model, messages)?
 }
 
 /// Parse one SSE data JSON chunk and return its text delta ("" when there is none).
