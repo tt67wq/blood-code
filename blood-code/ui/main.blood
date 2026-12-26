@@ -1,0 +1,64 @@
+namespace shell
+
+// T-12 red stubs: shapes exist, behavior unimplemented so the tests fail.
+
+pub enum Msg {
+    User { text: str },
+    Delta { text: str },
+    ToolStart { name: str, id: str },
+    ToolDone { id: str, result: str },
+    Compacted { summary: str },
+    Warning { text: str },
+}
+
+pub enum RowKind { User, Assistant, Tool, Compact, Warn }
+
+@derive(Copy)
+pub enum Phase { Idle, Streaming, ToolRunning }
+
+pub struct Row {
+    pub kind: RowKind,
+    pub text: str,
+    pub tool_id: str,
+    pub done: bool,
+}
+
+pub struct State {
+    pub rows: Vec<Row>,
+    pub composer: tui.TextInputState,
+    pub phase: Phase,
+    pub follow: bool,
+    pub scroll: u64,
+    pub view_h: u64,
+    pub cols: u16,
+    pub submitted: Vec<str>,
+}
+
+pub fn State.new(cols: u16, view_h: u64) -> State {
+    State {
+        rows: Vec.new<Row>(),
+        composer: tui.TextInputState.single_line(),
+        phase: .Idle,
+        follow: true,
+        scroll: 0u64,
+        view_h,
+        cols,
+        submitted: Vec.new<str>(),
+    }
+}
+
+pub fn preview(result: str) -> str { "" }
+
+pub fn apply(mut s: State, move msg: Msg) -> tui.Action { .None }
+
+pub fn total_lines(s: State) -> u64 { 0u64 }
+
+pub fn max_scroll(s: State) -> u64 { 0u64 }
+
+pub fn page_up(mut s: State) {}
+
+pub fn page_down(mut s: State) {}
+
+pub fn handle_key(mut s: State, ev: terminal.Event, on_submit: str -> ()) -> tui.Action { .None }
+
+pub fn draw(s: State, mut v: tui.View<Msg>) {}

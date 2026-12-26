@@ -1,0 +1,5 @@
+namespace shell
+
+pub fn demo_msgs() -> Vec<Msg> { Vec.new<Msg>() }
+
+pub fn demo_main() -> u8 { 1u8 }
