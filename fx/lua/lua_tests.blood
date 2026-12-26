@@ -24,3 +24,105 @@ test "lua syntax error reports nonzero load status" {
         assert LuaC.loadstring(l, c"return 40 +") != 0
     }
 }
+
+priv fn fake_bridge(name: str, args_json: str) -> str {
+    if name == "echo" {
+        return "{\"echoed\":${args_json}}"
+    }
+    return "{\"error\":\"unknown tool: ${name}\"}"
+}
+
+test "run ok without output for return chunk" {
+    provide { LuaC } {
+        let r = run("return 40+2", Bridge { call: fake_bridge })
+        assert r.ok
+        assert r.text_output == ""
+        assert r.error == ""
+        assert r.stored == "{}"
+    }
+}
+
+test "text accumulates lines in order" {
+    provide { LuaC } {
+        let r = run("text('a') text('b') text(42)", Bridge { call: fake_bridge })
+        assert r.ok
+        assert r.text_output == "a\nb\n42"
+    }
+}
+
+test "tools.call forwards name and json args to bridge" {
+    provide { LuaC } {
+        let r = run(r#"
+local res = tools.call("echo", {x = 1, s = "hi"})
+assert(type(res) == "table")
+text("x=" .. res.echoed.x .. " s=" .. res.echoed.s)
+local err = tools.call("nope", {})
+text("err=" .. err.error)
+"#, Bridge { call: fake_bridge })
+        assert r.ok
+        assert r.text_output == "x=1 s=hi\nerr=unknown tool: nope"
+    }
+}
+
+test "store and load roundtrip with snapshot" {
+    provide { LuaC } {
+        let r = run(r#"
+store("k", {n = 7, s = "v"})
+local v = load("k")
+text("n=" .. v.n .. " s=" .. v.s)
+text("missing=" .. tostring(load("zzz")))
+"#, Bridge { call: fake_bridge })
+        assert r.ok
+        assert r.text_output == "n=7 s=v\nmissing=nil"
+        assert r.stored.contains("\"k\"")
+        assert r.stored.contains("\"n\":7")
+        assert r.stored.contains("\"s\":\"v\"")
+    }
+}
+
+test "io os and loaders are disabled" {
+    provide { LuaC } {
+        let r = run(r#"
+assert(io == nil, "io leaked")
+assert(os == nil, "os leaked")
+assert(dofile == nil, "dofile leaked")
+assert(loadfile == nil, "loadfile leaked")
+assert(loadstring == nil, "loadstring leaked")
+assert(require == nil, "require leaked")
+assert(package == nil, "package leaked")
+assert(debug == nil, "debug leaked")
+assert(type(load) == "function", "load must stay for the JSON decoder")
+text("sandboxed")
+"#, Bridge { call: fake_bridge })
+        assert r.ok
+        assert r.text_output == "sandboxed"
+    }
+}
+
+test "syntax error reports error not ok" {
+    provide { LuaC } {
+        let r = run("return 40 +", Bridge { call: fake_bridge })
+        assert r.ok == false
+        assert r.error.len() > 0
+        assert r.error.contains("near")
+    }
+}
+
+test "runtime error surfaces message with partial text" {
+    provide { LuaC } {
+        let r = run("text('before') error('boom')", Bridge { call: fake_bridge })
+        assert r.ok == false
+        assert r.error.contains("boom")
+        assert r.text_output == "before"
+    }
+}
+
+test "text output truncates at 1MiB with marker" {
+    provide { LuaC } {
+        let r = run("text(string.rep('a', 1100000))", Bridge { call: fake_bridge })
+        assert r.ok
+        assert r.text_output.contains("truncated")
+        assert r.text_output.len() < 1100000
+        assert r.text_output.len() > 1048576
+    }
+}

@@ -1,0 +1,23 @@
+namespace lua
+
+/// Host callback bridge: T-6 implements the real bridge; this signature is fixed.
+/// tools.call(name, args_json) -> result_json; errors also return JSON {"error": "..."}.
+pub struct Bridge {
+    pub call: fn(str, str) -> str,
+}
+
+pub struct RunResult {
+    pub ok: bool,
+    /// Lines accumulated by text(s) inside the script, joined by newlines.
+    pub text_output: str,
+    /// Lua error message when ok=false.
+    pub error: str,
+    /// JSON object snapshot of store/load values (in-memory for this task).
+    pub stored: str,
+}
+
+/// Runs one script with text/store/load globals and a tools table whose
+/// tools.call forwards to bridge.call. Red-stage stub: not implemented yet.
+pub fn run(script: str, bridge: Bridge) -> RunResult needs { LuaC } {
+    RunResult { ok: false, text_output: "", error: "not implemented", stored: "{}" }
+}
