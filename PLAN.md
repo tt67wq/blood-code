@@ -195,13 +195,14 @@ M2 实现时按桥面实际能力裁剪，不引入未实现的工具名。
 - 教训（ISSUE-1）：磁盘格式测试必须覆盖每种帧形态（平铺+嵌套 JSON）；seal 入参=不含顶层闭括号的前缀，别用 ends_with 猜；worker 自报校验不可信，conductor 用标准解析器独立复核
 
 活页：
-- [x] M0/M1 完成，已推 GitHub；M2 提示词骨架见第 7 节
+- [x] M0/M1/M2 完成，已推 GitHub；**M2 收官：blood-code 能干活**（51 测试绿，模型写 Lua 经 tools.* 桥读写文件/跑命令）
 - [x] M2 wave-1：T-5 Lua 宿主（prelude+coroutine 桥，无 C 回调过 FFI）+ T-6 工具桥（7 工具）双评审 pass 已合并
-- [ ] T-7 协议接线已派 fx1（进行中）：tools 数组仅 codemode、tool_call→lua.run→tool 消息循环、system prompt 用第 7 节骨架；回放基准 fixtures/gateway/tool_turn_*；顺手修两评审的 minor 项
+- [x] T-7 协议接线评审 pass 已合并：codemode 全链路（SSE tool_call fold→lua 沙箱→role:tool 回传→循环≤16 轮）；conductor+评审双独立真网关 e2e
 - [ ] 超长 JSONL 磁盘治理（用户提出，SSD 紧缺；**先不做**，自用撞到体积痛点再启动）：
   1. 首选**归档压缩**：会话闲置 N 天后 log.jsonl → zstd 压成 log.jsonl.zst（文本压缩比通常 10x+），resume 时透明解压；blobs 已是内容寻址，跨会话去重天然可做
   2. 次选**换代截断**：把最近 checkpoint 之后的状态写成新 generation 日志，旧代归档压缩（Zig 版有 log_generation 机制可对照）；风险高于归档，需回放测试护住
   3. 红线：log.jsonl 是权威、只追加不涂改的契约不破；任何治理都是"派生物可重建"（同 history-cache 思路）；动手前先量 du 找大头（大概率是 blobs 不是日志）
-- [ ] fx/ workspace 目录改名（用户提出，不急）：等 M2 收官、worker 清理后一并改，避免撞 ownership
+- [ ] fx/ workspace 目录改名（用户提出）：M2 已收官、worker 已清理，下一波开工前改
+- [ ] M3 顺手项（T-7 评审 minor）：16 轮上限打满时 stderr 提示；string.dump 一并 nil（T-5 评审建议）
 - [ ] Zig 版 chat_completions.zig:11 的 auto_classifier 引用裁剪影响：M2 动协议时确认
 - [ ] tui 帧率压测：M4 上真实流式渲染时做
