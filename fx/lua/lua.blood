@@ -1,9 +1,11 @@
 namespace lua
 
-/// Minimal spike surface: enough C API to load and run a chunk that returns
-/// one integer. lua_pcall is a C macro, so bind lua_pcallk with ctx=0, k=NULL.
-/// luaL_newstate brings Lua's own realloc-based allocator (lauxlib.c l_alloc).
-/// The full codemode host grows this list in M4.
+/// Host-side C symbol face for the codemode sandbox runtime. lua_pcall is a
+/// C macro, so bind lua_pcallk with ctx=0, k=NULL. luaL_newstate brings Lua's
+/// own realloc-based allocator (lauxlib.c l_alloc). The host never registers
+/// lua_CFunction callbacks: script-facing globals are a Lua prelude and
+/// tools.call yields through a coroutine back to the Blood driver, so no
+/// --allow-callback grant is needed.
 pub extern service LuaC {
     fn newstate() -> Option<std.ffi.Ptr<u8>> = "luaL_newstate";
     fn close(l: std.ffi.Ptr<u8>) = "lua_close";
@@ -12,4 +14,25 @@ pub extern service LuaC {
     fn pcallk(l: std.ffi.Ptr<u8>, nargs: i32, nresults: i32, errfunc: i32, ctx: u64, k: Option<std.ffi.Ptr<u8>>) -> i32 = "lua_pcallk";
     fn tointeger(l: std.ffi.Ptr<u8>, idx: i32, isnum: Option<std.ffi.MutPtr<i32>>) -> i64 = "lua_tointegerx";
     fn gettop(l: std.ffi.Ptr<u8>) -> i32 = "lua_gettop";
+    fn settop(l: std.ffi.Ptr<u8>, idx: i32) = "lua_settop";
+    fn loadbufferx(l: std.ffi.Ptr<u8>, buf: [u8], name: std.ffi.CStr, mode: std.ffi.CStr) -> i32 = "luaL_loadbufferx";
+    fn newthread(l: std.ffi.Ptr<u8>) -> std.ffi.Ptr<u8> = "lua_newthread";
+    fn xmove(from: std.ffi.Ptr<u8>, to: std.ffi.Ptr<u8>, n: i32) = "lua_xmove";
+    fn resume(l: std.ffi.Ptr<u8>, from: Option<std.ffi.Ptr<u8>>, nargs: i32, @ptr mut nresults: [i32]) -> i32 = "lua_resume";
+    fn tolstring(l: std.ffi.Ptr<u8>, idx: i32, @ptr mut len: [u64]) -> Option<std.ffi.Ptr<u8>> = "lua_tolstring";
+    fn aux_tolstring(l: std.ffi.Ptr<u8>, idx: i32, @ptr mut len: [u64]) -> Option<std.ffi.Ptr<u8>> = "luaL_tolstring";
+    fn pushlstring(l: std.ffi.Ptr<u8>, s: [u8]) -> Option<std.ffi.Ptr<u8>> = "lua_pushlstring";
+    fn pushnil(l: std.ffi.Ptr<u8>) = "lua_pushnil";
+    fn pushboolean(l: std.ffi.Ptr<u8>, b: i32) = "lua_pushboolean";
+    fn setglobal(l: std.ffi.Ptr<u8>, name: std.ffi.CStr) = "lua_setglobal";
+    fn getglobal(l: std.ffi.Ptr<u8>, name: std.ffi.CStr) -> i32 = "lua_getglobal";
+    fn pushvalue(l: std.ffi.Ptr<u8>, idx: i32) = "lua_pushvalue";
+    fn type_(l: std.ffi.Ptr<u8>, idx: i32) -> i32 = "lua_type";
+    fn requiref(l: std.ffi.Ptr<u8>, modname: std.ffi.CStr, openf: std.ffi.CFn<fn(std.ffi.Ptr<u8>) -> i32>, glb: i32) = "luaL_requiref";
+    fn open_base(l: std.ffi.Ptr<u8>) -> i32 = "luaopen_base";
+    @c_symbol("luaopen_table") fn open_table() -> std.ffi.CFn<fn(std.ffi.Ptr<u8>) -> i32>;
+    @c_symbol("luaopen_string") fn open_string() -> std.ffi.CFn<fn(std.ffi.Ptr<u8>) -> i32>;
+    @c_symbol("luaopen_math") fn open_math() -> std.ffi.CFn<fn(std.ffi.Ptr<u8>) -> i32>;
+    @c_symbol("luaopen_utf8") fn open_utf8() -> std.ffi.CFn<fn(std.ffi.Ptr<u8>) -> i32>;
+    @c_symbol("luaopen_coroutine") fn open_coroutine() -> std.ffi.CFn<fn(std.ffi.Ptr<u8>) -> i32>;
 }
