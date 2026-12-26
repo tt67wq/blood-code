@@ -1,0 +1,12 @@
+namespace spike_tui
+
+test "transcript screen holds title, messages, composer and hints" {
+    let state = State { turns: 2 }
+    let app = tui.TestApp.new<Msg>(80, 24)
+    app.draw { mut v => draw(state, mut v) }
+    assert app.contains("fx (blood) · spike 3")
+    assert app.contains("按功能迁移")
+    assert app.contains("spike 1 lua")
+    assert app.contains("写点什么")
+    assert app.contains("q 退出")
+}

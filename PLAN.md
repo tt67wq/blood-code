@@ -174,8 +174,8 @@ blood new fx --workspace
 
 - [x] spike 1 完成（2026-12-26）：fx/lua 包，32 个 C 文件 + 7 个符号绑定，2 测试通过、lint 0 findings。注意：lua_pcall 是宏，绑 lua_pcallk；分配器用 luaL_newstate 自带，lua_newstate(NULL) 会段错误
 - [x] spike 2 完成（2026-12-26）：fx/spike_http 包。https://example.com TLS 1.3 握手 200/577B；本地 magpie 网关 SSE 6 事件收齐 [DONE]，模型回"spike2 ok"。要点：http.tls 是独立包需单独 pkg add；SSE 走 HttpStream.open + next_sse；本地明文网关要 StreamConfig{allow_http,allow_private_ips}；workspace 级 Grant 三条照 pkg add 提示写
-- [ ] spike 3（tui）未跑
+- [x] spike 3 完成（2026-12-26）：fx/spike_tui 包。TestApp 无头测试 5 断言过；真实 pty 里跑 main，四块内容全上屏，q 退出 exit 0。要点：包要 ffi: Ffi {}（终端走 libc）；main 提供 std.sys.Host/Libc/ExitCleanup/terminal.HostSys/TermWakeCtlSys；测试用 tui.TestApp.new + app.draw + app.contains，不占终端
 - [ ] 夹具：SSE 骨架样本已录（fixtures/gateway/），完整原始报文和 session.json 样本 M1 补
-- [ ] pkg/tui 帧率是否够用：M0 spike 3 验证
+- [x] pkg/tui 能画 fx 式界面（spike 3）；帧率压测留给 M5 上真实流式渲染时做
 - [x] http.tls 真实握手已验证（example.com；生产网关本身是本地明文，HTTPS 需求只剩未来远程 provider）
 - [ ] Zig 版 chat_completions.zig:11 引用 permissions/auto_classifier，裁剪后该行为是否需要替代：M2 动手时确认

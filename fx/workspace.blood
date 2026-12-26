@@ -1,8 +1,9 @@
 Workspace {
-    members: ["lua", "spike_http"]
+    members: ["lua", "spike_http", "spike_tui"]
     toolchain: "0.0.22"
     grants: [
         Grant { via: ["http", "schedule"], caps: [.Clock] }
+        Grant { via: ["tui", "terminal"], caps: [.Env], allow_ffi: true }
         Grant { via: ["http", "tls"], caps: [.Fs] }
         Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
     ]
