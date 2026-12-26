@@ -139,10 +139,12 @@ wave-2：T-13 接线（真引擎喂 TUI、--tui 入口、session 落盘复用）
 
 验收：三个典型任务全程在 TUI 里完成，无渲染错乱。
 
-### M5 收尾（自用切换，原 M6）
+### M5 收尾（自用切换，原 M6）— 进行中
 
-- 双版本跑同一任务集，行为一致后 Blood 版转正。
-- 缺啥补啥清单进本文档第 8 节。
+wave-1：T-14 compaction covers 收紧 + 摘要失败硬路径（fx1，owns engine/resume/compactor）∥
+T-15 TUI busy 键盘泵（fx2，owns ui/tui.blood，零交集）。
+wave-2 候选（按需，自用撞到再做）：blobs 外置、二进制回放缓存、JSONL 治理（见活页）、优雅中断。
+收官门：双版本跑同一任务集，行为一致后 Blood 版转正。
 
 ### M2 提示词骨架（codemode 一等公民的 system prompt）
 
@@ -211,7 +213,7 @@ M2 实现时按桥面实际能力裁剪，不引入未实现的工具名。
 - [x] T-8 工具轮帧+resume+--list 评审 pass 已合并（63 测试绿；conductor 独立 e2e：resume 正确复述上文、7 帧 JSON+CRC 全过）
 - [x] T-9 compactor 评审 pass 已合并（70 测试绿；切割不劈工具轮经对抗性用例实测；view [T]→[T] 借用系 0.0.23 工具链缺陷已声明）
 - [x] T-10 评审 pass 已合并；**M3 完成**：多轮 resume + compaction + checkpoint 尾部回放（78 测试绿；conductor 独立 e2e：压缩后凭摘要答对早期事实、checkpoint 后再 resume 仍记得）
-- [ ] M5 挂账（T-10 评审保真度缺口）：covers 声明范围 > 摘要实际覆盖（本轮 user/工具帧可能被摘要顶掉），收紧为 covers=被摘要前缀末帧 seq；中途轮 compaction 同理；摘要失败硬路径
+- [ ] M5 wave-1 已派：T-14 covers 收紧+硬路径（fx1）、T-15 busy 键盘泵（fx2）——两评审挂账在此清
 - [x] M3 顺手项已清（T-10）：16 轮 stderr+exit 1（真实触发验证）、string.dump nil、resume 单次 replay
 - [ ] Zig 版 chat_completions.zig:11 的 auto_classifier 引用裁剪影响：M2 动协议时确认
 - [ ] tui 帧率压测：M4 上真实流式渲染时做
