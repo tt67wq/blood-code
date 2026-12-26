@@ -127,7 +127,10 @@ blood-code/
 
 验收：自家真实会话 resume 后继续对话成功（模型记得上文）；compaction 夹具通过；检查点/缓存损坏时回退原始日志不丢数据。
 
-### M4 能看（TUI 完整体验，原 M5）
+### M4 能看（TUI 完整体验，原 M5）— 进行中
+
+wave-1：T-11 回合引擎抽取（fx1，cli/，TurnEvent 事件流输出无关）∥ T-12 TUI 壳（fx2，新包 ui/，假引擎驱动，TestApp 无头测试+帧率压测）。
+wave-2：T-13 接线（真引擎喂 TUI、--tui 入口、session 落盘复用）等前两路交付。
 
 - pkg/tui 重搭：transcript 滚动区、输入框、footer 菜单、流式渲染。
 - 不做审批屏。主题/快捷键对齐使用习惯即可，不追像素级复刻。
