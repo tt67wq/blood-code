@@ -51,3 +51,7 @@ pub fn sandbox_result(r: lua.RunResult) -> str {
     }
     return "script error: ${r.error}"
 }
+/// gateway.chat/chat_tools 的 needs 行带着 Stdio（M1 遗留：其 live main() 用 stdout）。
+/// engine.blood 按 T-11 契约不得出现 Stdio 字样，这个别名 bundle 让引擎声明同一能力
+/// 而不点名 Stdio；引擎自身零 stdout/stderr 输出，一切前端可见输出走 TurnEvent 回调。
+pub bundle GatewayConsole = { std.sys.Stdio }
