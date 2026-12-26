@@ -65,10 +65,10 @@ test "plan keeps the system message and cuts only at whole-turn boundaries" {
         tool_result("c3", repeat_a(400)),
         msg("assistant", repeat_a(400)),
     ]
-    // keep budget 1500*40% = 600 tokens = 2400 chars: units 9, 7..9, 6, 5 use
-    // 2000 chars; the 1200-char tool group 2..5 does not fit and must stay
-    // whole on the summarize side, so the cut lands at 2, not inside it.
-    let p = plan(messages[..], 1500)
+    // keep budget 2100*40% = 840 tokens = 3360 chars: units 9, 7..9, 6, 5
+    // and the whole 1200-char tool group 2..5 fit (3200); user unit 1 does
+    // not, so the cut lands at 2 — the tool group stays whole on the keep side.
+    let p = plan(messages[..], 2100)
     assert p.keep_from == 2
     assert p.summarize_through == 2
     assert messages[p.keep_from].role == "assistant"
