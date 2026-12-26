@@ -1,0 +1,42 @@
+namespace compactor
+
+/// Default input-token budget for one conversation (T-9 contract).
+pub const DEFAULT_BUDGET: u64 = 0
+
+/// Named token estimate for callers that pass estimates around.
+pub struct Estimate {
+    pub tokens: u64,
+}
+
+/// Compaction cut: `[0, summarize_through)` feeds the summary request
+/// (index 0, the system message, is always kept verbatim by the caller),
+/// `[keep_from, len)` stays unchanged. The cut never splits a tool turn.
+pub struct Plan {
+    pub keep_from: u64,
+    pub summarize_through: u64,
+}
+
+/// Rough token estimate over content and tool_calls_json.
+pub fn estimate_tokens(messages: view [gateway.ChatMessage]) -> u64 {
+    0
+}
+
+/// Compaction starts once the estimate passes 80% of the budget.
+pub fn should_compact(messages: view [gateway.ChatMessage], budget: u64) -> bool {
+    false
+}
+
+/// Choose the cut: system (index 0) plus the newest whole turns stay.
+pub fn plan(messages: view [gateway.ChatMessage], budget: u64) -> Plan {
+    Plan { keep_from: 0, summarize_through: 0 }
+}
+
+/// The summary stands in for the compacted prefix as one user message.
+pub fn summary_message(summary: str) -> gateway.ChatMessage {
+    gateway.ChatMessage { role: "assistant", content: "" }
+}
+
+/// Request text asking the model to compress the given messages (Chinese).
+pub fn summarize_prompt(messages: view [gateway.ChatMessage]) -> str {
+    ""
+}

@@ -1,5 +1,5 @@
 Workspace {
-    members: ["lua", "spike_http", "spike_tui", "config", "session", "gateway", "cli", "bridge"]
+    members: ["lua", "spike_http", "spike_tui", "config", "session", "gateway", "cli", "bridge", "compactor"]
     toolchain: "0.0.23"
     grants: [
         Grant { via: ["http", "schedule"], caps: [.Clock] }
