@@ -111,6 +111,20 @@ fn run_one_turn_with(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget
     }
 }
 
+/// T-15 busy 键盘泵（红阶段占位）：回合中每个引擎事件后的重绘钩子。
+/// 目标行为：drain 引擎 inbox + 非阻塞消费 keys 里的终端原始字节并即时重绘。
+fn busy_repaint(mut rt: tui.Runtime<shell.Msg>, mut s: shell.State, inbox: std.sync.Channel<shell.Msg>, keys: std.sync.Channel<str>, now_ns: u64, mut quitting: bool) {
+    loop {
+        match inbox.try_recv() {
+            .Ok(m) => {
+                if shell.apply(mut s, move m) == tui.Action.Quit { quitting = true }
+            },
+            .Err(_) => break,
+        }
+    }
+    let _ = rt.render(now_ns, { mut v => shell.draw(s, mut v) })
+}
+
 /// Interactive --tui entry: fresh session when id is "", resume otherwise.
 /// Settings/session errors keep the CLI's exact messages and exit codes.
 pub fn tui_session(id: str) -> u8

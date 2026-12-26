@@ -139,3 +139,91 @@ test "tui wiring: engine pump streams a tool turn through the channel and persis
         }
     }
 }
+
+// ---- T-15 busy 键盘泵：回合中键击在引擎事件间隙即时消费 ----
+// busy_repaint 是 --tui 回合中 repaint 钩子的可测实体：drain 引擎 inbox +
+// 从 keys 通道非阻塞收终端原始字节（生产路径 poll_host 截止=now 读入后转发），
+// 解码经 shell.handle_key 进 composer / 滚动 / quit_pending，然后 render。
+// busy 中 Enter 语义（声明）：吞掉不排队——文本留在 composer，回合结束（TurnEnd）
+// 后用户再按 Enter 才提交。选它因为最简单且不易误触（wiring 测试护住）。
+
+test "tui busy pump: typing during a turn echoes into the composer mid-turn" {
+    provide { std.sys.Host } {
+        let rt = tui.Runtime.new<shell.Msg>(80u16, 24u16, ui.tokens.Theme.Dark, terminal.caps_for("xterm-256color", "truecolor", .None, .None), tui.RunConfig { title: "t15", tick_ms: 50u64 })
+        let s = shell.State.new(80u16, 18u64)
+        let _ = shell.apply(mut s, shell.Msg.TurnBegin)
+        let inbox = std.sync.Channel.new<shell.Msg>(64)
+        defer std.sync.Channel.release(inbox)
+        let keys = std.sync.Channel.new<str>(64)
+        defer std.sync.Channel.release(keys)
+        let _ = keys.try_send("hi")
+        let quitting = false
+        busy_repaint(mut rt, mut s, inbox, keys, 0u64, mut quitting)
+        assert s.composer.text() == "hi"
+        assert rt.capture_text().contains("hi")
+        // busy 中 Enter 不提交、不清空（吞掉语义）
+        let _ = keys.try_send("\r")
+        busy_repaint(mut rt, mut s, inbox, keys, 0u64, mut quitting)
+        assert s.composer.text() == "hi"
+        assert !quitting
+    }
+}
+
+test "tui busy pump: PageUp during a turn scrolls immediately and new deltas do not pull to bottom" {
+    provide { std.sys.Host } {
+        let rt = tui.Runtime.new<shell.Msg>(80u16, 24u16, ui.tokens.Theme.Dark, terminal.caps_for("xterm-256color", "truecolor", .None, .None), tui.RunConfig { title: "t15", tick_ms: 50u64 })
+        let s = shell.State.new(80u16, 18u64)
+        for i in 0..40u64 {
+            let _ = shell.apply(mut s, shell.Msg.User { text: "row-${i}" })
+        }
+        let _ = shell.apply(mut s, shell.Msg.TurnBegin)
+        let _ = rt.render(0u64, { mut v => shell.draw(s, mut v) })
+        assert rt.capture_text().contains("row-39")
+        let inbox = std.sync.Channel.new<shell.Msg>(64)
+        defer std.sync.Channel.release(inbox)
+        let keys = std.sync.Channel.new<str>(64)
+        defer std.sync.Channel.release(keys)
+        let _ = keys.try_send("\x1b[5~")
+        let quitting = false
+        busy_repaint(mut rt, mut s, inbox, keys, 0u64, mut quitting)
+        assert !s.follow
+        assert rt.capture_text().contains("row-21")
+        assert !rt.capture_text().contains("row-39")
+        // 手动滚动后新 Delta 经 inbox 上屏但不拉底
+        let _ = inbox.try_send(shell.Msg.Delta { text: "fresh-delta" })
+        busy_repaint(mut rt, mut s, inbox, keys, 0u64, mut quitting)
+        assert !s.follow
+        assert !rt.capture_text().contains("fresh-delta")
+    }
+}
+
+test "tui busy pump: q while busy defers quit to TurnEnd and Esc clears the composer" {
+    provide { std.sys.Host } {
+        let rt = tui.Runtime.new<shell.Msg>(80u16, 24u16, ui.tokens.Theme.Dark, terminal.caps_for("xterm-256color", "truecolor", .None, .None), tui.RunConfig { title: "t15", tick_ms: 50u64 })
+        let s = shell.State.new(80u16, 18u64)
+        let _ = shell.apply(mut s, shell.Msg.TurnBegin)
+        let inbox = std.sync.Channel.new<shell.Msg>(64)
+        defer std.sync.Channel.release(inbox)
+        let keys = std.sync.Channel.new<str>(64)
+        defer std.sync.Channel.release(keys)
+        let _ = keys.try_send("draft")
+        let quitting = false
+        busy_repaint(mut rt, mut s, inbox, keys, 0u64, mut quitting)
+        assert s.composer.text() == "draft"
+        // Esc 清空 composer（分 chunk 喂入，now 前进让孤立 ESC 超时判定为按键）
+        let _ = keys.try_send("\x1b")
+        busy_repaint(mut rt, mut s, inbox, keys, 1_000_000_000u64, mut quitting)
+        assert s.composer.is_empty()
+        // busy 中 q 只挂起退出，不立刻 Quit
+        let _ = keys.try_send("q")
+        busy_repaint(mut rt, mut s, inbox, keys, 2_000_000_000u64, mut quitting)
+        assert s.quit_pending
+        assert !quitting
+        // TurnEnd 落盘收尾时兑现退出
+        let _ = inbox.try_send(shell.Msg.TurnEnd)
+        busy_repaint(mut rt, mut s, inbox, keys, 3_000_000_000u64, mut quitting)
+        assert quitting
+        assert !s.busy
+    }
+}
+
