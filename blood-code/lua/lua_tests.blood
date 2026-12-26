@@ -141,3 +141,15 @@ text("empty-ok")
         assert r.text_output == "raw=true\nempty-ok"
     }
 }
+test "string.dump is nil in the sandbox" {
+    provide { LuaC, std.Unsafe, std.mem.Arena } {
+        let r = run(r#"
+assert(string.dump == nil, "string.dump leaked")
+assert(type(string.format) == "function", "string.format must stay")
+text("dump nil")
+"#, Bridge { call: fake_bridge })
+        assert r.ok
+        assert r.text_output == "dump nil"
+    }
+}
+

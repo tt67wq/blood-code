@@ -239,6 +239,7 @@ local chunk, err = builtin_load(SCRIPT_SOURCE, "codemode.lua", "t")
 -- the store reader load(k), so no chunk-loading load remains reachable.
 -- collectgarbage stays: it cannot escape.
 dofile, loadfile, loadstring, require = nil, nil, nil, nil
+string.dump = nil
 io, os, package, debug = nil, nil, nil, nil
 if not chunk then error(err, 0) end return chunk()
 "#

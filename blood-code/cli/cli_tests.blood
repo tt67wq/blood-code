@@ -197,3 +197,83 @@ test "argv parsing routes --resume and --list" {
     } catch { cli.BadArgs { why } => why }
     assert bad.contains("--resume")
 }
+test "history rebuilds through the latest checkpoint plus tail" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sim.SimClockStore(), std.sim.SimClock } {
+        let dir = cli.resume_dir("/home", "cp9")
+        std.sys.Fs.make_dir_all(dir)?
+        let log = session.Log.create(dir, "cp9", "/ws")?
+        log.append_user(1, "记住代号紫罗兰")?
+        log.append_assistant(1, "好的，紫罗兰")?
+        log.append_user(2, "今天几号")?
+        log.append_assistant(2, "12月26日")?
+        // checkpoint covers seq 1..5 (session_created + both early turns)
+        log.append_checkpoint(5, "用户代号紫罗兰；今天是12月26日")?
+        log.append_user(3, "尾部问题")?
+        log.append_assistant(3, "尾部回答")?
+        let hist = cli.history("${dir}/log.jsonl")?
+        assert hist.len() == 3
+        assert hist[0].role == "user"
+        assert hist[0].content.contains("[conversation summary]")
+        assert hist[0].content.contains("紫罗兰")
+        assert hist[1].role == "user"
+        assert hist[1].content == "尾部问题"
+        assert hist[2].role == "assistant"
+        assert hist[2].content == "尾部回答"
+    }
+}
+
+test "history uses only the newest checkpoint when several exist" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sim.SimClockStore(), std.sim.SimClock } {
+        let dir = cli.resume_dir("/home", "cp10")
+        std.sys.Fs.make_dir_all(dir)?
+        let log = session.Log.create(dir, "cp10", "/ws")?
+        log.append_user(1, "a")?
+        log.append_checkpoint(2, "旧摘要")?
+        log.append_user(2, "b")?
+        log.append_checkpoint(4, "新摘要含b")?
+        log.append_user(3, "c")?
+        let hist = cli.history("${dir}/log.jsonl")?
+        assert hist.len() == 2
+        assert hist[0].content.contains("新摘要含b")
+        assert !hist[0].content.contains("旧摘要")
+        assert hist[1].content == "c"
+    }
+}
+
+test "compact_messages keeps system first, summary second, tail verbatim" {
+    let messages = Vec.new<gateway.ChatMessage>()
+    messages.push(gateway.ChatMessage { role: "system", content: "sys" })
+    let long = std.text.repeat("这是一段很长的历史消息内容用来把预算撑爆，", 40)
+    messages.push(gateway.ChatMessage { role: "user", content: long.clone() })
+    messages.push(gateway.ChatMessage { role: "assistant", content: long.clone() })
+    messages.push(gateway.ChatMessage { role: "user", content: "最新问题" })
+    let budget: u64 = 200
+    assert compactor.should_compact(messages.view_of(), budget)
+    let p = compactor.plan(messages.view_of(), budget)
+    assert p.summarize_through >= 2
+    assert p.keep_from == p.summarize_through
+    let compacted = cli.compact_messages(messages.view_of(), p, "要点：早期讨论了长内容")
+    assert compacted.len() == 2 + (messages.len() - p.keep_from)
+    assert compacted[0].role == "system"
+    assert compacted[0].content == "sys"
+    assert compacted[1].role == "user"
+    assert compacted[1].content.contains("[conversation summary]")
+    assert compacted[1].content.contains("要点：早期讨论了长内容")
+    assert compacted[compacted.len() - 1].content == "最新问题"
+}
+
+test "round_status: 16 rounds without final text exits 1" {
+    // hit_limit dominates: even a DONE stream without final text exits 1
+    assert cli.round_status(true, true) == 1
+    assert cli.round_status(true, false) == 1
+    assert cli.round_status(false, true) == 0
+    assert cli.round_status(false, false) == 1
+}
+
+
+test "budget_from_env overrides only with a valid number" {
+    assert cli.budget_from_env(.None) == compactor.DEFAULT_BUDGET
+    assert cli.budget_from_env(.Some("300")) == 300
+    assert cli.budget_from_env(.Some("junk")) == compactor.DEFAULT_BUDGET
+    assert cli.budget_from_env(.Some("")) == compactor.DEFAULT_BUDGET
+}
