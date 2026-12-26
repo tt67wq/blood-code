@@ -221,7 +221,9 @@ M2 实现时按桥面实际能力裁剪，不引入未实现的工具名。
 - [x] spike 1 完成（2026-12-26）：fx/lua 包，32 个 C 文件 + 7 个符号绑定，2 测试通过、lint 0 findings。注意：lua_pcall 是宏，绑 lua_pcallk；分配器用 luaL_newstate 自带，lua_newstate(NULL) 会段错误
 - [x] spike 2 完成（2026-12-26）：fx/spike_http 包。https://example.com TLS 1.3 握手 200/577B；本地 magpie 网关 SSE 6 事件收齐 [DONE]，模型回"spike2 ok"。要点：http.tls 是独立包需单独 pkg add；SSE 走 HttpStream.open + next_sse；本地明文网关要 StreamConfig{allow_http,allow_private_ips}；workspace 级 Grant 三条照 pkg add 提示写
 - [x] spike 3 完成（2026-12-26）：fx/spike_tui 包。TestApp 无头测试 5 断言过；真实 pty 里跑 main，四块内容全上屏，q 退出 exit 0。要点：包要 ffi: Ffi {}（终端走 libc）；main 提供 std.sys.Host/Libc/ExitCleanup/terminal.HostSys/TermWakeCtlSys；测试用 tui.TestApp.new + app.draw + app.contains，不占终端
-- [ ] 夹具：SSE 骨架样本已录（fixtures/gateway/），完整原始报文和 session.json 样本 M1 补
+- [x] 夹具：SSE 骨架 + 真实会话 log.jsonl 样本已录（fixtures/）；完整工具调用轮报文 M2 补
+- [x] M1 config/session 由 conductor 实现（TDD 红绿）；gateway(T-1)/CLI(T-2) 派 worker 并行交付，独立评审 pass 后合并，全量 15 测试绿，已推 GitHub（tt67wq/blood-code）
+- [ ] T-3 集成：解锁 CLI ask() 接 gateway.chat，真网关端到端一轮 + 落盘验证（worker fx1 进行中）
 - [x] pkg/tui 能画 fx 式界面（spike 3）；帧率压测留给 M4 上真实流式渲染时做
 - [x] http.tls 真实握手已验证（example.com；生产网关本身是本地明文，HTTPS 需求只剩未来远程 provider）
 - [ ] Zig 版 chat_completions.zig:11 引用 permissions/auto_classifier，裁剪后该行为是否需要替代：M2 动手时确认
