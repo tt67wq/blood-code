@@ -1,0 +1,101 @@
+namespace cli
+
+// ---- T-16 VT 接线测试（红阶段先行）----
+// argv 新形态、非 TTY 判定、TurnEvent→vt.Ev 镜像、cooked 交互循环
+// （Stdio.Capture 假 stdin/stdout 驱动，无真终端）、resume 预填。
+
+test "vt wiring: parse_args empty argv enters vt, --full-tui keeps old shell" {
+    let a = parse_args([])?
+    assert a.mode == "vt" && a.id == ""
+    let r = parse_args(["--resume", "abc123"])?
+    assert r.mode == "vt" && r.id == "abc123"
+    let t = parse_args(["--tui"])?
+    assert t.mode == "vt"
+    let tr = parse_args(["--tui", "--resume", "abc123"])?
+    assert tr.mode == "vt" && tr.id == "abc123"
+    let f = parse_args(["--full-tui"])?
+    assert f.mode == "tui"
+    let fr = parse_args(["--full-tui", "--resume", "abc123"])?
+    assert fr.mode == "tui" && fr.id == "abc123"
+    // 既有形态原样
+    assert parse_args(["--list"])? .mode == "list"
+    let ask = parse_args(["一句话"])?
+    assert ask.mode == "ask" && ask.message == "一句话"
+    let res = parse_args(["--resume", "abc", "一句话"])?
+    assert res.mode == "resume" && res.id == "abc" && res.message == "一句话"
+    // --tui 不许带一句话
+    let bad = try { let _ = parse_args(["--tui", "extra"])?
+        ""
+    } catch { BadArgs { why } => why }
+    assert !bad.is_empty()
+    let bad2 = try { let _ = parse_args(["--resume"])?
+        ""
+    } catch { BadArgs { why } => why }
+    assert !bad2.is_empty()
+}
+
+test "vt wiring: non-tty stdin refuses interactive (usage), tty gate reads Stdio" {
+    provide { std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.set_tty(false)
+        assert !interactive_ok()
+        std.sys.Stdio.Capture.set_tty(true)
+        assert interactive_ok()
+    }
+}
+
+test "vt wiring: ev_of maps all five TurnEvent shapes to vt.Ev" {
+    let d = ev_of(TurnEvent.Delta { text: "流式" })
+    assert d is vt.Ev.Delta { text } && text == "流式"
+    let s = ev_of(TurnEvent.ToolStart { name: "codemode", id: "c1" })
+    assert s is vt.Ev.ToolStart { name, id } && name == "codemode" && id == "c1"
+    let t = ev_of(TurnEvent.ToolDone { id: "c1", result: "ok" })
+    assert t is vt.Ev.ToolDone { id, result } && id == "c1" && result == "ok"
+    let c = ev_of(TurnEvent.Compacted { summary: "摘要" })
+    assert c is vt.Ev.Compacted { summary } && summary == "摘要"
+    let w = ev_of(TurnEvent.Warning { text: "warn" })
+    assert w is vt.Ev.Warning { text } && text == "warn"
+}
+
+test "vt wiring: cooked loop submits, ignores blanks, quits on q and EOF" {
+    provide { std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.set_tty(true)
+        std.sys.Stdio.Capture.feed_text("第一句\n\n  \nq\n")
+        let got = Vec.new<str>()
+        let quit = cooked_loop({ text => got.push(text.clone()) })?
+        assert quit == 0
+        assert got.len() == 1
+        assert got[0] == "第一句"
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        assert out.contains("> ")
+    }
+    provide { std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.set_tty(true)
+        std.sys.Stdio.Capture.feed_text("句子\n")
+        let got = Vec.new<str>()
+        let quit = cooked_loop({ text => got.push(text.clone()) })?
+        assert quit == 0
+        assert got.len() == 1
+        assert got[0] == "句子"
+    }
+}
+
+test "vt wiring: cooked loop prints status line via on_turn callback face" {
+    provide { std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.set_tty(true)
+        std.sys.Stdio.Capture.feed_text("q\n")
+        let got = Vec.new<str>()
+        let _ = cooked_loop({ text => got.push(text.clone()) })?
+        assert got.is_empty()
+    }
+}
+
+test "vt wiring: hist_of converts gateway messages for prefill" {
+    let msgs = [
+        gateway.ChatMessage { role: "user", content: "问" },
+        gateway.ChatMessage { role: "assistant", content: "答" },
+    ]
+    let hist = hist_of(msgs)
+    assert hist.len() == 2
+    assert hist[0].role == "user" && hist[0].content == "问"
+    assert hist[1].role == "assistant" && hist[1].content == "答"
+}

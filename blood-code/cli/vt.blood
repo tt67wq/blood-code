@@ -1,0 +1,25 @@
+namespace cli
+
+// T-16 红阶段 stub：VT 接线面已声明，行为故意保持旧样（测试真红）。
+
+/// 非 TTY（管道）不进交互：stdin 与 stdout 都必须是终端。
+pub fn interactive_ok() -> bool needs { std.sys.Stdio } {
+    return true
+}
+
+/// TurnEvent → vt.Ev 镜像（vt 不依赖 cli，方向单向）。
+pub fn ev_of(ev: view TurnEvent) -> vt.Ev {
+    return vt.Ev.Delta { text: "" }
+}
+
+/// gateway.ChatMessage → vt.HistMsg（只取预填字段）。
+pub fn hist_of(msgs: [gateway.ChatMessage]) -> Vec<vt.HistMsg> {
+    return Vec.new()
+}
+
+/// cooked 行读交互循环（Stdio 服务面，可 Capture 测试）：
+/// 打 "> " 提示符 → 读一行 → classify → 提交回调 / q 退出 / EOF 退出。
+/// 返回退出码（q/EOF 均 0）。
+pub fn cooked_loop(on_submit: str -> ()) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    return 0
+}

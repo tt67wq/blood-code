@@ -1,0 +1,142 @@
+namespace vt
+
+// ---- T-16 VT 纯终端模式测试（红阶段先行）----
+// 覆盖：状态行纯函数（千分位/百分比/compact at）、输入解析（q/空行/EOF）、
+// 单行编辑器（提交/Ctrl+C busy 门控/Esc）、进出序列（无 1049）、
+// TurnEvent→输出行映射（假事件收集）、resume 预填。
+
+test "vt: thousands groups by three" {
+    assert thousands(0) == "0"
+    assert thousands(999) == "999"
+    assert thousands(1000) == "1,000"
+    assert thousands(128000) == "128,000"
+    assert thousands(169420) == "169,420"
+    assert thousands(1000000) == "1,000,000"
+    assert thousands(309408) == "309,408"
+}
+
+test "vt: status_line matches the fx format with blood-code prefix" {
+    // window 分母 = 预算同值（声明：无网关能力查询）
+    assert status_line(169420, 1000000) == "[blood-code] context 169,420 / 1,000,000 tokens (17%), compact at 1,000,000"
+    assert status_line(0, 128000) == "[blood-code] context 0 / 128,000 tokens (0%), compact at 128,000"
+    assert status_line(128000, 128000) == "[blood-code] context 128,000 / 128,000 tokens (100%), compact at 128,000"
+    // 四舍五入：16.942% -> 17%；16.4% -> 16%
+    assert status_line(164000, 1000000) == "[blood-code] context 164,000 / 1,000,000 tokens (16%), compact at 1,000,000"
+    // 预算 0 不除零
+    assert status_line(5, 0) == "[blood-code] context 5 / 0 tokens (0%), compact at 0"
+}
+
+test "vt: classify_line q / blank / text / trim" {
+    assert classify_line("q") == InputLine.Quit
+    assert classify_line(" q ") == InputLine.Quit
+    assert classify_line("") == InputLine.Ignore
+    assert classify_line("   ") == InputLine.Ignore
+    assert classify_line("你好") == InputLine.Submit { text: "你好" }
+    assert classify_line("  hello world  ") == InputLine.Submit { text: "hello world" }
+    // 句子中的 q 不是退出
+    assert classify_line("q what?") == InputLine.Submit { text: "q what?" }
+}
+
+test "vt: line editor submits on Enter and clears composer" {
+    let s = LineState.new(80)
+    let a = LineState.feed(mut s, terminal.Event.Key { code: 'h', mods: 0, kind: terminal.KEY_PRESS }, false)
+    assert a == Edit.Continue
+    let _ = LineState.feed(mut s, terminal.Event.Key { code: 'i', mods: 0, kind: terminal.KEY_PRESS }, false)
+    let sub = LineState.feed(mut s, terminal.Event.Key { code: terminal.KEY_ENTER, mods: 0, kind: terminal.KEY_PRESS }, false)
+    assert sub == Edit.Submit { text: "hi" }
+    assert s.input.is_empty()
+}
+
+test "vt: line editor Ctrl+C idle quits, busy defers (T-13 busy-quit)" {
+    let s = LineState.new(80)
+    let idle = LineState.feed(mut s, terminal.Event.Key { code: 3, mods: 0, kind: terminal.KEY_PRESS }, false)
+    assert idle == Edit.Quit
+    let b = LineState.new(80)
+    let busy = LineState.feed(mut b, terminal.Event.Key { code: 3, mods: 0, kind: terminal.KEY_PRESS }, true)
+    assert busy == Edit.Continue
+    assert b.quit_pending
+    // Ctrl+C 的 kitty 形态（code 'c' + MOD_CTRL）同样处理
+    let k = LineState.new(80)
+    assert LineState.feed(mut k, terminal.Event.Key { code: 'c', mods: terminal.MOD_CTRL, kind: terminal.KEY_PRESS }, false) == Edit.Quit
+}
+
+test "vt: line editor Esc clears, empty Enter submits empty for Ignore" {
+    let s = LineState.new(80)
+    let _ = LineState.feed(mut s, terminal.Event.Key { code: 'x', mods: 0, kind: terminal.KEY_PRESS }, false)
+    let esc = LineState.feed(mut s, terminal.Event.Key { code: terminal.KEY_ESCAPE, mods: 0, kind: terminal.KEY_PRESS }, false)
+    assert esc == Edit.Clear
+    assert s.input.is_empty()
+    let empty = LineState.feed(mut s, terminal.Event.Key { code: terminal.KEY_ENTER, mods: 0, kind: terminal.KEY_PRESS }, false)
+    assert empty == Edit.Submit { text: "" }
+    assert classify_line("") == InputLine.Ignore
+}
+
+test "vt: enter/leave sequences match the fx VT form and never write 1049" {
+    let on = enter_seq().to_str()?
+    let off = leave_seq().to_str()?
+    // Zig terminal.zig 交互序列：键盘协议 + bracketed paste + 禁自动折行
+    assert on == "\u{1b}[>4;2m\u{1b}[>1u\u{1b}[?2004h\u{1b}[?7l"
+    assert off == "\u{1b}[?7h\u{1b}[?2004l\u{1b}[<u\u{1b}[>4;0m"
+    assert !on.contains("1049")
+    assert !off.contains("1049")
+}
+
+test "vt: event_lines maps all five events append-only" {
+    let d = event_lines(Ev.Delta { text: "流式" })
+    assert d.len() == 1
+    assert d[0] == Line { text: "流式", err: false }
+    let s = event_lines(Ev.ToolStart { name: "codemode", id: "c1" })
+    assert s.len() == 1
+    assert s[0].text == "⚙ codemode …\n" && !s[0].err
+    let t = event_lines(Ev.ToolDone { id: "c1", result: "ok" })
+    assert t.len() == 1
+    assert t[0].text == "⚙ codemode ✓ ok\n" && !t[0].err
+    // 多行工具结果只取首行预览
+    let tm = event_lines(Ev.ToolDone { id: "c2", result: "first\nsecond" })
+    assert tm[0].text == "⚙ codemode ✓ first\n"
+    let c = event_lines(Ev.Compacted { summary: "摘要文本" })
+    assert c.len() == 1
+    assert c[0].text.contains("compacted") && !c[0].err
+    let w = event_lines(Ev.Warning { text: "warning: x" })
+    assert w.len() == 1
+    assert w[0] == Line { text: "warning: x\n", err: true }
+}
+
+test "vt: prefill_lines prints summary + user/assistant rows, skips tools" {
+    let hist = [
+        HistMsg { role: "user", content: "[conversation summary]\n前两轮要点" },
+        HistMsg { role: "user", content: "第三问" },
+        HistMsg { role: "assistant", content: "" },
+        HistMsg { role: "tool", content: "工具结果不上屏" },
+        HistMsg { role: "assistant", content: "第三答" },
+    ]
+    let rows = prefill_lines(hist)
+    let joined = std.text.join(rows_to_texts(rows.view_of()), "\u{0}")
+    assert joined.contains("前两轮要点")
+    assert joined.contains("you: 第三问")
+    assert joined.contains("blood-code: 第三答")
+    assert !joined.contains("工具结果不上屏")
+    // 空 assistant（tool_calls 帧）不成行
+    for r in rows.view_of() {
+        assert !r.text.is_empty()
+        assert !r.err
+    }
+}
+
+fn rows_to_texts(rows: [Line]) -> Vec<str> {
+    let out = Vec.new<str>()
+    for r in rows {
+        out.push(r.text.clone())
+    }
+    return out
+}
+
+test "vt: redraw_seq stays on one row (CR, clear-to-EOL, cursor back)" {
+    let seq = redraw_seq("hi", 2, 80).to_str()?
+    assert seq.starts_with("\r> hi")
+    assert seq.contains("\u{1b}[K")
+    // 光标停在输入末尾：行内不需要回跳（caret 在末尾）
+    let mid = redraw_seq("hello", 2, 80).to_str()?
+    assert mid.starts_with("\r> hello")
+    assert mid.contains("\u{1b}[3D")
+}

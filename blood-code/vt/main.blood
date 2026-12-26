@@ -1,0 +1,125 @@
+namespace vt
+
+// T-16 红阶段 stub：纯函数面已声明，实现故意错/未写，测试真红。
+// VT 纯终端形态（对齐 Zig fx terminal.zig）：正常滚屏进 scrollback、无 alternate
+// screen、底部提示符行 + 回合后状态行。契约声明（允许的选择）：
+// - 状态行分母 window：无网关能力查询，显示 compact 预算同值（分母 == compact at）。
+// - resume 预填：打印全部重建历史（checkpoint 摘要 + 尾部 user/assistant），不截断。
+// - --tui 改指 VT；旧全屏保留为 --full-tui。
+// - 输入走 raw 单行编辑器（tui.TextInputState），Ctrl+C/退出必恢复终端模式。
+// 依赖方向：vt 不 import cli/gateway（cli 依赖 vt）；事件/历史映射经本包
+// Ev/HistMsg 镜像类型，由 cli 侧一行转换喂入。
+
+/// 数字千分位（状态行 169,420 形态）。
+pub fn thousands(n: u64) -> str {
+    return "${n}"
+}
+
+/// 回合收尾状态行（Zig orchestrator.zig:6715 格式，前缀 [blood-code]）。
+/// used = compactor.estimate_tokens(messages)；budget = compact 预算。
+pub fn status_line(used: u64, budget: u64) -> str {
+    return ""
+}
+
+/// 一行输入的去向。
+@derive(std.Eq, std.Show)
+pub enum InputLine {
+    /// 提交一句话
+    Submit { text: str },
+    /// 空行：忽略，重打提示符
+    Ignore,
+    /// q：退出
+    Quit,
+    /// EOF（Ctrl+D / 管道关闭）：退出
+    Eof,
+}
+
+/// 提交行分类：q 退出、空白忽略、其余提交（首尾空白剥掉）。
+pub fn classify_line(raw: str) -> InputLine {
+    return .Ignore
+}
+
+/// 引擎事件镜像（与 cli.TurnEvent 一一对应；vt 不依赖 cli）。
+pub enum Ev {
+    Delta { text: str },
+    ToolStart { name: str, id: str },
+    ToolDone { id: str, result: str },
+    Compacted { summary: str },
+    Warning { text: str },
+}
+
+/// 历史消息镜像（cli 侧从 gateway.ChatMessage 转来，只留预填所需字段）。
+pub struct HistMsg {
+    pub role: str,
+    pub content: str,
+}
+
+/// raw 单行编辑器状态（自绘 "> " 提示符行）。
+pub struct LineState {
+    pub input: tui.TextInputState,
+    /// 终端列数
+    pub cols: u16,
+    /// busy 回合中 Ctrl+C：延迟退出（T-13 busy-quit 语义）
+    pub quit_pending: bool,
+}
+
+pub fn LineState.new(cols: u16) -> LineState {
+    return LineState { input: tui.TextInputState.single_line(), cols: cols, quit_pending: false }
+}
+
+/// 编辑器对一个解码事件的去向。
+@derive(std.Eq, std.Show)
+pub enum Edit {
+    /// 继续编辑
+    Continue,
+    /// Enter 提交（空行也上报，由 classify_line 决定忽略）
+    Submit { text: str },
+    /// 空闲时 Ctrl+C：立即退出
+    Quit,
+    /// Esc：清空输入行
+    Clear,
+}
+
+/// 喂一个解码后的终端事件。busy 时 Ctrl+C 置 quit_pending（回合落盘后兑现）。
+pub fn LineState.feed(mut s: LineState, ev: view terminal.Event, busy: bool) -> Edit {
+    return .Continue
+}
+
+/// 提示符 + 输入行的重绘序列（只重绘本行：\r + "> " + 窗口文本 + 清行尾 + 光标定位）。
+pub fn redraw_seq(text: str, caret_cells: u64, cols: u64) -> std.bytes.Bytes {
+    return std.bytes.Bytes.new()
+}
+
+/// VT 进入序列（Zig terminal.zig：键盘协议 + bracketed paste + 禁自动折行；无 1049）。
+pub fn enter_seq() -> std.bytes.Bytes {
+    return std.bytes.Bytes.new()
+}
+
+/// VT 退出恢复序列（enter 的逆序逆操作）。
+pub fn leave_seq() -> std.bytes.Bytes {
+    return std.bytes.Bytes.new()
+}
+
+/// 一条输出行。
+@derive(std.Eq, std.Show)
+pub struct Line {
+    pub text: str,
+    /// Warning 走 stderr，其余 stdout
+    pub err: bool,
+}
+
+/// 事件 → 追加式输出行（无光标回跳）。Delta 原文透传（收尾换行由前端补）；
+/// ToolStart 一行 ⚙ name；ToolDone 一行 ⚙ 结果首行预览；Compacted 一行提示；
+/// Warning 一行 stderr。
+pub fn event_lines(ev: view Ev) -> Vec<Line> {
+    return Vec.new()
+}
+
+/// resume 预填行：摘要行 + 历史 user/assistant 行（工具帧不上屏）。
+pub fn prefill_lines(history: [HistMsg]) -> Vec<Line> {
+    return Vec.new()
+}
+
+pub fn main() -> u8 {
+    return 0
+}
