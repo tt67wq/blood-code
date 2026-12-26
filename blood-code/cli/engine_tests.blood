@@ -367,3 +367,303 @@ test "engine: bad script becomes ToolDone error text, loop continues" {
         }
     }
 }
+
+// ---- T-14 covers 保真度收紧 + 摘要失败硬路径 ----
+
+/// HTTP 400 响应（非 SSE JSON 错误体，真网关上下文超限的形态之一）：
+/// SSE 解析器把 JSON 行当未知字段丢弃，流以 events=0/done=false 收场。
+fn http_400_reply(body: str) -> str {
+    return "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: ${body.len()}\r\nConnection: close\r\n\r\n${body}"
+}
+
+test "engine: covers stops before the pending user frame; resume keeps this turn's question" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks } {
+        let port: u16 = 39821
+        let long = std.text.repeat("早期长内容把预算撑爆，", 60)
+        let replies = [
+            sse_reply([delta_chunk("要点：早期讨论了长内容")], true),
+            sse_reply([delta_chunk("压缩后回答")], true),
+        ]
+        let td = std.r#test.TempDir.with_prefix("t14c1")?
+        defer td.close()?
+        let dir = td.join("c1")?
+        std.sys.Fs.make_dir_all(dir)?
+        let log = session.Log.create(dir, "c1", "/ws")?
+        // 上一轮完整落盘：user + assistant（seq 2、3）
+        log.append_user(1u64, long.clone())?
+        log.append_assistant(1u64, long.clone())?
+        // 本轮 pending user 帧已落盘（seq 4），但它不在摘要前缀里
+        log.append_user(2u64, "本轮提问：我的代号是什么")?
+        let t0 = Turn { msg: "本轮提问：我的代号是什么", settings: settings_for(port), home: "/home", id: "c1", dir: dir.clone(), log: log, turn: 2u64 }
+        let src = std.tasks.CancelSource.new()
+        defer src.close()
+        scope {
+            let server = fork { fake_gateway(port, replies, src.token())? }
+            try {
+                let t = t0
+                let messages = base_messages()
+                messages.push(gateway.ChatMessage { role: "user", content: long.clone() })
+                messages.push(gateway.ChatMessage { role: "assistant", content: long.clone() })
+                messages.push(gateway.ChatMessage { role: "user", content: "本轮提问：我的代号是什么" })
+                let events = Vec.new<str>()
+                let outcome: Option<TurnOutcome> = try run_turn(settings_for(port), mut t, mut messages, 200, { ev => events.push(event_line(ev)) })
+                src.cancel()
+                let served = server.join()?
+                let .Some(out) = outcome else { fail std.sys.IoError { path: "run_turn failed", kind: .Other { code: 1 } } }
+                assert served == 2
+                assert events[0] == "C:要点：早期讨论了长内容"
+                assert out.final_text == "压缩后回答"
+                let frames = session.replay("${dir}/log.jsonl")?
+                // created + user + assistant + pending user + checkpoint + final assistant
+                assert frames.len() == 6
+                assert frames[4].item_type == "context_checkpoint"
+                // covers 必须停在被摘要前缀末帧（assistant seq 3），不许吞掉 pending user seq 4
+                assert frames[4].covers_through_seq < frames[3].seq
+                let hist = history_from(frames.view_of())
+                assert hist[0].content.contains("[conversation summary]")
+                // resume 重建必须含本轮提问（现实现 seq_now() 会把它吞掉）
+                let has_pending = false
+                for m in hist.view_of() {
+                    if m.role == "user" && m.content == "本轮提问：我的代号是什么" { has_pending = true }
+                }
+                assert has_pending
+            } catch { e => { src.cancel(); fail e } }
+        }
+    }
+}
+
+test "engine: mid-turn compaction keeps whole tool turns; resume rebuild has no orphan tool messages" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks } {
+        let port: u16 = 39822
+        // 工具输出巨大：第一轮请求前不压缩，工具帧落盘后第二轮才触发压缩
+        let script_args = "{\"script\": \"text(string.rep(\\\"早期长内容把预算撑爆，\\\", 300))\"}"
+        let replies = [
+            sse_reply([tool_chunk("call_mid", script_args), finish_chunk()], true),
+            sse_reply([delta_chunk("要点：早期提问与巨大工具输出")], true),
+            sse_reply([delta_chunk("中途轮压缩后回答")], true),
+        ]
+        let td = std.r#test.TempDir.with_prefix("t14c2")?
+        defer td.close()?
+        let dir = td.join("c2")?
+        let t0 = turn_with_log(dir, "c2")?
+        let src = std.tasks.CancelSource.new()
+        defer src.close()
+        scope {
+            let server = fork { fake_gateway(port, replies, src.token())? }
+            try {
+                let t = t0
+                let events = Vec.new<str>()
+                let outcome: Option<TurnOutcome> = try run_turn(settings_for(port), mut t, mut base_messages(), 200, { ev => events.push(event_line(ev)) })
+                src.cancel()
+                let served = server.join()?
+                let .Some(out) = outcome else { fail std.sys.IoError { path: "run_turn failed", kind: .Other { code: 1 } } }
+                assert served == 3
+                assert out.final_text == "中途轮压缩后回答"
+                let frames = session.replay("${dir}/log.jsonl")?
+                // created + user + assistant_tools + tool_result + checkpoint + final
+                assert frames.len() == 6
+                assert frames[2].item_type == "assistant"
+                assert frames[3].item_type == "tool_result"
+                assert frames[4].item_type == "context_checkpoint"
+                // 摘要前缀只到 user(seq2)：assistant(tool_calls)+tool_result 整轮保留，
+                // covers 不许劈开工具轮（否则 resume 出现孤儿 tool 消息）
+                assert frames[4].covers_through_seq < frames[2].seq
+                let hist = history_from(frames.view_of())
+                let ids = Vec.new<str>()
+                for i in 0..hist.len() {
+                    let m = hist[i]
+                    if m.role == "tool" {
+                        assert i > 0
+                        assert hist[i - 1].role == "assistant"
+                        assert hist[i - 1].tool_calls_json.contains(m.tool_call_id)
+                    }
+                    if !m.tool_calls_json.is_empty() {
+                        let v = std.json.decode<std.json.Value>(m.tool_calls_json)?
+                        for j in 0..v.len() {
+                            let id = v.at(j)?.get("id")?.as_str() ?? ""
+                            ids.push(id)
+                        }
+                    }
+                }
+                // 重建里的每个 tool 消息都有出处（配对完整）
+                for m in hist.view_of() {
+                    if m.role == "tool" { assert ids.contains(m.tool_call_id) }
+                }
+            } catch { e => { src.cancel(); fail e } }
+        }
+    }
+}
+
+test "engine: summary failure then gateway 400 hard-fails with an overflow warning, no retry" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks } {
+        let port: u16 = 39823
+        let long = std.text.repeat("这是一段很长的历史消息内容用来把预算撑爆，", 40)
+        let err_body = "{\"error\":{\"message\":\"This model's maximum context length is 8192 tokens\",\"type\":\"invalid_request_error\",\"code\":\"context_length_exceeded\"}}"
+        let replies = [
+            http_400_reply(err_body),
+            http_400_reply(err_body),
+        ]
+        let td = std.r#test.TempDir.with_prefix("t14h1")?
+        defer td.close()?
+        let dir = td.join("h1")?
+        let t0 = turn_with_log(dir, "h1")?
+        let src = std.tasks.CancelSource.new()
+        defer src.close()
+        scope {
+            let server = fork { fake_gateway(port, replies, src.token())? }
+            try {
+                let t = t0
+                let messages = base_messages()
+                messages.push(gateway.ChatMessage { role: "user", content: long.clone() })
+                messages.push(gateway.ChatMessage { role: "assistant", content: long.clone() })
+                let events = Vec.new<str>()
+                let outcome: Option<TurnOutcome> = try run_turn(settings_for(port), mut t, mut messages, 200, { ev => events.push(event_line(ev)) })
+                src.cancel()
+                let served = server.join()?
+                let .Some(out) = outcome else { fail std.sys.IoError { path: "run_turn failed", kind: .Other { code: 1 } } }
+                // 恰好两次请求：摘要失败警告继续（第一层），主请求 400 即硬失败，不许重试
+                assert served == 2
+                assert out.final_text == ""
+                assert round_status(out.hit_limit, out.done) == 1
+                assert events.len() == 2
+                assert events[0] == "W:warning: compaction summary was empty; continuing with full history"
+                assert events[1].starts_with("W:")
+                assert events[1].contains("context")
+                assert events[1].contains("compaction")
+                let frames = session.replay("${dir}/log.jsonl")?
+                // created + user + 空 assistant 收尾帧：不丢帧
+                assert frames.len() == 3
+                assert frames[2].item_type == "assistant"
+            } catch { e => { src.cancel(); fail e } }
+        }
+    }
+}
+
+test "engine: summary failure then ClientError.Response 400 hard-fails without retry" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks } {
+        let port: u16 = 39824
+        let long = std.text.repeat("这是一段很长的历史消息内容用来把预算撑爆，", 40)
+        let err_body = "{\"error\":{\"message\":\"maximum context length exceeded\",\"code\":\"context_length_exceeded\"}}"
+        // 超长单行（>SSE_LINE_MAX）走 http.ClientError.Response{status:400} 形态
+        let big = "${err_body} ${std.text.repeat("x", 1_100_000u64)}"
+        let replies = [
+            http_400_reply(err_body),
+            http_400_reply(big),
+        ]
+        let td = std.r#test.TempDir.with_prefix("t14h2")?
+        defer td.close()?
+        let dir = td.join("h2")?
+        let t0 = turn_with_log(dir, "h2")?
+        let src = std.tasks.CancelSource.new()
+        defer src.close()
+        scope {
+            let server = fork { fake_gateway(port, replies, src.token())? }
+            try {
+                let t = t0
+                let messages = base_messages()
+                messages.push(gateway.ChatMessage { role: "user", content: long.clone() })
+                messages.push(gateway.ChatMessage { role: "assistant", content: long.clone() })
+                let events = Vec.new<str>()
+                let outcome: Option<TurnOutcome> = try run_turn(settings_for(port), mut t, mut messages, 200, { ev => events.push(event_line(ev)) })
+                src.cancel()
+                let served = server.join()?
+                let .Some(out) = outcome else { fail std.sys.IoError { path: "run_turn failed", kind: .Other { code: 1 } } }
+                assert served == 2
+                assert out.final_text == ""
+                assert round_status(out.hit_limit, out.done) == 1
+                assert events.len() == 2
+                assert events[0] == "W:warning: compaction summary was empty; continuing with full history"
+                assert events[1].contains("context")
+                assert events[1].contains("compaction")
+                let frames = session.replay("${dir}/log.jsonl")?
+                assert frames.len() == 3
+            } catch { e => { src.cancel(); fail e } }
+        }
+    }
+}
+
+test "engine: second compaction checkpoint covers only its own prefix; newest checkpoint wins on resume" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks } {
+        let port1: u16 = 39825
+        let port2: u16 = 39826
+        let long = std.text.repeat("早期长内容把预算撑爆，", 60)
+        let long_reply = "第一次压缩后回答：${long}"
+        let td = std.r#test.TempDir.with_prefix("t14c3")?
+        defer td.close()?
+        let dir = td.join("c3")?
+        std.sys.Fs.make_dir_all(dir)?
+        let log = session.Log.create(dir, "c3", "/ws")?
+        log.append_user(1u64, long.clone())?
+        log.append_assistant(1u64, long.clone())?
+        log.append_user(2u64, "第二次提问")?
+        let t0 = Turn { msg: "第二次提问", settings: settings_for(port1), home: "/home", id: "c3", dir: dir.clone(), log: log, turn: 2u64 }
+        // 第一段：第一次压缩（摘要请求 + 主请求）
+        let replies1 = [
+            sse_reply([delta_chunk("要点一：早期长内容")], true),
+            sse_reply([delta_chunk(long_reply.clone())], true),
+        ]
+        let src1 = std.tasks.CancelSource.new()
+        defer src1.close()
+        let t = t0
+        scope {
+            let server = fork { fake_gateway(port1, replies1, src1.token())? }
+            try {
+                let messages = base_messages()
+                messages.push(gateway.ChatMessage { role: "user", content: long.clone() })
+                messages.push(gateway.ChatMessage { role: "assistant", content: long.clone() })
+                messages.push(gateway.ChatMessage { role: "user", content: "第二次提问" })
+                let events1 = Vec.new<str>()
+                let o1: Option<TurnOutcome> = try run_turn(settings_for(port1), mut t, mut messages, 200, { ev => events1.push(event_line(ev)) })
+                src1.cancel()
+                let served = server.join()?
+                let .Some(out1) = o1 else { fail std.sys.IoError { path: "run_turn 1 failed", kind: .Other { code: 1 } } }
+                assert served == 2
+                assert out1.final_text == long_reply
+            } catch { e => { src1.cancel(); fail e } }
+        }
+        // 第二段走真 resume 形态：crc replay → history_from 重建 → 本轮 user 帧落盘
+        let frames1 = session.replay("${dir}/log.jsonl")?
+        let hist1 = history_from(frames1.view_of())
+        t.log.append_user(3u64, "第三次提问")?
+        t.turn = 3u64
+        let replies2 = [
+            sse_reply([delta_chunk("要点二：含第一次回答与第二次提问")], true),
+            sse_reply([delta_chunk("第二次压缩后回答")], true),
+        ]
+        let src2 = std.tasks.CancelSource.new()
+        defer src2.close()
+        scope {
+            let server = fork { fake_gateway(port2, replies2, src2.token())? }
+            try {
+                let m2 = base_messages()
+                for m in hist1.view_of() {
+                    m2.push(gateway.ChatMessage { role: m.role.clone(), content: m.content.clone(), tool_calls_json: m.tool_calls_json.clone(), tool_call_id: m.tool_call_id.clone() })
+                }
+                m2.push(gateway.ChatMessage { role: "user", content: "第三次提问" })
+                let events2 = Vec.new<str>()
+                let o2: Option<TurnOutcome> = try run_turn(settings_for(port2), mut t, mut m2, 200, { ev => events2.push(event_line(ev)) })
+                src2.cancel()
+                let served = server.join()?
+                let .Some(out2) = o2 else { fail std.sys.IoError { path: "run_turn 2 failed", kind: .Other { code: 1 } } }
+                assert served == 2
+                assert out2.final_text == "第二次压缩后回答"
+            } catch { e => { src2.cancel(); fail e } }
+        }
+        let frames = session.replay("${dir}/log.jsonl")?
+        // created+user+assistant+user2 + cp1+final1 + user3 + cp2+final2
+        assert frames.len() == 9
+        assert frames[4].item_type == "context_checkpoint"
+        assert frames[7].item_type == "context_checkpoint"
+        // cp1 只盖到 assistant(seq3)；cp2 只盖到 final1(seq6)，都不吞本轮 pending user
+        assert frames[4].covers_through_seq == 3
+        assert frames[7].covers_through_seq == 6
+        let hist = history_from(frames.view_of())
+        assert hist[0].content.contains("要点二")
+        assert !hist[0].content.contains("要点一")
+        assert hist[1].role == "user"
+        assert hist[1].content == "第三次提问"
+        assert hist[2].role == "assistant"
+        assert hist[2].content == "第二次压缩后回答"
+    }
+}
+
