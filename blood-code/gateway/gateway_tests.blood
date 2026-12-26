@@ -3,7 +3,8 @@ namespace gateway
 /// Read a recorded gateway fixture from this checkout (real host FS; no network).
 fn fixture(name: str) -> str needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, std.Malformed } {
     let home = std.sys.Env.var("HOME") ?? "/Users/admin"
-    std.sys.Fs.read_text("${home}/worktrees/blood-code-fx1/fixtures/gateway/${name}")?
+    // shortcut: checkout location assumed; switch to a manifest-relative path if the repo moves
+    std.sys.Fs.read_text("${home}/Project/blood-code/fixtures/gateway/${name}")?
 }
 
 test "delta_text replays the recorded SSE fixture to [DONE]" {
