@@ -3,8 +3,9 @@ namespace session
 test "seal uses crc32c with the standard check vector" {
     // crc32c("123456789") = 0xE3069283
     assert session.payload_crc("123456789") == 0xE3069283
-    let line = session.seal("{\"v\":1,\"seq\":1}")
-    assert line.starts_with("{\"v\":1,\"seq\":1},\"crc\":\"")
+    // payload is an unterminated prefix (ISSUE-1): seal supplies the one `}`
+    let line = session.seal("{\"v\":1,\"seq\":1")
+    assert line.starts_with("{\"v\":1,\"seq\":1,\"crc\":\"")
     assert line.ends_with("\"}\n")
 }
 
@@ -22,11 +23,20 @@ test "log writes and replays envelopes in order" {
 }
 
 test "every sealed line is valid JSON as a whole (fixture parity)" {
-    let line = session.seal("{\"v\":1,\"seq\":1,\"kind\":\"item\"}")
+    let line = session.seal("{\"v\":1,\"seq\":1,\"kind\":\"item\"")
     // whole line must decode; extra closing brace before ,"crc" breaks this
     let cur = std.json.Cursor.new(line)
     let kind = cur.field("kind")?.as_str()?
     assert kind == "item"
+    let crc = cur.field("crc")?.as_str()?
+    assert crc.len() == 8u64
+}
+
+test "nested data object keeps its closing brace in sealed line" {
+    let line = session.seal("{\"v\":1,\"kind\":\"item\",\"type\":\"user\",\"data\":{\"text\":\"hi\",\"images\":[]}")
+    let cur = std.json.Cursor.new(line)
+    let text = cur.field("data")?.field("text")?.as_str()?
+    assert text == "hi"
     let crc = cur.field("crc")?.as_str()?
     assert crc.len() == 8u64
 }
