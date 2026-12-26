@@ -27,6 +27,7 @@ Blood 版按 Blood 的习惯重新设计，模块划分、类型、行数都不�
 3. **codemode 只砍 QuickJS，保留 Lua**：vendor/lua 的 C 源码走 FFI 照搬，宿主用 Blood 重写。
 4. **HTTPS 直接用 pkg/http.tls**：官方标注 unaudited，个人使用、不上生产，风险接受。
 5. **功能迁移**：见第 1 节，Zig 源码不逐行读，只按需查行为。
+6. **配置根 `~/.blood-code`**（2026-12-26 确认）：settings.json、sessions/、logs 都在这个目录下，不共用 ~/.fx。settings.json 的字段格式沿用 fx 的 schema（provider/base_url/models），首次运行可从 ~/.fx/settings.json 拷一份当起点；录夹具仍从 ~/.fx 取真实样本。
 
 裁剪在 Zig 版里对应的规模（仅说明砍掉的复杂度，不是工作量预算）：
 permissions 13,436 行 + 审批 UI 5,585 行 + MCP 三块 41,783 行 + QuickJS 路径约 4,500 行。
@@ -122,11 +123,11 @@ blood new fx --workspace
 
 ### M1 能对话（最小 agent 循环）
 
-- 建第 6 节目录骨架；config 读 settings.json（provider、model、key）。
+- 建第 6 节目录骨架；config 读 ~/.blood-code/settings.json（provider、base_url、model；schema 沿用 fx）。目录或文件不存在时报清晰错误并提示从 ~/.fx/settings.json 拷贝。
 - gateway：请求编码 → http.tls 发送 → SSE 逐事件解码 → 文本增量回调。
   报文以 fixtures 为准，先只支持文本，无工具。
-- session：新会话写 session.json（格式对照夹具），追加消息。
-- CLI：`fx "一句话"` 流式打印回复后退出。
+- session：新会话写 ~/.blood-code/sessions/<id>/session.json（格式对照夹具），追加消息。
+- CLI：`fx "一句话"` 流式打印回复后退出；会话写 ~/.blood-code/sessions/。
 
 验收：真实对话一轮成功；session.json 与 Zig 版同构（字段级对照夹具）。
 
