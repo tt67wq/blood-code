@@ -6,17 +6,16 @@ pub fn payload_crc(payload: str) -> u32 {
 }
 
 /// Seal one payload into a log line: payload + ,"crc":"<8 hex>"} + newline.
-/// The payload is an unterminated JSON object prefix (no trailing `}`);
-/// seal supplies the single closing brace so the whole line is valid JSON.
-/// A legacy terminated payload (`...}`) is tolerated: its brace is dropped
-/// from the crc-covered prefix and re-supplied by the seal suffix.
+/// Contract: payload is an unterminated JSON object prefix (no top-level
+/// closing brace); Log.emit is the only producer and guarantees the format.
+/// seal computes crc over the payload as given and supplies the one closing
+/// brace, so the whole line is valid JSON. Nested object braces are untouched.
 pub fn seal(payload: str) -> str {
-    let body = if payload.ends_with("}") { payload[0u64..payload.len() - 1u64].clone() } else { payload.clone() }
-    let crc = payload_crc(body)
+    let crc = payload_crc(payload)
     let hex = std.bytes.Bytes.new()
     hex.push_hex(crc.to_u64(), 8u64, .Lower)
     let hx = try { hex.to_str()? } catch { std.Malformed {} => "????????" }
-    return "${body},\"crc\":\"${hx}\"}\n"
+    return "${payload},\"crc\":\"${hx}\"}\n"
 }
 
 pub struct Frame {
