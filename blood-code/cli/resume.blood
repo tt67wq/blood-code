@@ -13,8 +13,15 @@ pub struct Args {
 }
 
 pub fn parse_args(args: [str]) -> Args fails { BadArgs } {
-    if args.len() == 0u64 { fail BadArgs { why: "usage: blood-code \"一句话\" | --resume <id> \"一句话\" | --list" } }
+    if args.len() == 0u64 { fail BadArgs { why: "usage: blood-code \"一句话\" | --resume <id> \"一句话\" | --list | --tui [--resume <id>]" } }
     let first = args[0]
+    if first == "--tui" {
+        if args.len() == 1u64 { return Args { mode: "tui" } }
+        if args.len() == 3u64 && args[1] == "--resume" {
+            return Args { mode: "tui", id: args[2].clone() }
+        }
+        fail BadArgs { why: "--tui takes no message; use --tui [--resume <id>]" }
+    }
     if first == "--list" {
         return Args { mode: "list" }
     }
