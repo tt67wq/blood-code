@@ -29,7 +29,8 @@ Blood 版按 Blood 的习惯重新设计，模块划分、类型、行数都不�
 5. **功能迁移**：见第 1 节，Zig 源码不逐行读，只按需查行为。
 6. **不做 fx ask**（2026-12-26 确认）：ask_user_question 工具及整套问答 UI 不迁（Zig 侧核心 6 文件 4651 行，另 46 个文件有引用）。agent 需要澄清时直接在回复文本里问，不走结构化提问工具。
 7. **codemode 是一等公民**（2026-12-26 确认）：模型工具面只有一个 `codemode`（Lua 脚本），没有可选开关。read_file/write_file/edit_file/glob_files/grep_files/run_command/web_fetch 全部作为沙箱内 tools.* 桥存在，不注册为独立模型工具。协议层只解析一种 tool_call；工具执行入口在桥的宿主侧。原 M2（工具）与 M4（codemode）合并。
-8. **配置根 `~/.blood-code`**（2026-12-26 确认）：settings.json、sessions/、logs 都在这个目录下，不共用 ~/.fx。settings.json 的字段格式沿用 fx 的 schema（provider/base_url/models），首次运行可从 ~/.fx/settings.json 拷一份当起点；录夹具仍从 ~/.fx 取真实样本。
+8. **不做回复语言校验**（2026-12-26 确认）：response_language 守护（Zig 侧 2 文件 561 行 + 13 个文件引用）不迁。回复语言只靠提示词一句"始终用中文回复"，不做运行时检测/重问。
+9. **配置根 `~/.blood-code`**（2026-12-26 确认）：settings.json、sessions/、logs 都在这个目录下，不共用 ~/.fx。settings.json 的字段格式沿用 fx 的 schema（provider/base_url/models），首次运行可从 ~/.fx/settings.json 拷一份当起点；录夹具仍从 ~/.fx 取真实样本。
 
 裁剪在 Zig 版里对应的规模（仅说明砍掉的复杂度，不是工作量预算）：
 permissions 13,436 行 + 审批 UI 5,585 行 + MCP 三块 41,783 行 + QuickJS 路径约 4,500 行。
