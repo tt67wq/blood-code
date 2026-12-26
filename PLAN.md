@@ -192,6 +192,8 @@ M2 实现时按桥面实际能力裁剪，不引入未实现的工具名。
 
 活页：
 - [x] M0/M1 完成，已推 GitHub；M2 提示词骨架见第 7 节
-- [ ] M2：T-5 Lua 宿主交付（29 绿，prelude+coroutine 桥路线）评审中；T-6 工具桥（30 绿）评审中；两评审 pass 后合并派 T-7 协议接线（回放基准 fixtures/gateway/tool_turn_*）
+- [x] M2 wave-1：T-5 Lua 宿主（prelude+coroutine 桥，无 C 回调过 FFI）+ T-6 工具桥（7 工具）双评审 pass 已合并
+- [ ] T-7 协议接线待派：tools 数组仅 codemode、tool_call→lua.run→tool 消息循环、system prompt 用第 7 节骨架；回放基准 fixtures/gateway/tool_turn_*；顺手修两评审的 minor 项
+- [ ] fx/ workspace 目录改名（用户提出，不急）：等 M2 收官、worker 清理后一并改，避免撞 ownership
 - [ ] Zig 版 chat_completions.zig:11 的 auto_classifier 引用裁剪影响：M2 动协议时确认
 - [ ] tui 帧率压测：M4 上真实流式渲染时做
