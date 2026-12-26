@@ -117,7 +117,7 @@ fn run_one_turn_with(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget
 /// 进 composer / 滚动 / quit_pending → render。busy 中 Enter 语义：吞掉不排队
 /// （shell.handle_key 的 busy 门控），文本留在 composer，TurnEnd 后再按 Enter
 /// 提交——最简单且不易误触。q/Ctrl+C 仍延迟到 TurnEnd 落盘后兑现（T-13 契约）。
-fn busy_repaint(mut rt: tui.Runtime<shell.Msg>, mut s: shell.State, inbox: std.sync.Channel<shell.Msg>, keys: std.sync.Channel<str>, now_ns: u64, mut quitting: bool) {
+fn busy_repaint(mut rt: tui.Runtime<shell.Msg>, mut s: shell.State, inbox: std.sync.Channel<shell.Msg>, keys: std.sync.Channel<std.bytes.Bytes>, now_ns: u64, mut quitting: bool) {
     loop {
         match inbox.try_recv() {
             .Ok(m) => {
@@ -131,7 +131,7 @@ fn busy_repaint(mut rt: tui.Runtime<shell.Msg>, mut s: shell.State, inbox: std.s
     loop {
         match keys.try_recv() {
             .Ok(chunk) => {
-                rt.step_host_bytes(std.bytes.of_str(chunk).view_of(), false, now_ns, mut events)
+                rt.step_host_bytes(chunk.view_of(), false, now_ns, mut events)
                 got_keys = true
             },
             .Err(_) => break,
@@ -254,7 +254,8 @@ fn tui_run(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64) -> 
     // T-15 busy 键盘泵：回合中 poll_host（截止=now，非阻塞）读到的原始字节经
     // keys 通道交给 busy_repaint 解码——引擎/LuaC/Net/Fs 全程留在本线程，
     // 泵只发生在引擎事件间隙（on_event repaint 钩子），不跨 PoolTasks worker。
-    let keys = std.sync.Channel.new<str>(256)
+    // 原始字节通道（非 str）：多字节 UTF-8 被 read 边界噼开也不丢字节，解码器自己攒
+    let keys = std.sync.Channel.new<std.bytes.Bytes>(256)
     let scratch: [u8; 4096] = [0; 4096]
     let events = Vec.with_capacity<terminal.Event>(64)
     let quitting = false
@@ -317,19 +318,18 @@ fn tui_run(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64) -> 
                     loop {
                         let got = h.read(now, mut scratch)
                         if got <= 0 { break }
-                        let chunk = try { std.text.from_utf8_slice(scratch[0..got.to_u64()])? } catch { std.Malformed { .. } => "" }
-                        if !chunk.is_empty() {
-                            if is_rep {
-                                // 宿主合成报告（粘贴/控制串回复）不进按键通道，直接解码路由
-                                let rep_events = Vec.with_capacity<terminal.Event>(8)
-                                rt.step_host_bytes(std.bytes.of_str(chunk).view_of(), true, now, mut rep_events)
-                                for ev in rep_events.view_of() {
-                                    let act = shell.handle_key(mut state, ev, { _ => () })
-                                    if act == tui.Action.Quit { quitting = true }
-                                }
-                            } else {
-                                let _ = keys.try_send(chunk)
+                        let raw = std.bytes.Bytes.new()
+                        raw.push_bytes(scratch[0..got.to_u64()])
+                        if is_rep {
+                            // 宿主合成报告（粘贴/控制串回复）不进按键通道，直接解码路由
+                            let rep_events = Vec.with_capacity<terminal.Event>(8)
+                            rt.step_host_bytes(raw.view_of(), true, now, mut rep_events)
+                            for ev in rep_events.view_of() {
+                                let act = shell.handle_key(mut state, ev, { _ => () })
+                                if act == tui.Action.Quit { quitting = true }
                             }
+                        } else {
+                            let _ = keys.try_send(raw)
                         }
                     }
                 }

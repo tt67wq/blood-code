@@ -154,15 +154,15 @@ test "tui busy pump: typing during a turn echoes into the composer mid-turn" {
         let _ = shell.apply(mut s, shell.Msg.TurnBegin)
         let inbox = std.sync.Channel.new<shell.Msg>(64)
         defer std.sync.Channel.release(inbox)
-        let keys = std.sync.Channel.new<str>(64)
+        let keys = std.sync.Channel.new<std.bytes.Bytes>(64)
         defer std.sync.Channel.release(keys)
-        let _ = keys.try_send("hi")
+        let _ = keys.try_send(std.bytes.Bytes.from_vec(std.bytes.of_str("hi")))
         let quitting = false
         busy_repaint(mut rt, mut s, inbox, keys, 0u64, mut quitting)
         assert s.composer.text() == "hi"
         assert rt.capture_text().contains("hi")
         // busy 中 Enter 不提交、不清空（吞掉语义）
-        let _ = keys.try_send("\r")
+        let _ = keys.try_send(std.bytes.Bytes.from_vec(std.bytes.of_str("\r")))
         busy_repaint(mut rt, mut s, inbox, keys, 0u64, mut quitting)
         assert s.composer.text() == "hi"
         assert !quitting
@@ -181,9 +181,9 @@ test "tui busy pump: PageUp during a turn scrolls immediately and new deltas do 
         assert rt.capture_text().contains("row-39")
         let inbox = std.sync.Channel.new<shell.Msg>(64)
         defer std.sync.Channel.release(inbox)
-        let keys = std.sync.Channel.new<str>(64)
+        let keys = std.sync.Channel.new<std.bytes.Bytes>(64)
         defer std.sync.Channel.release(keys)
-        let _ = keys.try_send("\x1b[5~")
+        let _ = keys.try_send(std.bytes.Bytes.from_vec(std.bytes.of_str("\x1b[5~")))
         let quitting = false
         busy_repaint(mut rt, mut s, inbox, keys, 0u64, mut quitting)
         assert !s.follow
@@ -204,20 +204,20 @@ test "tui busy pump: q while busy defers quit to TurnEnd and Esc clears the comp
         let _ = shell.apply(mut s, shell.Msg.TurnBegin)
         let inbox = std.sync.Channel.new<shell.Msg>(64)
         defer std.sync.Channel.release(inbox)
-        let keys = std.sync.Channel.new<str>(64)
+        let keys = std.sync.Channel.new<std.bytes.Bytes>(64)
         defer std.sync.Channel.release(keys)
-        let _ = keys.try_send("draft")
+        let _ = keys.try_send(std.bytes.Bytes.from_vec(std.bytes.of_str("draft")))
         let quitting = false
         busy_repaint(mut rt, mut s, inbox, keys, 0u64, mut quitting)
         assert s.composer.text() == "draft"
         // Esc 清空 composer：孤立 ESC 有 25ms 消歧窗口（可能续成序列），
         // 下一次泵（now 已过窗口）才判定为 Escape 按键——生产里引擎事件持续触发泵
-        let _ = keys.try_send("\x1b")
+        let _ = keys.try_send(std.bytes.Bytes.from_vec(std.bytes.of_str("\x1b")))
         busy_repaint(mut rt, mut s, inbox, keys, 1_000_000_000u64, mut quitting)
         busy_repaint(mut rt, mut s, inbox, keys, 1_100_000_000u64, mut quitting)
         assert s.composer.is_empty()
         // busy 中 q 只挂起退出，不立刻 Quit
-        let _ = keys.try_send("q")
+        let _ = keys.try_send(std.bytes.Bytes.from_vec(std.bytes.of_str("q")))
         busy_repaint(mut rt, mut s, inbox, keys, 2_000_000_000u64, mut quitting)
         assert s.quit_pending
         assert !quitting
