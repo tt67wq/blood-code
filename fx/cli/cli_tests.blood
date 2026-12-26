@@ -42,3 +42,21 @@ test "new_id is non-empty lowercase hex from the clock" {
         }
     }
 }
+
+test "config loads and open_log writes under ~/.blood-code on sim disk" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sim.SimClockStore(), std.sim.SimClock, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home")])?) } {
+        std.sys.Fs.make_dir_all("/home/.blood-code")?
+        std.sys.write_text("/home/.blood-code/settings.json",
+            "{\"provider\":\"magpie\",\"providers\":{\"magpie\":{\"base_url\":\"http://127.0.0.1:3425/v1\"}},\"models\":{\"magpie\":\"dewu/qwen4-max\"}}")?
+        let settings = config.load()?
+        assert settings.model == "dewu/qwen4-max"
+        let id = cli.new_id()
+        let log = cli.open_log("/home", id, "/ws")?
+        log.append_user(1, "一句话")?
+        log.append_assistant(1, "流式回复")?
+        let frames = session.replay("/home/.blood-code/sessions/v2/${id}/log.jsonl")?
+        assert frames.len() == 3
+        assert frames[1].text == "一句话"
+        assert frames[2].text == "流式回复"
+    }
+}
