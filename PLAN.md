@@ -115,7 +115,7 @@ blood-code/
 验收：夹具工具调用轮回放通过；真实任务"读文件并改一行"由模型写 Lua 脚本完成；
 本规划对话用过的 Lua 用法（tools.call、text、store/load）全部可跑。
 
-### M3 能续命（会话完整语义）
+### M3 能续命（会话完整语义）— 完成（resume/compaction/checkpoint；blobs 与二进制缓存留 M5 按需）
 
 - resume：`--resume <id>` 读自家 ~/.blood-code 会话继续对话（决策 10：不碰 ~/.fx 存量）。CLI 加会话列表（最近 N 个）供挑选。
 - compaction：超长历史压缩，语义对照 Zig 版 compactor 行为。
@@ -206,7 +206,8 @@ M2 实现时按桥面实际能力裁剪，不引入未实现的工具名。
 - [x] fx/ workspace 目录已改名 blood-code/（51 测试绿；顺手修掉 gateway 测试写死已删 worktree 夹具路径的隐患）
 - [x] T-8 工具轮帧+resume+--list 评审 pass 已合并（63 测试绿；conductor 独立 e2e：resume 正确复述上文、7 帧 JSON+CRC 全过）
 - [x] T-9 compactor 评审 pass 已合并（70 测试绿；切割不劈工具轮经对抗性用例实测；view [T]→[T] 借用系 0.0.23 工具链缺陷已声明）
-- [ ] T-10 收官接线已派 fx1：compaction 进循环+checkpoint 帧+三条 minor 清账（16 轮提示/string.dump nil/replay 合并）
-- [ ] M3 顺手项（T-7 评审 minor）：16 轮上限打满时 stderr 提示；string.dump 一并 nil（T-5 评审建议）
+- [x] T-10 评审 pass 已合并；**M3 完成**：多轮 resume + compaction + checkpoint 尾部回放（78 测试绿；conductor 独立 e2e：压缩后凭摘要答对早期事实、checkpoint 后再 resume 仍记得）
+- [ ] M5 挂账（T-10 评审保真度缺口）：covers 声明范围 > 摘要实际覆盖（本轮 user/工具帧可能被摘要顶掉），收紧为 covers=被摘要前缀末帧 seq；中途轮 compaction 同理；摘要失败硬路径
+- [x] M3 顺手项已清（T-10）：16 轮 stderr+exit 1（真实触发验证）、string.dump nil、resume 单次 replay
 - [ ] Zig 版 chat_completions.zig:11 的 auto_classifier 引用裁剪影响：M2 动协议时确认
 - [ ] tui 帧率压测：M4 上真实流式渲染时做
