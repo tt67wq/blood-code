@@ -3,9 +3,12 @@ namespace session
 test "seal uses crc32c with the standard check vector" {
     // crc32c("123456789") = 0xE3069283
     assert session.payload_crc("123456789") == 0xE3069283
-    let line = session.seal("{\"v\":1,\"seq\":1}")
-    assert line.starts_with("{\"v\":1,\"seq\":1},\"crc\":\"")
+    // payload is an unterminated prefix (ISSUE-1): seal supplies the one `}`
+    let line = session.seal("{\"v\":1,\"seq\":1")
+    assert line.starts_with("{\"v\":1,\"seq\":1,\"crc\":\"")
     assert line.ends_with("\"}\n")
+    // legacy terminated payload normalizes to the identical line
+    assert session.seal("{\"v\":1,\"seq\":1}") == line
 }
 
 test "log writes and replays envelopes in order" {
