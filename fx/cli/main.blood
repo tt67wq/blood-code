@@ -1,0 +1,37 @@
+namespace cli
+
+/// Reported when argv carries no user message.
+pub struct NoMessage {}
+
+/// Extract the one-shot user message from argv; missing/blank fails NoMessage.
+pub fn user_message(args: [str]) -> str fails { NoMessage } {
+    fail NoMessage {}
+}
+
+/// Session root: $HOME/.blood-code/sessions/v2
+pub fn sessions_dir(home: str) -> str {
+    ""
+}
+
+/// Session id: timestamp nanoseconds in hex (M1 requires no randomness).
+pub fn new_id() -> str needs { std.sys.Clock } {
+    ""
+}
+
+/// Create the session dir and open its log.
+pub fn open_log(home: str, id: str, workspace: str) -> session.Log needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    session.Log.create("", id, workspace)
+}
+
+/// Persist one full turn (user + assistant); returns the session directory.
+pub fn record_turn(home: str, id: str, workspace: str, user: str, assistant: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    ""
+}
+
+pub fn greet() -> str {
+    "hello from cli\n"
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out(greet())?
+}
