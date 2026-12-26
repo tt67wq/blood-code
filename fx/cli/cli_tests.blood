@@ -1,0 +1,62 @@
+namespace cli
+
+test "argv without a message fails NoMessage" {
+    let empty: [str] = []
+    let hit = try { let _ = cli.user_message(empty)?
+        false
+    } catch {
+        cli.NoMessage {} => true,
+    }
+    assert hit
+    assert cli.user_message(["hello world"])? == "hello world"
+}
+
+test "sessions_dir lives under ~/.blood-code/sessions/v2" {
+    assert cli.sessions_dir("/home") == "/home/.blood-code/sessions/v2"
+}
+
+test "record_turn writes user+assistant items that replay" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sim.SimClockStore(), std.sim.SimClock } {
+        let dir = cli.record_turn("/home", "abc123", "/ws", "hello", "hi there")?
+        assert dir == "/home/.blood-code/sessions/v2/abc123"
+        let frames = session.replay("${dir}/log.jsonl")?
+        assert frames.len() == 3
+        assert frames[0].kind == "session_created"
+        assert frames[1].kind == "item"
+        assert frames[1].item_type == "user"
+        assert frames[1].text == "hello"
+        assert frames[1].turn == 1
+        assert frames[2].kind == "item"
+        assert frames[2].item_type == "assistant"
+        assert frames[2].text == "hi there"
+        assert frames[2].turn == 1
+    }
+}
+
+test "new_id is non-empty lowercase hex from the clock" {
+    provide { std.sim.SimClockStore(), std.sim.SimClock } {
+        let id = cli.new_id()
+        assert id.len() > 0
+        for c in id.chars() {
+            assert (c >= 48 && c <= 57) || (c >= 97 && c <= 102)
+        }
+    }
+}
+
+test "config loads and open_log writes under ~/.blood-code on sim disk" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sim.SimClockStore(), std.sim.SimClock, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home")])?) } {
+        std.sys.Fs.make_dir_all("/home/.blood-code")?
+        std.sys.write_text("/home/.blood-code/settings.json",
+            "{\"provider\":\"magpie\",\"providers\":{\"magpie\":{\"base_url\":\"http://127.0.0.1:3425/v1\"}},\"models\":{\"magpie\":\"dewu/qwen4-max\"}}")?
+        let settings = config.load()?
+        assert settings.model == "dewu/qwen4-max"
+        let id = cli.new_id()
+        let log = cli.open_log("/home", id, "/ws")?
+        log.append_user(1, "一句话")?
+        log.append_assistant(1, "流式回复")?
+        let frames = session.replay("/home/.blood-code/sessions/v2/${id}/log.jsonl")?
+        assert frames.len() == 3
+        assert frames[1].text == "一句话"
+        assert frames[2].text == "流式回复"
+    }
+}

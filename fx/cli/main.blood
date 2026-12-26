@@ -1,0 +1,81 @@
+namespace cli
+
+/// Reported when argv carries no user message.
+@derive(Copy)
+pub struct NoMessage {}
+
+/// Extract the one-shot user message from argv; missing/blank fails NoMessage.
+pub fn user_message(args: [str]) -> str fails { NoMessage } {
+    if args.len() == 0u64 { fail NoMessage {} }
+    let a = args[0]
+    if a.trim().is_empty() { fail NoMessage {} }
+    return a.clone()
+}
+
+/// Session root: $HOME/.blood-code/sessions/v2
+pub fn sessions_dir(home: str) -> str {
+    "${home}/.blood-code/sessions/v2"
+}
+
+/// Session id: timestamp nanoseconds in hex (M1 requires no randomness).
+pub fn new_id() -> str needs { std.sys.Clock } {
+    let ns = std.time.wall_ns()
+    let b = std.bytes.Bytes.new()
+    b.push_hex(ns.to_u64(), 16u64, .Lower)
+    return try { b.to_str()? } catch { std.Malformed {} => "0" }
+}
+
+/// Create the session dir and open its log.
+pub fn open_log(home: str, id: str, workspace: str) -> session.Log needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let dir = "${sessions_dir(home)}/${id}"
+    std.sys.Fs.make_dir_all(dir)?
+    return session.Log.create(dir, id, workspace)?
+}
+
+/// Persist one full turn (user + assistant); returns the session directory.
+pub fn record_turn(home: str, id: str, workspace: str, user: str, assistant: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let log = open_log(home, id, workspace)?
+    log.append_user(1u64, user)?
+    log.append_assistant(1u64, assistant)?
+    return "${sessions_dir(home)}/${id}"
+}
+
+// --- T-1 integration (enable after gateway lands its contract) ---
+// The gateway contract (T-2 task):
+//   pub struct ChatMessage { pub role: str, pub content: str }
+//   pub struct Reply { pub text: str, pub events: u64, pub done: bool }
+//   pub fn chat(base_url: str, model: str, messages: [ChatMessage], on_delta: |str| -> ()) -> Reply
+// Uncomment `ask` + the provide block below once fx/gateway exports chat/ChatMessage/Reply.
+//
+// pub fn ask(args: [str]) -> u8
+//     needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup }
+//     fails { NoMessage, config.MissingSettings, config.BadSettings, std.sys.IoError, std.Malformed, std.json.Bad, http.ClientError }
+// {
+//     let msg = user_message(args)?
+//     let settings = config.load()?
+//     let home = std.sys.Env.var_non_empty("HOME") ?? ""
+//     let id = new_id()
+//     let log = open_log(home, id, home)?
+//     log.append_user(1u64, msg)?
+//     let messages = [gateway.ChatMessage { role: "user", content: msg }]
+//     let reply = gateway.chat(settings.base_url, settings.model, messages, |delta| {
+//         std.sys.Stdio.write_out(delta) catch { _ => () }
+//     })
+//     std.sys.Stdio.write_out("\n")?
+//     log.append_assistant(1u64, reply.text)?
+//     return 0
+// }
+
+pub fn main() -> u8 fails { NoMessage, config.MissingSettings, config.BadSettings, std.sys.IoError, std.Malformed, std.json.Bad } {
+    provide { std.sys.Host } {
+        let msg = user_message(std.os.args())?
+        let settings = config.load()?
+        let home = std.sys.Env.var_non_empty("HOME") ?? ""
+        let id = new_id()
+        let log = open_log(home, id, home)?
+        log.append_user(1u64, msg)?
+        std.sys.Stdio.write_out("gateway pending T-1: would chat ${settings.base_url} model=${settings.model}\n")?
+        log.append_assistant(1u64, "")?
+        return 0
+    }
+}

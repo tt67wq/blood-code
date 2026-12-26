@@ -1,0 +1,6 @@
+Package {
+    name: "cli"
+    version: "0.1.0"
+    entry: "cli.main"
+    deps: [Dep { name: "config" }, Dep { name: "session" }, Dep { name: "gateway", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }]
+}
