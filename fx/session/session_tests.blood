@@ -1,0 +1,22 @@
+namespace session
+
+test "seal uses crc32c with the standard check vector" {
+    // crc32c("123456789") = 0xE3069283
+    assert session.payload_crc("123456789") == 0xE3069283
+    let line = session.seal("{\"v\":1,\"seq\":1}")
+    assert line.starts_with("{\"v\":1,\"seq\":1},\"crc\":\"")
+    assert line.ends_with("\"}\n")
+}
+
+test "log writes and replays envelopes in order" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sim.SimClockStore(), std.sim.SimClock } {
+        std.sys.Fs.make_dir_all("/s/v2/test1")?
+        let log = session.Log.create("/s/v2/test1", "test1", "/ws")?
+        log.append_user(1, "hello")?
+        log.append_assistant(1, "hi there")?
+        let frames = session.replay("/s/v2/test1/log.jsonl")?
+        assert frames.len() == 3
+        assert frames[0].kind == "session_created"
+        assert frames[1].kind == "item"
+    }
+}

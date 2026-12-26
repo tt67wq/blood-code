@@ -1,0 +1,20 @@
+namespace config
+
+test "config parses fx-schema settings.json" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home")])?) } {
+        std.sys.Fs.make_dir_all("/home/.blood-code")?
+        std.sys.write_text("/home/.blood-code/settings.json",
+            "{\"provider\":\"magpie\",\"providers\":{\"magpie\":{\"base_url\":\"http://127.0.0.1:3425/v1\",\"protocol\":\"openai-chat-completions\"}},\"models\":{\"magpie\":\"dewu/qwen4-max\"}}")?
+        let c = config.load()?
+        assert c.provider == "magpie"
+        assert c.base_url == "http://127.0.0.1:3425/v1"
+        assert c.model == "dewu/qwen4-max"
+    }
+}
+
+test "config missing file fails with MissingSettings" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home")])?) } {
+        let r = config.load()
+        assert r is .Err(.MissingSettings(_))
+    }
+}
