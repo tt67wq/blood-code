@@ -3,7 +3,7 @@ namespace gateway
 /// Read a recorded gateway fixture from this checkout (real host FS; no network).
 fn fixture(name: str) -> str needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, std.Malformed } {
     let home = std.sys.Env.var("HOME") ?? "/Users/admin"
-    std.sys.Fs.read_text("${home}/worktrees/blood-code-fx1/fixtures/gateway/${name}")
+    std.sys.Fs.read_text("${home}/worktrees/blood-code-fx1/fixtures/gateway/${name}")?
 }
 
 test "delta_text replays the recorded SSE fixture to [DONE]" {
@@ -39,11 +39,11 @@ test "delta_text yields empty on role-only, empty-delta and malformed chunks" {
 
 test "request body encodes model, messages and stream:true with JSON escaping" {
     let messages = [gateway.ChatMessage { role: "user", content: "say \"hi\"\nnow" }]
-    let body = gateway.request_body("dewu/qwen4-max", messages)
+    let body = gateway.request_body("dewu/qwen4-max", messages)?
     let v = std.json.decode<std.json.Value>(body)?
-    assert v.get("model")?.as_str() ?? "" == "dewu/qwen4-max"
+    assert (v.get("model")?.as_str() ?? "") == "dewu/qwen4-max"
     assert v.get("stream")?.as_bool() ?? false
     let m0 = v.get("messages")?.at(0)?
-    assert m0.get("role")?.as_str() ?? "" == "user"
-    assert m0.get("content")?.as_str() ?? "" == "say \"hi\"\nnow"
+    assert (m0.get("role")?.as_str() ?? "") == "user"
+    assert (m0.get("content")?.as_str() ?? "") == "say \"hi\"\nnow"
 }

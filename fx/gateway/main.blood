@@ -1,13 +1,91 @@
 namespace gateway
 
-pub fn greet() -> str {
-    "hello from gateway\n"
+pub struct ChatMessage {
+    pub role: str,
+    pub content: str,
 }
 
-pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
-    std.sys.Stdio.write_out(greet())?
+pub struct Reply {
+    pub text: str,
+    pub events: u64,
+    pub done: bool,
 }
 
-test "greets" {
-    assert greet() == "hello from gateway\n"
+/// Encode the chat-completions request body: {"model":..,"messages":[..],"stream":true}.
+pub fn request_body(model: str, messages: [ChatMessage]) -> str fails { std.Malformed } {
+    let body = std.bytes.Bytes.new()
+    body.push_str("{\"model\":")
+    std.json.push_str_with(mut body, model, std.json.PutStrOptions {})
+    body.push_str(",\"stream\":true,\"messages\":[")
+    let first = true
+    for m in messages {
+        if !first {
+            body.push_str(",")
+        }
+        first = false
+        body.push_str("{\"role\":")
+        std.json.push_str_with(mut body, m.role, std.json.PutStrOptions {})
+        body.push_str(",\"content\":")
+        std.json.push_str_with(mut body, m.content, std.json.PutStrOptions {})
+        body.push_str("}")
+    }
+    body.push_str("]}")
+    body.to_str()?
 }
+
+/// Parse one SSE data JSON chunk and return its text delta ("" when there is none).
+/// "[DONE]" is the caller's sentinel, not JSON; role-only or malformed chunks give "".
+pub fn delta_text(data: str) -> str {
+    try {
+        let v = std.json.decode<std.json.Value>(data)?
+        let c = v.get("choices")?.at(0)?.get("delta")?.get("content")?
+        c.as_str() ?? ""
+    } catch { _ => "" }
+}
+
+/// Send one streaming chat round (stream:true) and aggregate SSE text deltas;
+/// on_delta fires once per non-empty text delta (the CLI prints it live).
+pub fn chat(base_url: str, model: str, messages: [ChatMessage], on_delta: |str| -> ()) -> Reply
+    needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Stdio }
+    fails { http.ClientError, std.sys.IoError, std.Malformed }
+{
+    let body = request_body(model, messages)?
+    let req = http.ClientRequest.post("${base_url}/chat/completions").with_json_body(body)
+    // Local cleartext gateway (M1): plain http on a private address.
+    let config = http.StreamConfig { allow_http: true, allow_private_ips: true }
+    let s: http.HttpStream = http.HttpStream.open(req, config)?
+    defer http.HttpStream.close(move s)
+    let parser = http.SseParser.new()
+    let text = ""
+    let events: u64 = 0
+    let done = false
+    loop {
+        let .Some(ev) = s.next_sse(mut parser)? else { break () }
+        events += 1
+        if ev.data == "[DONE]" {
+            done = true
+            break ()
+        }
+        let d = delta_text(ev.data)
+        if !d.is_empty() {
+            text.push(d)
+            on_delta(d)
+        }
+    }
+    Reply { text: text, events: events, done: done }
+}
+
+/// One-shot live smoke against the local gateway: `blood run gateway.main`.
+pub fn main() -> u8 fails { http.ClientError, std.sys.IoError, std.Malformed } {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live } {
+        let messages = [ChatMessage { role: "user", content: "Reply with exactly: gateway ok" }]
+        std.sys.Stdio.write_out("assistant: ")?
+        let reply = chat("http://127.0.0.1:3425/v1", "dewu/qwen4-max", messages, { d => std.sys.Stdio.write_out(d) ?? () })?
+        std.sys.Stdio.write_out("\ngateway: ${reply.events} SSE events, [DONE]=${reply.done}\n")?
+        if !reply.done {
+            return 1
+        }
+        0
+    }
+}
+
