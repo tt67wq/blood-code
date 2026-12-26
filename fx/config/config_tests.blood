@@ -14,7 +14,12 @@ test "config parses fx-schema settings.json" {
 
 test "config missing file fails with MissingSettings" {
     provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home")])?) } {
-        let r = config.load()
-        assert r is .Err(.MissingSettings(_))
+        let hit = try { let _ = config.load()?
+            false
+        } catch {
+            config.MissingSettings {} => true,
+            _ => false,
+        }
+        assert hit
     }
 }

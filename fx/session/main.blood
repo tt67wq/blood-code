@@ -1,13 +1,107 @@
 namespace session
 
-pub fn greet() -> str {
-    "hello from session\n"
+/// crc32c (Castagnoli) over a payload, matching fx's session_manager/log.zig.
+pub fn payload_crc(payload: str) -> u32 {
+    return std.hash.crc32c(payload)
 }
 
-pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
-    std.sys.Stdio.write_out(greet())?
+/// Seal one payload into a log line: payload + ,"crc":"<8 hex>"} + newline.
+pub fn seal(payload: str) -> str {
+    let crc = payload_crc(payload)
+    let hex = std.bytes.Bytes.new()
+    hex.push_hex(crc.to_u64(), 8u64, .Lower)
+    let hx = try { hex.to_str()? } catch { std.Malformed {} => "????????" }
+    return "${payload},\"crc\":\"${hx}\"}\n"
 }
 
-test "greets" {
-    assert greet() == "hello from session\n"
+pub struct Frame {
+    pub kind: str,
+    pub seq: u64,
+    pub turn: u64,
+    pub item_type: str,
+    pub text: str,
+}
+
+/// Append-only session log at <dir>/log.jsonl, fx v2 envelope subset for M1.
+pub struct Log {
+    dir: str,
+    seq: u64,
+}
+
+pub fn Log.create(dir: str, id: str, workspace: str) -> Log needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let l = Log { dir: dir.clone(), seq: 0u64 }
+    l.emit("session_created", "\"id\":\"${id}\",\"workspace\":\"${workspace}\",\"role\":\"root\",\"host\":\"app\"")?
+    return l
+}
+
+fn Log.emit(mut l: Log, kind: str, body: str) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    l.seq = l.seq + 1u64
+    let ts = std.time.wall_ns() / 1_000_000i64
+    let payload = "{\"v\":1,\"seq\":${l.seq},\"ts\":${ts},\"kind\":\"${kind}\",${body}}"
+    append_line("${l.dir}/log.jsonl", seal(payload))?
+}
+
+pub fn Log.append_user(mut l: Log, turn: u64, text: str) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    l.emit("item", "\"turn\":${turn},\"type\":\"user\",\"data\":{\"text\":${std.json.encode(text)},\"images\":[],\"work_id\":null}")?
+}
+
+pub fn Log.append_assistant(mut l: Log, turn: u64, text: str) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    l.emit("item", "\"turn\":${turn},\"type\":\"assistant\",\"data\":{\"text\":${std.json.encode(text)}}")?
+}
+
+fn append_line(path: str, line: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .Append)?
+    defer std.sys.Fs.close_quiet(fd)
+    std.sys.Fs.write_all(fd, line)?
+}
+
+/// Replay: verify each line's crc, return the frames in order.
+pub fn replay(path: str) -> Vec<Frame> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, BadLine } {
+    let bytes = std.sys.Fs.read_regular_bounded(path, 64_000_000u64)?
+    let text = bytes.to_str()?
+    let out = Vec.new<Frame>()
+    for line in std.text.lines(text) {
+        if line.len() == 0 { continue }
+        let payload = check_line(line)?
+        let cur = std.json.Cursor.new(payload)
+        let kind = try { cur.field("kind")?.as_str()? } catch { _ => fail BadLine {} }
+        let seq = try { cur.field("seq")?.as_u64()? } catch { _ => fail BadLine {} }
+        let turn_opt = try { cur.get_field("turn")? } catch { _ => fail BadLine {} }
+        let turn = match turn_opt {
+            .Some(c) => try { c.as_u64()? } catch { _ => fail BadLine {} },
+            .None => 0u64,
+        }
+        let type_opt = try { cur.get_field("type")? } catch { _ => fail BadLine {} }
+        let item_type = match type_opt {
+            .Some(c) => try { c.as_str()? } catch { _ => fail BadLine {} },
+            .None => "",
+        }
+        let text_val = try {
+            let d = cur.field("data")?
+            match d.get_field("text")? {
+                .Some(t) => t.as_str()?,
+                .None => "",
+            }
+        } catch { _ => "" }
+        out.push(Frame { kind: kind, seq: seq, turn: turn, item_type: item_type, text: text_val })
+    }
+    return out
+}
+
+pub struct BadLine {}
+
+/// One line must end with ,"crc":"xxxxxxxx"} and the crc must match.
+fn check_line(line: str) -> str fails { BadLine } {
+    // ,"crc":" = 8 chars, 8 hex digits, "} = 2 chars → 18 total
+    let n = line.len()
+    if n < 18u64 { fail BadLine {} }
+    let payload_len = n - 18u64
+    let suffix = line[payload_len..n]
+    if !std.text.starts_with(suffix, ",\"crc\":\"") { fail BadLine {} }
+    if !std.text.ends_with(suffix, "\"}") { fail BadLine {} }
+    let payload = line[0u64..payload_len].clone()
+    let hex = suffix[8u64..16u64]
+    let stored = try { std.num.parse_u64_radix(hex, 16u8)? } catch { _ => fail BadLine {} }
+    if payload_crc(payload).to_u64() != stored { fail BadLine {} }
+    return payload
 }
