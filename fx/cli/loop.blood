@@ -1,0 +1,53 @@
+namespace cli
+
+/// Hard cap on model<->sandbox rounds per task (anti-runaway).
+pub const MAX_ROUNDS: u64 = 16
+
+/// Extract the Lua script from a codemode tool_call arguments JSON string.
+/// Malformed JSON or a missing/non-string script fails BadScript so the loop
+/// can feed the error back to the model instead of dying.
+pub struct BadScript {
+    pub why: str,
+}
+
+pub fn script_of(arguments: str) -> str fails { BadScript } {
+    let v = try { std.json.decode<std.json.Value>(arguments)? } catch {
+        std.json.Bad { .. } => fail BadScript { why: "tool_call arguments are not valid JSON" },
+    }
+    let s = try { v.get("script")? } catch { _ => fail BadScript { why: "tool_call arguments missing field: script" } }
+    let .Some(script) = s.as_str() else {
+        fail BadScript { why: "tool_call script must be a string" }
+    }
+    return script
+}
+
+/// The tool_calls array JSON for an assistant tool-turn message (round-2
+/// fixture shape: id/type/function{name,arguments}). Built as JSON text so
+/// escaping is std.json's, not hand-rolled.
+pub fn tool_calls_array(calls: [gateway.ToolCall]) -> str {
+    let b = std.bytes.Bytes.new()
+    b.push_str("[")
+    let first = true
+    for c in calls {
+        if !first {
+            b.push_str(",")
+        }
+        first = false
+        b.push_str("{\"id\":${std.json.encode(c.id)},\"type\":\"function\",\"function\":{\"name\":${std.json.encode(c.name)},\"arguments\":${std.json.encode(c.arguments)}}}")
+    }
+    b.push_str("]")
+    return b.to_str() ?? "[]"
+}
+
+/// The tool result string fed back after one sandbox run: on success the
+/// text() output (or a note when the script printed nothing); on failure the
+/// error text, so the model can self-correct (loop continues).
+pub fn sandbox_result(r: lua.RunResult) -> str {
+    if r.ok {
+        if r.text_output.is_empty() {
+            return "(script ran ok; no text() output)"
+        }
+        return r.text_output.clone()
+    }
+    return "script error: ${r.error}"
+}

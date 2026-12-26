@@ -1,0 +1,100 @@
+namespace cli
+
+test "script_of extracts the script from fixture arguments" {
+    let args = "{\"script\": \"return tools.call(\\\"read_file\\\", {path = \\\"/tmp/m2-fixture-target.txt\\\"})\"}"
+    let script = cli.script_of(args)?
+    assert script == "return tools.call(\"read_file\", {path = \"/tmp/m2-fixture-target.txt\"})"
+}
+
+test "script_of failures name the problem instead of trapping" {
+    let bad_json = try { let _ = cli.script_of("not json")?
+        ""
+    } catch { cli.BadScript { why } => why }
+    assert bad_json.contains("not valid JSON")
+    let missing = try { let _ = cli.script_of("{\"other\":1}")?
+        ""
+    } catch { cli.BadScript { why } => why }
+    assert missing.contains("script")
+    let non_str = try { let _ = cli.script_of("{\"script\":42}")?
+        ""
+    } catch { cli.BadScript { why } => why }
+    assert non_str.contains("string")
+}
+
+test "tool_calls_array matches the round2 fixture assistant message shape" {
+    let calls = [gateway.ToolCall {
+        id: "call_39b176220e6b411b95724d2b",
+        name: "codemode",
+        arguments: "{\"script\": \"text(1)\"}",
+    }]
+    let arr = cli.tool_calls_array(calls)
+    let v = std.json.decode<std.json.Value>(arr)?
+    assert v.len() == 1
+    let tc = v.at(0)?
+    assert (tc.get("id")?.as_str() ?? "") == "call_39b176220e6b411b95724d2b"
+    assert (tc.get("type")?.as_str() ?? "") == "function"
+    let f = tc.get("function")?
+    assert (f.get("name")?.as_str() ?? "") == "codemode"
+    assert (f.get("arguments")?.as_str() ?? "") == "{\"script\": \"text(1)\"}"
+}
+
+test "gateway request body encodes assistant tool turn and tool result messages" {
+    let calls = [gateway.ToolCall { id: "call_x", name: "codemode", arguments: "{\"script\": \"text(1)\"}" }]
+    let messages = [
+        gateway.ChatMessage { role: "system", content: "sys" },
+        gateway.ChatMessage { role: "user", content: "读文件" },
+        gateway.ChatMessage { role: "assistant", content: "", tool_calls_json: cli.tool_calls_array(calls) },
+        gateway.ChatMessage { role: "tool", content: "result \"quoted\"", tool_call_id: "call_x" },
+    ]
+    let body = gateway.request_body_tools("m", messages, "desc")?
+    let v = std.json.decode<std.json.Value>(body)?
+    let ms = v.get("messages")?
+    assert ms.len() == 4
+    let a = ms.at(2)?
+    assert (a.get("role")?.as_str() ?? "") == "assistant"
+    let content = a.get("content")?
+    assert content.is_null()
+    assert (a.get("tool_calls")?.at(0)?.get("function")?.get("name")?.as_str() ?? "") == "codemode"
+    let tr = ms.at(3)?
+    assert (tr.get("role")?.as_str() ?? "") == "tool"
+    assert (tr.get("tool_call_id")?.as_str() ?? "") == "call_x"
+    assert (tr.get("content")?.as_str() ?? "") == "result \"quoted\""
+}
+
+test "sandbox_result feeds errors back as text and notes empty output" {
+    let ok_empty = lua.RunResult { ok: true, text_output: "", error: "", stored: "{}" }
+    assert cli.sandbox_result(ok_empty).contains("no text() output")
+    let ok_text = lua.RunResult { ok: true, text_output: "done", error: "", stored: "{}" }
+    assert cli.sandbox_result(ok_text) == "done"
+    let err = lua.RunResult { ok: false, text_output: "partial", error: "boom", stored: "{}" }
+    let r = cli.sandbox_result(err)
+    assert r.contains("script error")
+    assert r.contains("boom")
+}
+
+test "system prompt covers the bridge face and omits unimplemented features" {
+    let p = cli.SYSTEM_PROMPT
+    assert p.contains("codemode(script)")
+    for name in ["read_file", "write_file", "edit_file", "glob_files", "grep_files", "run_command", "web_fetch"] {
+        assert p.contains(name)
+    }
+    assert p.contains("text(")
+    assert p.contains("本次脚本内")
+    assert !p.contains("@options")
+    assert !p.contains("timeout_ms")
+    assert !p.contains("searchTools")
+    assert cli.TOOL_DESCRIPTION.contains("codemode") || cli.TOOL_DESCRIPTION.contains("Lua")
+}
+
+test "turn_context injects only non-empty fields" {
+    let full = cli.turn_context("/ws", "macOS", "2026-12-26", "main")
+    assert full.contains("<blood-code-turn-context>")
+    assert full.contains("cwd: /ws")
+    assert full.contains("os: macOS")
+    assert full.contains("date: 2026-12-26")
+    assert full.contains("git_branch: main")
+    assert full.contains("</blood-code-turn-context>")
+    let sparse = cli.turn_context("", "", "", "")
+    assert !sparse.contains("cwd:")
+    assert !sparse.contains("git_branch:")
+}

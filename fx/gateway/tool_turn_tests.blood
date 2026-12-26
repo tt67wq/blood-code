@@ -1,0 +1,93 @@
+namespace gateway
+
+/// Read a recorded gateway fixture (real host FS; no network).
+fn tool_fixture(name: str) -> str needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, std.Malformed } {
+    let home = std.sys.Env.var("HOME") ?? "/Users/admin"
+    std.sys.Fs.read_text("${home}/worktrees/blood-code-fx1/fixtures/gateway/${name}")?
+}
+
+/// Replay a recorded SSE byte stream through acc_apply; returns (acc, events, done).
+fn replay(raw: str) -> (ChunkAcc, u64, bool) fails { std.Malformed, http.BadReply } {
+    let bytes = std.bytes.of_str(raw)
+    let parser = http.SseParser.new()
+    let at: u64 = 0
+    let acc = acc_new()
+    let events: u64 = 0
+    let done = false
+    loop {
+        let .Some(ev) = parser.step(bytes.view_of(), mut at)? else { break () }
+        events += 1
+        if ev.data == "[DONE]" {
+            done = true
+            break ()
+        }
+        let _ = acc_apply(mut acc, ev.data)
+    }
+    return (acc, events, done)
+}
+
+test "tool turn SSE replays to a complete codemode tool_call" {
+    provide { std.sys.Host } {
+        let raw = tool_fixture("tool_turn_sse.txt")?
+        let (acc, events, done) = replay(raw)?
+        assert done
+        assert events == 6
+        let calls = acc_calls(acc)
+        assert calls.len() == 1
+        assert calls[0].name == "codemode"
+        assert calls[0].id == "call_39b176220e6b411b95724d2b"
+        let expected = "{\"script\": \"return tools.call(\\\"read_file\\\", {path = \\\"/tmp/m2-fixture-target.txt\\\"})\"}"
+        assert calls[0].arguments == expected
+        assert acc.text == ""
+    }
+}
+
+test "round2 SSE replays to the final text with no tool calls" {
+    provide { std.sys.Host } {
+        let raw = tool_fixture("tool_turn_sse_round2.txt")?
+        let (acc, events, done) = replay(raw)?
+        assert done
+        assert events == 10
+        assert acc_calls(acc).len() == 0
+        assert acc.text == "The file `/tmp/m2-fixture-target.txt` contains:\n\n```\nblood-code m2 fixture payload 42\n```"
+    }
+}
+
+test "empty choices usage tail and malformed chunks never break the fold" {
+    let acc = acc_new()
+    assert acc_apply(mut acc, "{\"choices\":[],\"usage\":{\"total_tokens\":273}}") == ""
+    assert acc_apply(mut acc, "not json") == ""
+    assert acc_apply(mut acc, "{\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":\"\"}}]}") == ""
+    assert acc_apply(mut acc, "{\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}") == ""
+    assert acc.text == ""
+    assert acc_calls(acc).len() == 0
+}
+
+test "argument fragments concatenate across chunks by index" {
+    let acc = acc_new()
+    let d1 = acc_apply(mut acc, "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"function\":{\"arguments\":\"\",\"name\":\"codemode\"},\"id\":\"call_x\",\"index\":0,\"type\":\"function\"}]}}]}")
+    assert d1 == ""
+    let _ = acc_apply(mut acc, "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"function\":{\"arguments\":\"{\\\"scr\"},\"index\":0}]}}]}")
+    let _ = acc_apply(mut acc, "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"function\":{\"arguments\":\"ipt\\\": \\\"text(1)\\\"}\"},\"index\":0}]}}]}")
+    let calls = acc_calls(acc)
+    assert calls.len() == 1
+    assert calls[0].id == "call_x"
+    assert calls[0].arguments == "{\"script\": \"text(1)\"}"
+}
+
+test "request body carries exactly one codemode tool with script parameter" {
+    let messages = [ChatMessage { role: "user", content: "读文件" }]
+    let body = request_body_tools("dewu/qwen4-max", messages, "Run a Lua script in a sandbox.")?
+    let v = std.json.decode<std.json.Value>(body)?
+    assert v.get("stream")?.as_bool() ?? false
+    let tools = v.get("tools")?
+    assert tools.len() == 1
+    let f = tools.at(0)?.get("function")?
+    assert (f.get("name")?.as_str() ?? "") == "codemode"
+    assert (f.get("description")?.as_str() ?? "") == "Run a Lua script in a sandbox."
+    let params = f.get("parameters")?
+    assert (params.get("type")?.as_str() ?? "") == "object"
+    assert (params.get("properties")?.get("script")?.get("type")?.as_str() ?? "") == "string"
+    assert (params.get("required")?.at(0)?.as_str() ?? "") == "script"
+    assert (tools.at(0)?.get("type")?.as_str() ?? "") == "function"
+}
