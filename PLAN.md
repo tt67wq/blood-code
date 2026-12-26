@@ -129,7 +129,7 @@ blood-code/
 
 ### M4 能看（TUI 完整体验，原 M5）— 进行中
 
-wave-1 完成：T-12 TUI 壳 + T-11 回合引擎双评审 pass 已合并（101 测试绿；engine 零 Stdio；帧率压测清账）。T-13 收官接线已派 fx2（--tui 入口、TurnEvent→Msg、scope+fork 线程模型、winsize 同步）。
+M4 完成 ✅：T-11 引擎抽取 + T-12 TUI 壳 + T-13 接线全部三签合并（110 测试绿）。--tui / --tui --resume 真 pty 验证（真流式 21+ 采样点、busy-quit 等落盘、winsize 同步、CLI/TUI 双路帧序逐字段一致）。make tui 可用。线程模型：inline 单线程泵（LuaC extern 不可跨 worker）。非阻塞挂账 M5：busy 回合中键盘不回显（缓存不丢）。
 T-13 接线注意（T-12 评审留）：宿主 winsize 要同步进 shell State（现在固定 80 列折行，宽屏不利用新增宽度）。
 wave-2：T-13 接线（真引擎喂 TUI、--tui 入口、session 落盘复用）等前两路交付。
 

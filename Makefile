@@ -17,6 +17,9 @@ build:           ## CLI 二进制 -> bin/blood-code
 	mkdir -p $(BIN)
 	cd $(WS) && blood build cli.main -o ../$(BIN)/blood-code
 
+tui:             ## 真模型 TUI 交互（续会话：make tui ID=<id>）
+	cd $(WS) && blood run cli.main -- --tui $(if $(ID),--resume $(ID),)
+
 demo:            ## TUI demo（假引擎）-> bin/tui-demo 并运行
 	mkdir -p $(BIN)
 	cd $(WS) && blood build shell.main -o ../$(BIN)/tui-demo
