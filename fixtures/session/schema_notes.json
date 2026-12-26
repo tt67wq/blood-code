@@ -1,0 +1,32 @@
+{
+ "layout": "~/.fx/sessions/v2/<session-id>/{log.jsonl,lock,blobs/}",
+ "envelope": {
+  "v": 1,
+  "seq": "int",
+  "ts": "ms epoch",
+  "kind": "session_created|set|turn_started|item|snapshot|turn_committed",
+  "crc": "hex32"
+ },
+ "item_types": [
+  "user",
+  "sent_rules",
+  "runtime_context",
+  "context_note",
+  "assistant_running",
+  "tool_running",
+  "recovery",
+  "assistant",
+  "tool_call",
+  "tool_result",
+  "turn_end",
+  "steering"
+ ],
+ "m1_subset": [
+  "session_created",
+  "set(prefs)",
+  "turn_started",
+  "item(user)",
+  "item(assistant)",
+  "turn_committed"
+ ]
+}
