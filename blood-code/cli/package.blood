@@ -6,6 +6,7 @@ Package {
     deps: [
         Dep { name: "config" },
         Dep { name: "shell", caps: [.Env], allow_ffi: true },
+        Dep { name: "tui", source: .Blood, caps: [.Env], allow_ffi: true },
         Dep { name: "session" },
         Dep { name: "compactor", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] },
         Dep { name: "gateway", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] },

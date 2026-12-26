@@ -2,30 +2,261 @@ namespace cli
 
 // T-13: TUI front-end for the real engine. shell (blood-code/ui/) never imports
 // cli; the TurnEvent -> shell.Msg mapping and the engine pump live here.
-// Red stubs: shapes compile, behavior unimplemented.
+//
+// 线程模型（T-11 评审红线）：LuaC 是 extern service、不可跨 PoolTasks worker，
+// 所以引擎不在 fork 里跑——engine_pump 在调用线程内联执行（单线程事件泵），
+// 事件经 Channel<shell.Msg> 喂给 UI 循环；UI 循环与泵分时复用同一线程。
 
 /// Trivial mapping from the engine event face to the shell's Msg (T-11 contract).
 pub fn msg_of(ev: view TurnEvent) -> shell.Msg {
-    .Warning { text: "stub" }
+    return match ev {
+        .Delta { text } => .Delta { text: text.clone() },
+        .ToolStart { name, id } => .ToolStart { name: name.clone(), id: id.clone() },
+        .ToolDone { id, result } => .ToolDone { id: id.clone(), result: result.clone() },
+        .Compacted { summary } => .Compacted { summary: summary.clone() },
+        .Warning { text } => .Warning { text: text.clone() },
+    }
 }
 
-/// Prefill the transcript from checkpoint-rebuilt history (resume startup).
-pub fn prefill(mut s: shell.State, history: [gateway.ChatMessage]) {}
+/// Prefill the transcript from checkpoint-rebuilt history (resume startup):
+/// user/assistant text become rows; the compaction summary becomes a dim row;
+/// tool frames stay off-screen (their results already live in the log).
+pub fn prefill(mut s: shell.State, history: [gateway.ChatMessage]) {
+    for m in history {
+        if m.role == "user" {
+            if m.content.starts_with("[conversation summary]\n") {
+                let summary = m.content[23u64..m.content.len()].clone()
+                let _ = shell.apply(mut s, shell.Msg.Compacted { summary })
+            } else if !m.content.is_empty() {
+                let _ = shell.apply(mut s, shell.Msg.User { text: m.content.clone() })
+            }
+        } else if m.role == "assistant" && !m.content.is_empty() {
+            let _ = shell.apply(mut s, shell.Msg.Delta { text: m.content.clone() })
+            // 历史 assistant 行到此为止：下一条历史消息不能拼进上一行
+            let _ = shell.apply(mut s, shell.Msg.TurnEnd)
+        }
+    }
+    let _ = shell.apply(mut s, shell.Msg.TurnEnd)
+}
 
-/// One engine turn pump: recv submitted texts, append the user frame, run the
-/// turn, forward mapped events, and signal TurnBegin/TurnEnd around each turn.
-/// Infallible by contract: engine failures become Warning rows + TurnEnd, never
-/// a lost turn (frames already written by run_turn stay on disk).
+/// One engine turn pump: recv submitted texts until the channel closes, append
+/// the user frame, run the turn, forward mapped events between TurnBegin and
+/// TurnEnd. Infallible by contract: engine failures become Warning rows, and
+/// frames already written by run_turn stay on disk (不丢帧).
+/// The --tui loop runs turns inline via run_one_turn (same body); this channel
+/// pump is the headless front-end face (tests drive it without a terminal).
 pub fn engine_pump(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, jobs: std.sync.Channel<str>, events: std.sync.Sink<shell.Msg>)
     needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, lua.LuaC, std.Unsafe, std.mem.Arena, GatewayConsole }
 {
-    let _ = try { jobs.recv()? } catch { std.sync.ChannelClosed { .. } => return }
+    loop {
+        let text = try { jobs.recv()? } catch { std.sync.ChannelClosed { .. } => return }
+        run_one_turn(mut t, mut messages, budget, text, events)
+    }
+}
+
+/// One turn, inline on the calling thread (UI 分时复用同一线程). Returns after
+/// TurnEnd so the UI can repaint between turns.
+fn run_one_turn(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, text: str, events: std.sync.Sink<shell.Msg>)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, lua.LuaC, std.Unsafe, std.mem.Arena, GatewayConsole }
+{
+    {
+        let _ = events.try_send(shell.Msg.TurnBegin)
+        let logged = try { t.log.append_user(t.turn, text)?
+            true
+        } catch {
+            std.sys.IoError { .. } => false,
+        }
+        if !logged {
+            let _ = events.try_send(shell.Msg.Warning { text: "warning: session log write failed; turn aborted" })
+            let _ = events.try_send(shell.Msg.TurnEnd)
+            return
+        }
+        messages.push(gateway.ChatMessage { role: "user", content: text.clone() })
+        let settings = t.settings.clone()
+        let run: Option<TurnOutcome> = try { .Some(run_turn(settings, mut t, mut messages, budget, { ev => { let _ = events.try_send(msg_of(ev)) } })?) } catch {
+            http.ClientError.Request { .. } => .None,
+            http.ClientError.Response { .. } => .None,
+            std.sys.IoError { .. } => .None,
+            std.Malformed { .. } => .None,
+        }
+        let outcome = run
+        match outcome {
+            .Some(out) => {
+                // run_turn 返回的 messages 已含本轮全部帧；下一轮从这里续
+                messages.clear()
+                for m in out.messages.view_of() {
+                    messages.push(gateway.ChatMessage { role: m.role.clone(), content: m.content.clone(), tool_calls_json: m.tool_calls_json.clone(), tool_call_id: m.tool_call_id.clone() })
+                }
+                t.turn += 1
+            },
+            .None => {
+                let _ = events.try_send(shell.Msg.Warning { text: "warning: turn failed (gateway or session log); partial frames stay on disk" })
+                // 请求失败时本轮 user 消息已 push：回滚，避免下轮重复
+                let _ = messages.try_pop()
+            },
+        }
+        let _ = events.try_send(shell.Msg.TurnEnd)
+    }
 }
 
 /// Interactive --tui entry: fresh session when id is "", resume otherwise.
+/// Settings/session errors keep the CLI's exact messages and exit codes.
 pub fn tui_session(id: str) -> u8
-    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, lua.LuaC, std.Unsafe, std.mem.Arena }
-    fails { BadArgs, config.MissingSettings, config.BadSettings, std.sys.IoError, std.Malformed, std.json.Bad, session.BadLine }
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, lua.LuaC, std.Unsafe, std.mem.Arena, terminal.HostSys, terminal.TermWakeCtlSys, std.os.Libc, std.os.ExitCleanup }
 {
-    1u8
+    let settings = try { config.load()? } catch {
+        config.MissingSettings { path } => {
+            std.sys.Stdio.eprintln(missing_settings_hint(path))
+            return 2
+        },
+        config.BadSettings { why } => {
+            std.sys.Stdio.eprintln("bad settings: ${why}")
+            return 2
+        },
+        std.json.Bad { .. } => {
+            std.sys.Stdio.eprintln("settings.json is not valid JSON")
+            return 2
+        },
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("I/O error writing the session log")
+            return 1
+        },
+        std.Malformed { .. } => {
+            std.sys.Stdio.eprintln("malformed data (settings or response encoding)")
+            return 1
+        },
+    }
+    let home = std.sys.Env.var_non_empty("HOME") ?? ""
+    let fresh = id.is_empty()
+    let sid = if fresh { new_id() } else { id.clone() }
+    let dir = "${sessions_dir(home)}/${sid}"
+    let opened: Option<Turn> = try {
+        if fresh {
+            std.sys.Fs.make_dir_all(dir)?
+            let log = session.Log.create(dir, sid, home)?
+            .Some(Turn { msg: "", settings: settings, home: home, id: sid.clone(), dir: dir.clone(), log: log })
+        } else {
+            if !std.sys.Fs.exists("${dir}/log.jsonl")? {
+                std.sys.Stdio.eprintln("bad arguments: no such session: ${sid}")
+                return 2
+            }
+            let frames = session.replay("${dir}/log.jsonl")?
+            let hist = history_from(frames.view_of())
+            let log = session.Log.from_frames(dir, frames.view_of())
+            let last_turn = 0u64
+            for f in frames.view_of() {
+                if f.turn > last_turn { last_turn = f.turn }
+            }
+            .Some(Turn { msg: "", settings: settings, home: home, id: sid.clone(), dir: dir.clone(), log: log, turn: last_turn + 1u64, history: hist })
+        }
+    } catch {
+        session.BadLine { line } => {
+            std.sys.Stdio.eprintln("session log corrupt at line ${line}; refusing to resume")
+            return 1
+        },
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("I/O error writing the session log")
+            return 1
+        },
+        std.Malformed { .. } => {
+            std.sys.Stdio.eprintln("malformed data (settings or response encoding)")
+            return 1
+        },
+    }
+    let .Some(t) = opened else { return 1 }
+    let messages = Vec.new<gateway.ChatMessage>()
+    messages.push(gateway.ChatMessage { role: "system", content: system_prompt() })
+    for m in t.history.view_of() {
+        messages.push(gateway.ChatMessage { role: m.role.clone(), content: m.content.clone(), tool_calls_json: m.tool_calls_json.clone(), tool_call_id: m.tool_call_id.clone() })
+    }
+    let budget = budget_from_env(std.sys.Env.var("BLOOD_CODE_COMPACT_BUDGET"))
+    return tui_run(mut t, mut messages, budget)
 }
+
+/// Single-thread event loop (T-13 线程模型): the engine pump runs inline on
+/// this thread while the UI waits; LuaC never crosses a worker. Terminal input
+/// is decoded between turns; while a turn runs the loop polls with a short
+/// deadline and drains engine events, so streaming stays live.
+fn tui_run(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64) -> u8
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, lua.LuaC, std.Unsafe, std.mem.Arena, terminal.HostSys, terminal.TermWakeCtlSys, std.os.Libc, std.os.ExitCleanup }
+{
+    let config = tui.RunConfig { title: "blood-code", tick_ms: 50u64 }
+    let wake = terminal.WakeChannel.open()
+    defer terminal.WakeChannel.close(move wake)
+    let h = tui.open_host(config)
+    if !h.is_tty() {
+        let _ = terminal.Host.close(move h)
+        std.sys.Stdio.eprintln("--tui needs a terminal")
+        return 2
+    }
+    let ws = h.size()
+    let cols = if ws.ws_col > 0u16 { ws.ws_col } else { 80u16 }
+    let rows = if ws.ws_row > 0u16 { ws.ws_row } else { 24u16 }
+    let rt = tui.Runtime.new<shell.Msg>(cols, rows, ui.tokens.Theme.Dark, terminal.caps_from_env(), config)
+    rt.note_host_size(ws)
+    let state = shell.State.new(cols, rows.to_u64())
+    shell.sync_size(mut state, cols, rows)
+    prefill(mut state, t.history.view_of())
+
+    let inbox = std.sync.Channel.new<shell.Msg>(1024)
+    let sink = inbox.sink()
+    let scratch: [u8; 4096] = [0; 4096]
+    let events = Vec.with_capacity<terminal.Event>(64)
+    let quitting = false
+    let status = 0u8
+    loop {
+        // 1. drain engine events
+        loop {
+            match inbox.try_recv() {
+                .Ok(m) => {
+                    if shell.apply(mut state, move m) == tui.Action.Quit { quitting = true }
+                },
+                .Err(_) => break,
+            }
+        }
+        if quitting { break }
+        // 2. render if dirty
+        if rt.is_dirty() {
+            let _ = rt.render(h.now(), { mut v => shell.draw(state, mut v) })
+            if !rt.flush(mut h) {
+                status = 1
+                break
+            }
+        }
+        // 3. wait for terminal input / resize / tick
+        let ready = rt.poll_host(mut h, wake, h.now() + 50_000_000u64, mut scratch)
+        if ready < 0 {
+            status = 1
+            break
+        }
+        // 4. decode + route terminal events; Enter submits a job and runs the pump inline
+        events.clear()
+        rt.step_host_bytes(b"", false, h.now(), mut events)
+        let submitted: Option<str> = .None
+        for ev in events.view_of() {
+            let act = shell.handle_key(mut state, ev, { text => submitted = .Some(text.clone()) })
+            if act == tui.Action.Quit { quitting = true }
+            if act == tui.Action.Redraw { rt.mark_dirty() }
+        }
+        rt.compact_rx()
+        if quitting { break }
+        if submitted is .Some(text) {
+            // 引擎在本线程内联跑一个回合；期间 UI 不重绘（回合事件先入队）
+            run_one_turn(mut t, mut messages, budget, text, sink)
+            rt.mark_dirty()
+        }
+    }
+    // 退出前收尾：把剩余引擎事件全部上屏（不丢帧）
+    loop {
+        match inbox.try_recv() {
+            .Ok(m) => { let _ = shell.apply(mut state, move m) },
+            .Err(_) => break,
+        }
+    }
+    std.sync.Sink.release(move sink)
+    std.sync.Channel.release(inbox)
+    let hc = terminal.Host.close(move h)
+    if hc != 0 { return 1 }
+    return status
+}
+

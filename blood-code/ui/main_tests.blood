@@ -228,6 +228,8 @@ test "ui demo sequence covers all five engine events and multiple turns" {
             .ToolDone { id: _, result: _ } => { seen_done = true },
             .Compacted { summary: _ } => { seen_compact = true },
             .Warning { text: _ } => { seen_warn = true },
+            .TurnBegin => (),
+            .TurnEnd => (),
         }
     }
     assert seen_delta && seen_start && seen_done && seen_compact && seen_warn

@@ -76,6 +76,8 @@ test "tui wiring: engine pump streams a tool turn through the channel and persis
         defer td.close()?
         let dir = td.join("p1")?
         let t0 = turn_with_log(dir, "p1")?
+        let settings = settings_for(port)
+        let t0 = Turn { msg: t0.msg, settings: settings, home: t0.home, id: t0.id, dir: t0.dir, log: t0.log }
         let src = std.tasks.CancelSource.new()
         defer src.close()
         let jobs = std.sync.Channel.new<str>(8)
@@ -124,12 +126,15 @@ test "tui wiring: engine pump streams a tool turn through the channel and persis
                 assert kinds[5] == "E"
                 // 回合落盘沿用 engine 现有路径：user / assistant_tools / tool_result / final
                 let frames = session.replay("${dir}/log.jsonl")?
-                assert frames.len() == 5
-                assert frames[1].item_type == "user"
-                assert frames[1].text == "q"
-                assert frames[3].item_type == "tool_result"
-                assert frames[4].item_type == "assistant"
-                assert frames[4].text == "泵回答"
+                // created + seed user("q") + pump user("q") + assistant_tools + tool_result + final
+                assert frames.len() == 6
+                assert frames[2].item_type == "user"
+                assert frames[2].text == "q"
+                assert frames[3].item_type == "assistant"
+                assert frames[3].tool_calls_json.contains("call_p1")
+                assert frames[4].item_type == "tool_result"
+                assert frames[5].item_type == "assistant"
+                assert frames[5].text == "泵回答"
             } catch { e => { src.cancel(); fail e } }
         }
     }
