@@ -40,42 +40,87 @@ pub fn record_turn(home: str, id: str, workspace: str, user: str, assistant: str
     return "${sessions_dir(home)}/${id}"
 }
 
-// --- T-1 integration (enable after gateway lands its contract) ---
-// The gateway contract (T-2 task):
-//   pub struct ChatMessage { pub role: str, pub content: str }
-//   pub struct Reply { pub text: str, pub events: u64, pub done: bool }
-//   pub fn chat(base_url: str, model: str, messages: [ChatMessage], on_delta: |str| -> ()) -> Reply
-// Uncomment `ask` + the provide block below once fx/gateway exports chat/ChatMessage/Reply.
-//
-// pub fn ask(args: [str]) -> u8
-//     needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup }
-//     fails { NoMessage, config.MissingSettings, config.BadSettings, std.sys.IoError, std.Malformed, std.json.Bad, http.ClientError }
-// {
-//     let msg = user_message(args)?
-//     let settings = config.load()?
-//     let home = std.sys.Env.var_non_empty("HOME") ?? ""
-//     let id = new_id()
-//     let log = open_log(home, id, home)?
-//     log.append_user(1u64, msg)?
-//     let messages = [gateway.ChatMessage { role: "user", content: msg }]
-//     let reply = gateway.chat(settings.base_url, settings.model, messages, |delta| {
-//         std.sys.Stdio.write_out(delta) catch { _ => () }
-//     })
-//     std.sys.Stdio.write_out("\n")?
-//     log.append_assistant(1u64, reply.text)?
-//     return 0
-// }
+/// PLAN decision 9: no auto-copy; the error names the exact copy command.
+pub fn missing_settings_hint(path: str) -> str {
+    "settings not found: ${path}\ncreate it with: mkdir -p ~/.blood-code && cp ~/.fx/settings.json ~/.blood-code/settings.json"
+}
 
-pub fn main() -> u8 fails { NoMessage, config.MissingSettings, config.BadSettings, std.sys.IoError, std.Malformed, std.json.Bad } {
-    provide { std.sys.Host } {
-        let msg = user_message(std.os.args())?
-        let settings = config.load()?
-        let home = std.sys.Env.var_non_empty("HOME") ?? ""
-        let id = new_id()
-        let log = open_log(home, id, home)?
-        log.append_user(1u64, msg)?
-        std.sys.Stdio.write_out("gateway pending T-1: would chat ${settings.base_url} model=${settings.model}\n")?
-        log.append_assistant(1u64, "")?
-        return 0
+/// Everything ask() does before the network call: argv -> settings -> session log
+/// with the user frame already appended. SimFs-testable (no http needs).
+pub struct Turn {
+    pub msg: str,
+    pub settings: config.Settings,
+    pub home: str,
+    pub id: str,
+    pub dir: str,
+    pub log: session.Log,
+}
+
+pub fn prepare_turn(args: [str]) -> Turn
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock }
+    fails { NoMessage, config.MissingSettings, config.BadSettings, std.sys.IoError, std.Malformed, std.json.Bad }
+{
+    let msg = user_message(args)?
+    let settings = config.load()?
+    let home = std.sys.Env.var_non_empty("HOME") ?? ""
+    let id = new_id()
+    let log = open_log(home, id, home)?
+    log.append_user(1u64, msg)?
+    return Turn { msg: msg, settings: settings, home: home, id: id, dir: "${sessions_dir(home)}/${id}", log: log }
+}
+
+/// One full round: prepare -> gateway.chat streaming to stdout -> append assistant frame.
+pub fn ask(args: [str]) -> u8
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup }
+    fails { NoMessage, config.MissingSettings, config.BadSettings, std.sys.IoError, std.Malformed, std.json.Bad, http.ClientError }
+{
+    let t = prepare_turn(args)?
+    let messages = [gateway.ChatMessage { role: "user", content: t.msg }]
+    let reply = gateway.chat(t.settings.base_url, t.settings.model, messages, { delta => std.sys.Stdio.write_out(delta) ?? () })?
+    std.sys.Stdio.write_out("\n")?
+    t.log.append_assistant(1u64, reply.text)?
+    if !reply.done {
+        std.sys.Stdio.eprintln("warning: stream ended without [DONE]; partial reply saved to ${t.dir}/log.jsonl")
+        return 1
+    }
+    return 0
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live } {
+        try { ask(std.os.args())? } catch {
+            NoMessage {} => {
+                std.sys.Stdio.eprintln("usage: blood-code \"一句话\"")
+                2
+            },
+            config.MissingSettings { path } => {
+                std.sys.Stdio.eprintln(missing_settings_hint(path))
+                2
+            },
+            config.BadSettings { why } => {
+                std.sys.Stdio.eprintln("bad settings: ${why}")
+                2
+            },
+            http.ClientError.Request { url, .. } => {
+                std.sys.Stdio.eprintln("gateway request to ${url} failed (is the local gateway up?)")
+                1
+            },
+            http.ClientError.Response { status, url, .. } => {
+                std.sys.Stdio.eprintln("gateway ${url} replied HTTP ${status}")
+                1
+            },
+            std.sys.IoError {} => {
+                std.sys.Stdio.eprintln("I/O error writing the session log")
+                1
+            },
+            std.Malformed {} => {
+                std.sys.Stdio.eprintln("malformed data (settings or response encoding)")
+                1
+            },
+            std.json.Bad {} => {
+                std.sys.Stdio.eprintln("settings.json is not valid JSON")
+                2
+            },
+        }
     }
 }

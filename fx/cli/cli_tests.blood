@@ -60,3 +60,40 @@ test "config loads and open_log writes under ~/.blood-code on sim disk" {
         assert frames[2].text == "流式回复"
     }
 }
+namespace cli
+
+/// Non-network segment of ask(): everything except gateway.chat.
+/// settings missing -> error naming the copy command (PLAN decision 9).
+test "prepare_turn loads settings and opens the log with the user frame" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sim.SimClockStore(), std.sim.SimClock, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home")])?) } {
+        std.sys.Fs.make_dir_all("/home/.blood-code")?
+        std.sys.write_text("/home/.blood-code/settings.json",
+            "{\"provider\":\"magpie\",\"providers\":{\"magpie\":{\"base_url\":\"http://127.0.0.1:3425/v1\"}},\"models\":{\"magpie\":\"dewu/qwen4-max\"}}")?
+        let t = cli.prepare_turn(["一句话"])?
+        assert t.settings.base_url == "http://127.0.0.1:3425/v1"
+        assert t.settings.model == "dewu/qwen4-max"
+        assert t.msg == "一句话"
+        let frames = session.replay("${t.dir}/log.jsonl")?
+        assert frames.len() == 2
+        assert frames[1].item_type == "user"
+        assert frames[1].text == "一句话"
+    }
+}
+
+test "prepare_turn with missing settings fails MissingSettings" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sim.SimClockStore(), std.sim.SimClock, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home")])?) } {
+        let hit = try { let _ = cli.prepare_turn(["hi"])?
+            false
+        } catch {
+            config.MissingSettings {} => true,
+            _ => false,
+        }
+        assert hit
+    }
+}
+
+test "missing_settings_hint names the copy command from ~/.fx" {
+    let hint = cli.missing_settings_hint("/home/.blood-code/settings.json")
+    assert hint.contains("cp ~/.fx/settings.json ~/.blood-code/settings.json")
+    assert hint.contains("/home/.blood-code/settings.json")
+}
