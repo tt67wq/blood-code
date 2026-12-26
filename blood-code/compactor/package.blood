@@ -1,0 +1,6 @@
+Package {
+    name: "compactor"
+    version: "0.1.0"
+    entry: "compactor.main"
+    deps: [Dep { name: "gateway", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }]
+}

@@ -1,0 +1,186 @@
+namespace compactor
+
+fn msg(role: str, content: str) -> gateway.ChatMessage {
+    gateway.ChatMessage { role: role.clone(), content: content.clone() }
+}
+
+fn assistant_calls(calls_json: str) -> gateway.ChatMessage {
+    gateway.ChatMessage { role: "assistant", content: "", tool_calls_json: calls_json.clone() }
+}
+
+fn tool_result(id: str, content: str) -> gateway.ChatMessage {
+    gateway.ChatMessage { role: "tool", content: content.clone(), tool_call_id: id.clone() }
+}
+
+fn repeat_a(n: u64) -> str {
+    let s = ""
+    let i: u64 = 0
+    while i < n {
+        s.push("a")
+        i += 1
+    }
+    return s
+}
+
+test "estimate counts content and tool_calls_json chars divided by 4" {
+    let messages = [
+        msg("system", "12345678"),
+        msg("user", "abcd"),
+        assistant_calls("[{}]"),
+    ]
+    // 8 + 4 + 4 = 16 chars -> exactly 4 tokens
+    assert estimate_tokens(messages[..]) == 4
+    let e = Estimate { tokens: estimate_tokens(messages[..]) }
+    assert e.tokens == 4
+    // floor: 3 chars -> 0 tokens
+    let tiny = [msg("user", "abc")]
+    assert estimate_tokens(tiny[..]) == 0
+    let empty: [gateway.ChatMessage] = []
+    assert estimate_tokens(empty[..]) == 0
+}
+
+test "should_compact fires strictly above 80 percent of the budget" {
+    assert DEFAULT_BUDGET == 128_000
+    // budget 100 -> threshold 80 tokens -> 320 chars
+    let at = [msg("user", repeat_a(320))]
+    assert estimate_tokens(at[..]) == 80
+    assert !should_compact(at[..], 100)
+    let over = [msg("user", repeat_a(324))]
+    assert estimate_tokens(over[..]) == 81
+    assert should_compact(over[..], 100)
+}
+
+test "plan keeps the system message and cuts only at whole-turn boundaries" {
+    // units: [1] user, [2..5) assistant_calls + 2 tool results, [5] assistant,
+    // [6] user, [7..9) assistant_calls + tool result, [9] assistant.
+    let messages = [
+        msg("system", "s"),
+        msg("user", repeat_a(400)),
+        assistant_calls(repeat_a(400)),
+        tool_result("c1", repeat_a(400)),
+        tool_result("c2", repeat_a(400)),
+        msg("assistant", repeat_a(400)),
+        msg("user", repeat_a(400)),
+        assistant_calls(repeat_a(400)),
+        tool_result("c3", repeat_a(400)),
+        msg("assistant", repeat_a(400)),
+    ]
+    // keep budget 2100*40% = 840 tokens = 3360 chars: units 9, 7..9, 6, 5
+    // and the whole 1200-char tool group 2..5 fit (3200); user unit 1 does
+    // not, so the cut lands at 2 — the tool group stays whole on the keep side.
+    let p = plan(messages[..], 2100)
+    assert p.keep_from == 2
+    assert p.summarize_through == 2
+    assert messages[p.keep_from].role == "assistant"
+    assert !messages[p.keep_from].tool_calls_json.is_empty()
+    // tighter budget: only the newest units fit; cut still before a turn start
+    let q = plan(messages[..], 1000)
+    assert q.keep_from == 6
+    assert q.summarize_through == 6
+    assert messages[q.keep_from].role == "user"
+}
+
+test "plan never drops the system message even under a tiny budget" {
+    let messages = [
+        msg("system", "s"),
+        msg("user", repeat_a(400)),
+        assistant_calls(repeat_a(400)),
+        tool_result("c1", repeat_a(400)),
+        msg("assistant", repeat_a(400)),
+    ]
+    let p = plan(messages[..], 1)
+    assert p.keep_from >= 1
+    assert p.keep_from <= messages.len()
+    assert p.keep_from == p.summarize_through
+    if p.keep_from < messages.len() {
+        assert messages[p.keep_from].role != "tool"
+    }
+    // nothing to compact: everything stays
+    let solo = [msg("system", "s")]
+    let r = plan(solo[..], 1)
+    assert r.keep_from == 1
+    assert r.summarize_through == 1
+}
+
+test "summary_message is one user message with the summary marker" {
+    let m = summary_message("要点一：修复了 SSE 折叠。")
+    assert m.role == "user"
+    assert m.content == "[conversation summary]\n要点一：修复了 SSE 折叠。"
+    assert m.tool_calls_json.is_empty()
+    assert m.tool_call_id.is_empty()
+}
+
+test "summarize_prompt asks in Chinese and carries every message" {
+    let messages = [
+        msg("user", "帮我修个 bug"),
+        assistant_calls("[{\"id\":\"c1\"}]"),
+        tool_result("c1", "修好了"),
+    ]
+    let p = summarize_prompt(messages[..])
+    assert p.contains("请把以下对话压缩成要点摘要")
+    assert p.contains("帮我修个 bug")
+    assert p.contains("[{\"id\":\"c1\"}]")
+    assert p.contains("修好了")
+    assert p.contains("user")
+    assert p.contains("tool")
+}
+
+/// Project the recorded session fixture into gateway chat messages.
+fn fixture_messages() -> Vec<gateway.ChatMessage> needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let home = std.sys.Env.var("HOME") ?? "/Users/admin"
+    // shortcut: checkout location assumed, same convention as gateway tests
+    let raw = std.sys.Fs.read_text("${home}/Project/blood-code/fixtures/session/log_sample.jsonl")?
+    let out: Vec<gateway.ChatMessage> = Vec.new()
+    out.push(msg("system", "你是 fx。"))
+    for line in raw.lines() {
+        let cur = std.json.Cursor.new(line)
+        if cur.field("kind")?.as_str()? == "item" {
+            let t = cur.field("type")?.as_str()?
+            let data = cur.field("data")?
+            if t == "user" {
+                out.push(msg("user", data.field("text")?.as_str()?))
+            }
+            if t == "assistant" {
+                out.push(msg("assistant", data.field("text")?.as_str()?))
+            }
+            if t == "tool_call" {
+                let id = data.field("call_id")?.as_str()?
+                let name = data.field("tool_name")?.as_str()?
+                let args = data.field("arguments_json")?.as_str()?
+                // estimate only measures characters; raw args keep the shape close enough
+                out.push(assistant_calls("[{\"id\":\"${id}\",\"type\":\"function\",\"function\":{\"name\":\"${name}\",\"arguments\":${args}}}]"))
+            }
+            if t == "tool_result" {
+                let id = data.field("call_id")?.as_str()?
+                let preview = data.opt_str("preview")? ?? ""
+                out.push(tool_result(id, preview))
+            }
+        }
+    }
+    return out
+}
+
+test "recorded session fixture plans a cut that never splits a tool turn" {
+    provide { std.sys.Host } {
+        let messages = fixture_messages()?
+        assert messages.len() > 10
+        assert estimate_tokens(messages.view_of()) > 0
+        assert should_compact(messages.view_of(), 100)
+        let p = plan(messages.view_of(), 2000)
+        assert p.keep_from >= 1
+        assert p.keep_from <= messages.len()
+        assert p.keep_from == p.summarize_through
+        if p.keep_from < messages.len() {
+            assert messages[p.keep_from].role != "tool"
+        }
+        // every kept tool-result run directly follows its assistant tool_calls
+        let i = p.keep_from
+        while i < messages.len() {
+            if messages[i].role == "tool" && (i == p.keep_from || messages[i - 1].role != "tool") {
+                assert i > p.keep_from
+                assert !messages[i - 1].tool_calls_json.is_empty()
+            }
+            i += 1
+        }
+    }
+}

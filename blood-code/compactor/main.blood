@@ -1,0 +1,107 @@
+namespace compactor
+
+/// Default input-token budget for one conversation (T-9 contract).
+pub const DEFAULT_BUDGET: u64 = 128_000
+
+/// Share of the budget the newest unchanged turns may use (Zig window
+/// kept_percent). Everything older is summarized.
+priv const KEPT_PERCENT: u64 = 40
+
+/// Named token estimate for callers that pass estimates around.
+@derive(Copy)
+pub struct Estimate {
+    pub tokens: u64,
+}
+
+/// Compaction cut: `[0, summarize_through)` feeds the summary request
+/// (index 0, the system message, is always kept verbatim by the caller),
+/// `[keep_from, len)` stays unchanged. The cut never splits a tool turn.
+@derive(Copy)
+pub struct Plan {
+    pub keep_from: u64,
+    pub summarize_through: u64,
+}
+
+// shortcut: chars/4 rough estimate; a real tokenizer waits until M5 needs one
+priv fn message_chars(m: gateway.ChatMessage) -> u64 {
+    m.content.len() + m.tool_calls_json.len()
+}
+
+/// Rough token estimate over content and tool_calls_json.
+// contract wrote `view [T]`; toolchain 0.0.23 lowers view slices to invalid_bir,
+// so the borrow form `[T]` carries the same read-only semantics (T-10 note).
+pub fn estimate_tokens(messages: [gateway.ChatMessage]) -> u64 {
+    let chars: u64 = 0
+    for m in messages {
+        chars += message_chars(m)
+    }
+    return chars / 4
+}
+
+/// Compaction starts once the estimate passes 80% of the budget.
+pub fn should_compact(messages: [gateway.ChatMessage], budget: u64) -> bool {
+    estimate_tokens(messages) > budget * 80 / 100
+}
+
+/// Choose the cut: system (index 0) plus the newest whole turns stay within
+/// KEPT_PERCENT of the budget. A tool turn (assistant tool_calls plus its
+/// tool results) is one unit: kept or summarized whole, never split.
+pub fn plan(messages: [gateway.ChatMessage], budget: u64) -> Plan {
+    let n = messages.len()
+    if n <= 1 {
+        return Plan { keep_from: n, summarize_through: n }
+    }
+    // unit starts: index 1 always opens a unit; a message opens one unless
+    // it continues a tool turn (tool result after calls or another result).
+    let starts: Vec<u64> = Vec.new()
+    starts.push(1)
+    for i in 2..n {
+        let continues = messages[i].role == "tool" &&
+            (!messages[i - 1].tool_calls_json.is_empty() || messages[i - 1].role == "tool")
+        if !continues {
+            starts.push(i)
+        }
+    }
+    let room = budget * KEPT_PERCENT / 100 * 4
+    loop (k: u64 = starts.len(), acc: u64 = 0, boundary: u64 = n) {
+        if k == 0 {
+            break Plan { keep_from: boundary, summarize_through: boundary }
+        }
+        let start = starts[k - 1]
+        let end = if k < starts.len() { starts[k] } else { n }
+        let unit_chars: u64 = 0
+        for j in start..end {
+            unit_chars += message_chars(messages[j])
+        }
+        if acc + unit_chars > room {
+            break Plan { keep_from: boundary, summarize_through: boundary }
+        }
+        continue(k - 1, acc + unit_chars, start)
+    }
+}
+
+/// The summary stands in for the compacted prefix as one user message.
+pub fn summary_message(summary: str) -> gateway.ChatMessage {
+    gateway.ChatMessage { role: "user", content: "[conversation summary]\n${summary}" }
+}
+
+/// Request text asking the model to compress the given messages (Chinese).
+/// Summary generation itself goes through the gateway in T-10; this package
+/// only builds the prompt.
+pub fn summarize_prompt(messages: [gateway.ChatMessage]) -> str {
+    let s = "请把以下对话压缩成要点摘要：保留关键事实、决定、规则、任务状态和未完成事项，用中文输出。\n\n"
+    for m in messages {
+        s.push("[${m.role}]\n")
+        if !m.content.is_empty() {
+            s.push(m.content)
+            s.push("\n")
+        }
+        if !m.tool_calls_json.is_empty() {
+            s.push("tool_calls: ")
+            s.push(m.tool_calls_json)
+            s.push("\n")
+        }
+        s.push("\n")
+    }
+    return s
+}
