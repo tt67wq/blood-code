@@ -28,7 +28,8 @@ Blood 版按 Blood 的习惯重新设计，模块划分、类型、行数都不�
 4. **HTTPS 直接用 pkg/http.tls**：官方标注 unaudited，个人使用、不上生产，风险接受。
 5. **功能迁移**：见第 1 节，Zig 源码不逐行读，只按需查行为。
 6. **不做 fx ask**（2026-12-26 确认）：ask_user_question 工具及整套问答 UI 不迁（Zig 侧核心 6 文件 4651 行，另 46 个文件有引用）。agent 需要澄清时直接在回复文本里问，不走结构化提问工具。
-7. **配置根 `~/.blood-code`**（2026-12-26 确认）：settings.json、sessions/、logs 都在这个目录下，不共用 ~/.fx。settings.json 的字段格式沿用 fx 的 schema（provider/base_url/models），首次运行可从 ~/.fx/settings.json 拷一份当起点；录夹具仍从 ~/.fx 取真实样本。
+7. **codemode 是一等公民**（2026-12-26 确认）：模型工具面只有一个 `codemode`（Lua 脚本），没有可选开关。read_file/write_file/edit_file/glob_files/grep_files/run_command/web_fetch 全部作为沙箱内 tools.* 桥存在，不注册为独立模型工具。协议层只解析一种 tool_call；工具执行入口在桥的宿主侧。原 M2（工具）与 M4（codemode）合并。
+8. **配置根 `~/.blood-code`**（2026-12-26 确认）：settings.json、sessions/、logs 都在这个目录下，不共用 ~/.fx。settings.json 的字段格式沿用 fx 的 schema（provider/base_url/models），首次运行可从 ~/.fx/settings.json 拷一份当起点；录夹具仍从 ~/.fx 取真实样本。
 
 裁剪在 Zig 版里对应的规模（仅说明砍掉的复杂度，不是工作量预算）：
 permissions 13,436 行 + 审批 UI 5,585 行 + MCP 三块 41,783 行 + QuickJS 路径约 4,500 行。
@@ -37,10 +38,11 @@ permissions 13,436 行 + 审批 UI 5,585 行 + MCP 三块 41,783 行 + QuickJS �
 
 ```
 CLI 入口 ──> agent 循环 ──> 网关客户端（pkg/http + SSE）
-                │──────> 内置工具（Fs / shell / web / codemode-Lua）
+                │──────> codemode（唯一模型工具，Lua 沙箱）
+                │             └─ tools.* 桥 ──> Fs / shell / web（宿主侧执行入口）
                 │──────> 会话存储（session.json 兼容）
                 │──────> TUI（pkg/tui）
-配置（settings.json）──> agent 循环
+配置（~/.blood-code/settings.json）──> agent 循环
 codemode ──> vendor/lua（FFI）
 ```
 
@@ -132,15 +134,20 @@ blood new fx --workspace
 
 验收：真实对话一轮成功；session.json 与 Zig 版同构（字段级对照夹具）。
 
-### M2 能干活（内置工具）
+### M2 能干活（codemode + 工具桥，原 M2/M4 合并）
 
-- 工具面：read_file、write_file、edit_file、glob_files、grep_files、
-  run_command、web_fetch。不含 ask_user_question（决策 6）。语义对照 Zig 版 src/tools/ 同名工具。
-- 协议补全：请求带 tools 数组，响应解析 tool_calls，执行后回传 tool 结果，
-  循环直到模型给最终文本。轮次上限沿用 Zig 版语义。
-- 执行入口只有一个函数（未来权限门的插入点），现在直通。
+- lua 包从 spike 1 的 7 个符号扩到宿主所需符号面（对照 Zig 版
+  src/tools/codemode/lua_host.zig 按需查，不逐行译）。
+- 宿主：tools.call 桥、@options 头解析、超时预算、输出截断、store/load。
+- 桥面 7 个工具：read_file、write_file、edit_file、glob_files、grep_files、
+  run_command、web_fetch。不含 ask_user_question（决策 6）。
+  语义对照 Zig 版 src/tools/ 同名工具；全部经同一宿主侧执行入口（未来权限门插入点）。
+- 协议：请求 tools 数组只有 codemode 一项；解析其 tool_call（script 参数），
+  沙箱执行，结果作为 tool 消息回传，循环到最终文本。
+- system prompt 说明 tools.* 用法（对照 Zig 版 codemode 的提示词，按需裁剪）。
 
-验收：夹具里的工具调用轮回放通过；真实任务"读文件并改一行"跑通。
+验收：夹具工具调用轮回放通过；真实任务"读文件并改一行"由模型写 Lua 脚本完成；
+本规划对话用过的 Lua 用法（tools.call、text、store/load）全部可跑。
 
 ### M3 能续命（会话完整语义）
 
@@ -150,16 +157,7 @@ blood new fx --workspace
 
 验收：拿 Zig 版真实旧会话 resume 成功；compaction 夹具通过。
 
-### M4 能写脚本（codemode Lua）
-
-- 把 spike 1 的 lua 包扩到完整宿主需要的符号面。
-- 宿主重写：tools.call 桥、@options 头解析、超时预算、输出截断、
-  store/load。行为对照 Zig 版 src/tools/codemode/lua_host.zig（按需查，不逐行译）。
-- 每次嵌套工具调用走 M2 的同一执行入口。
-
-验收：本规划对话里用过的 Lua 用法（tools.call、text、store/load）全部可跑。
-
-### M5 能看（TUI 完整体验）
+### M4 能看（TUI 完整体验，原 M5）
 
 - pkg/tui 重搭：transcript 滚动区、输入框、footer 菜单、流式渲染。
 - 不做审批屏。主题/快捷键对齐使用习惯即可，不追像素级复刻。
@@ -167,7 +165,7 @@ blood new fx --workspace
 
 验收：三个典型任务全程在 TUI 里完成，无渲染错乱。
 
-### M6 收尾（自用切换）
+### M5 收尾（自用切换，原 M6）
 
 - 双版本跑同一任务集，行为一致后 Blood 版转正。
 - 缺啥补啥清单进本文档第 8 节。
@@ -178,6 +176,6 @@ blood new fx --workspace
 - [x] spike 2 完成（2026-12-26）：fx/spike_http 包。https://example.com TLS 1.3 握手 200/577B；本地 magpie 网关 SSE 6 事件收齐 [DONE]，模型回"spike2 ok"。要点：http.tls 是独立包需单独 pkg add；SSE 走 HttpStream.open + next_sse；本地明文网关要 StreamConfig{allow_http,allow_private_ips}；workspace 级 Grant 三条照 pkg add 提示写
 - [x] spike 3 完成（2026-12-26）：fx/spike_tui 包。TestApp 无头测试 5 断言过；真实 pty 里跑 main，四块内容全上屏，q 退出 exit 0。要点：包要 ffi: Ffi {}（终端走 libc）；main 提供 std.sys.Host/Libc/ExitCleanup/terminal.HostSys/TermWakeCtlSys；测试用 tui.TestApp.new + app.draw + app.contains，不占终端
 - [ ] 夹具：SSE 骨架样本已录（fixtures/gateway/），完整原始报文和 session.json 样本 M1 补
-- [x] pkg/tui 能画 fx 式界面（spike 3）；帧率压测留给 M5 上真实流式渲染时做
+- [x] pkg/tui 能画 fx 式界面（spike 3）；帧率压测留给 M4 上真实流式渲染时做
 - [x] http.tls 真实握手已验证（example.com；生产网关本身是本地明文，HTTPS 需求只剩未来远程 provider）
 - [ ] Zig 版 chat_completions.zig:11 引用 permissions/auto_classifier，裁剪后该行为是否需要替代：M2 动手时确认
