@@ -13,20 +13,25 @@ pub struct Args {
 }
 
 pub fn parse_args(args: [str]) -> Args fails { BadArgs } {
-    if args.len() == 0u64 { fail BadArgs { why: "usage: blood-code \"一句话\" | --resume <id> \"一句话\" | --list | --tui [--resume <id>]" } }
+    // T-16: 无参进 VT 交互（非 TTY 由入口拒进，报 usage）
+    if args.len() == 0u64 { return Args { mode: "vt" } }
     let first = args[0]
-    if first == "--tui" {
-        if args.len() == 1u64 { return Args { mode: "tui" } }
+    // T-16: --tui 改指 VT 纯终端；旧全屏保留为 --full-tui
+    if first == "--tui" || first == "--full-tui" {
+        let mode = if first == "--tui" { "vt" } else { "tui" }
+        if args.len() == 1u64 { return Args { mode: mode } }
         if args.len() == 3u64 && args[1] == "--resume" {
-            return Args { mode: "tui", id: args[2].clone() }
+            return Args { mode: mode, id: args[2].clone() }
         }
-        fail BadArgs { why: "--tui takes no message; use --tui [--resume <id>]" }
+        fail BadArgs { why: "${first} takes no message; use ${first} [--resume <id>]" }
     }
     if first == "--list" {
         return Args { mode: "list" }
     }
     if first == "--resume" {
-        if args.len() < 3u64 { fail BadArgs { why: "--resume needs <id> and a message" } }
+        // T-16: --resume <id> 无一句话 → VT 交互预填历史
+        if args.len() == 2u64 { return Args { mode: "vt", id: args[1].clone() } }
+        if args.len() < 3u64 { fail BadArgs { why: "--resume needs <id> [and a message]" } }
         return Args { mode: "resume", id: args[1].clone(), message: args[2].clone() }
     }
     if first.starts_with("--") { fail BadArgs { why: "unknown flag: ${first}" } }

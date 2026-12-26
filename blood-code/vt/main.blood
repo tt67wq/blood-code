@@ -1,24 +1,36 @@
 namespace vt
 
-// T-16 红阶段 stub：纯函数面已声明，实现故意错/未写，测试真红。
-// VT 纯终端形态（对齐 Zig fx terminal.zig）：正常滚屏进 scrollback、无 alternate
-// screen、底部提示符行 + 回合后状态行。契约声明（允许的选择）：
+// T-16 VT 纯终端交互模式（对齐 Zig fx terminal.zig 行为，功能迁移非翻译）。
+// 形态：正常终端滚屏（输出进 scrollback、可复制可选中、无 alternate screen），
+// 底部 "> " 提示符行 + 回合收尾状态行。契约声明（允许的选择）：
 // - 状态行分母 window：无网关能力查询，显示 compact 预算同值（分母 == compact at）。
 // - resume 预填：打印全部重建历史（checkpoint 摘要 + 尾部 user/assistant），不截断。
 // - --tui 改指 VT；旧全屏保留为 --full-tui。
-// - 输入走 raw 单行编辑器（tui.TextInputState），Ctrl+C/退出必恢复终端模式。
-// 依赖方向：vt 不 import cli/gateway（cli 依赖 vt）；事件/历史映射经本包
-// Ev/HistMsg 镜像类型，由 cli 侧一行转换喂入。
+// - 输入：cooked 行编辑起步（契约首选；终端自带行编辑与 ISIG，进程零 termios
+//   改动）。Zig 交互序列 enter_seq/leave_seq 与 raw 编辑器 LineState/redraw_seq
+//   是规格对照的纯函数面（测试锁定字节形态），cooked 路径不写它们——写了
+//   keyboard 协议反而会把 cooked 输入变成 CSI 序列。
+// 依赖方向：vt 不 import cli/gateway（cli 依赖 vt）；事件/历史经 Ev/HistMsg 镜像。
 
 /// 数字千分位（状态行 169,420 形态）。
 pub fn thousands(n: u64) -> str {
-    return "${n}"
+    let digits = "${n}"
+    let out = ""
+    let len = digits.len()
+    for i in 0..len {
+        if i > 0 && (len - i) % 3 == 0 { out.push(",") }
+        // 十进制文本必为 ASCII；显式证明给 lint（>=128 不可能，兜底 '?'）
+        let b = digits.byte(i)
+        if b < 128 { out.push_byte(b) } else { out.push("?") }
+    }
+    return out
 }
 
 /// 回合收尾状态行（Zig orchestrator.zig:6715 格式，前缀 [blood-code]）。
 /// used = compactor.estimate_tokens(messages)；budget = compact 预算。
 pub fn status_line(used: u64, budget: u64) -> str {
-    return ""
+    let pct = if budget == 0 { 0 } else { (used * 100 + budget / 2) / budget }
+    return "[blood-code] context ${thousands(used)} / ${thousands(budget)} tokens (${pct}%), compact at ${thousands(budget)}"
 }
 
 /// 一行输入的去向。
@@ -36,7 +48,10 @@ pub enum InputLine {
 
 /// 提交行分类：q 退出、空白忽略、其余提交（首尾空白剥掉）。
 pub fn classify_line(raw: str) -> InputLine {
-    return .Ignore
+    let t = raw.trim()
+    if t.is_empty() { return .Ignore }
+    if t == "q" { return .Quit }
+    return .Submit { text: t }
 }
 
 /// 引擎事件镜像（与 cli.TurnEvent 一一对应；vt 不依赖 cli）。
@@ -54,7 +69,7 @@ pub struct HistMsg {
     pub content: str,
 }
 
-/// raw 单行编辑器状态（自绘 "> " 提示符行）。
+/// raw 单行编辑器状态（备用面；cooked 主路径不经过）。
 pub struct LineState {
     pub input: tui.TextInputState,
     /// 终端列数
@@ -82,22 +97,53 @@ pub enum Edit {
 
 /// 喂一个解码后的终端事件。busy 时 Ctrl+C 置 quit_pending（回合落盘后兑现）。
 pub fn LineState.feed(mut s: LineState, ev: view terminal.Event, busy: bool) -> Edit {
+    let terminal.Event.Key { code, mods, kind } = ev else { return .Continue }
+    if kind == terminal.KEY_RELEASE { return .Continue }
+    if code == 3 || (mods & terminal.MOD_CTRL != 0 && (code == 'c' || code == 'C')) {
+        if busy {
+            s.quit_pending = true
+            return .Continue
+        }
+        return .Quit
+    }
+    if mods == 0 && code == terminal.KEY_ESCAPE {
+        s.input.clear()
+        return .Clear
+    }
+    if mods == 0 && code == terminal.KEY_ENTER {
+        let text = s.input.text()
+        s.input.clear()
+        return .Submit { text: text }
+    }
+    let _ = s.input.handle_key(tui.KeyEvent { code: code, mods: mods, kind: kind })
     return .Continue
 }
 
-/// 提示符 + 输入行的重绘序列（只重绘本行：\r + "> " + 窗口文本 + 清行尾 + 光标定位）。
+/// 提示符 + 输入行的重绘序列（只重绘本行：\r + "> " + 文本 + 清行尾 + 光标回跳）。
 pub fn redraw_seq(text: str, caret_cells: u64, cols: u64) -> std.bytes.Bytes {
-    return std.bytes.Bytes.new()
+    let out = std.bytes.Bytes.new()
+    out.push_str("\r> ")
+    out.push_str(text)
+    out.push_str("\u{1b}[K")
+    let total = std.text.str_width(text)
+    if caret_cells < total {
+        out.push_str("\u{1b}[${total - caret_cells}D")
+    }
+    return out
 }
 
-/// VT 进入序列（Zig terminal.zig：键盘协议 + bracketed paste + 禁自动折行；无 1049）。
+/// VT 进入序列（Zig terminal.zig 交互序列逐字节对齐；绝不写 1049）。
 pub fn enter_seq() -> std.bytes.Bytes {
-    return std.bytes.Bytes.new()
+    let b = std.bytes.Bytes.new()
+    b.push_str("\u{1b}[>4;2m\u{1b}[>1u\u{1b}[?2004h\u{1b}[?7l")
+    return b
 }
 
 /// VT 退出恢复序列（enter 的逆序逆操作）。
 pub fn leave_seq() -> std.bytes.Bytes {
-    return std.bytes.Bytes.new()
+    let b = std.bytes.Bytes.new()
+    b.push_str("\u{1b}[?7h\u{1b}[?2004l\u{1b}[<u\u{1b}[>4;0m")
+    return b
 }
 
 /// 一条输出行。
@@ -109,15 +155,57 @@ pub struct Line {
 }
 
 /// 事件 → 追加式输出行（无光标回跳）。Delta 原文透传（收尾换行由前端补）；
-/// ToolStart 一行 ⚙ name；ToolDone 一行 ⚙ 结果首行预览；Compacted 一行提示；
+/// ToolStart 一行 ⚙；ToolDone 一行 ⚙ + 结果首行预览；Compacted 一行提示；
 /// Warning 一行 stderr。
 pub fn event_lines(ev: view Ev) -> Vec<Line> {
-    return Vec.new()
+    let out = Vec.new<Line>()
+    match ev {
+        .Delta { text } => out.push(Line { text: text.clone(), err: false }),
+        .ToolStart { name, .. } => out.push(Line { text: "⚙ ${name} …\n", err: false }),
+        .ToolDone { result, .. } => {
+            let first = first_line(result)
+            out.push(Line { text: "⚙ codemode ✓ ${preview(first, 80)}\n", err: false })
+        },
+        .Compacted { .. } => out.push(Line { text: "· context compacted (history summarized)\n", err: false }),
+        .Warning { text } => out.push(Line { text: "${text}\n", err: true }),
+    }
+    return out
 }
 
-/// resume 预填行：摘要行 + 历史 user/assistant 行（工具帧不上屏）。
+/// resume 预填行：摘要行 + 历史 user/assistant 行（工具帧/空 assistant 不上屏）。
 pub fn prefill_lines(history: [HistMsg]) -> Vec<Line> {
-    return Vec.new()
+    let out = Vec.new<Line>()
+    for m in history {
+        if m.role == "user" {
+            if m.content.starts_with("[conversation summary]\n") {
+                let summary = m.content[23..m.content.len()]
+                out.push(Line { text: "· [conversation summary] ${summary}\n", err: false })
+            } else if !m.content.is_empty() {
+                out.push(Line { text: "you: ${m.content}\n", err: false })
+            }
+        } else if m.role == "assistant" && !m.content.is_empty() {
+            out.push(Line { text: "blood-code: ${m.content}\n", err: false })
+        }
+    }
+    return out
+}
+
+fn first_line(s: str) -> str {
+    let at = try { s.find("\n")? } catch { NotFound {} => return s.clone() }
+    return s[0..at].clone()
+}
+
+/// 工具结果预览：至多 limit 个字符（utf8 安全），超长加 …。
+fn preview(s: str, limit: u64) -> str {
+    let at = 0
+    let n = 0
+    while at < s.len() && n < limit {
+        let d = std.text.decode_char(s, at)
+        at += d.len
+        n += 1
+    }
+    if at < s.len() { return "${s[0..at]}…" }
+    return s.clone()
 }
 
 pub fn main() -> u8 {

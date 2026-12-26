@@ -17,15 +17,16 @@ test "tui wiring: msg_of maps all five TurnEvent shapes field-for-field" {
 }
 
 test "tui wiring: parse_args --tui fresh and --tui --resume" {
-    let a = parse_args(["--tui"])?
+    // T-16: --tui 改指 VT；旧全屏入口改挂 --full-tui（本测试守旧壳的参数面）
+    let a = parse_args(["--full-tui"])?
     assert a.mode == "tui" && a.id == ""
-    let b = parse_args(["--tui", "--resume", "abc123"])?
+    let b = parse_args(["--full-tui", "--resume", "abc123"])?
     assert b.mode == "tui" && b.id == "abc123"
-    let why1 = try { let _ = parse_args(["--tui", "--resume"])?
+    let why1 = try { let _ = parse_args(["--full-tui", "--resume"])?
         ""
     } catch { BadArgs { why } => why }
     assert !why1.is_empty()
-    let why2 = try { let _ = parse_args(["--tui", "extra"])?
+    let why2 = try { let _ = parse_args(["--full-tui", "extra"])?
         ""
     } catch { BadArgs { why } => why }
     assert !why2.is_empty()

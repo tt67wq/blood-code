@@ -192,10 +192,10 @@ test "argv parsing routes --resume and --list" {
     let c = cli.parse_args(["plain question"])?
     assert c.mode == "ask"
     assert c.message == "plain question"
-    let bad = try { let _ = cli.parse_args(["--resume", "abc"])?
-        ""
-    } catch { cli.BadArgs { why } => why }
-    assert bad.contains("--resume")
+    // T-16: --resume <id> 无一句话改为进 VT 交互（原 BadArgs 行为按契约变更）
+    let v = cli.parse_args(["--resume", "abc"])?
+    assert v.mode == "vt"
+    assert v.id == "abc"
 }
 test "history rebuilds through the latest checkpoint plus tail" {
     provide { std.sim.SimDisk(), std.sys.SimFs, std.sim.SimClockStore(), std.sim.SimClock } {

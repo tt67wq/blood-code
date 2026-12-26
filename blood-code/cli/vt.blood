@@ -1,25 +1,211 @@
 namespace cli
 
-// T-16 红阶段 stub：VT 接线面已声明，行为故意保持旧样（测试真红）。
+// T-16 VT 纯终端交互接线。形态与声明见 vt/main.blood 头注释。
+// 输入采用契约首选的 cooked 行编辑（终端自带行编辑与 ISIG：Ctrl+C 由终端
+// 发 SIGINT、Ctrl+D 即 EOF，进程不改 termios，无需恢复路径——Blood 阻塞
+// 读模型下最稳的选择）。回合中 Ctrl+C 默认终止进程；已落盘帧不丢
+// （engine 每帧即时 append），"等回合落盘再退"的 busy-quit 优雅中断留
+// M5 wave-2（PLAN 活页既有挂账），此处声明差异。
 
 /// 非 TTY（管道）不进交互：stdin 与 stdout 都必须是终端。
 pub fn interactive_ok() -> bool needs { std.sys.Stdio } {
-    return true
+    return std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(1)
 }
 
 /// TurnEvent → vt.Ev 镜像（vt 不依赖 cli，方向单向）。
 pub fn ev_of(ev: view TurnEvent) -> vt.Ev {
-    return vt.Ev.Delta { text: "" }
+    return match ev {
+        .Delta { text } => vt.Ev.Delta { text: text.clone() },
+        .ToolStart { name, id } => vt.Ev.ToolStart { name: name.clone(), id: id.clone() },
+        .ToolDone { id, result } => vt.Ev.ToolDone { id: id.clone(), result: result.clone() },
+        .Compacted { summary } => vt.Ev.Compacted { summary: summary.clone() },
+        .Warning { text } => vt.Ev.Warning { text: text.clone() },
+    }
 }
 
 /// gateway.ChatMessage → vt.HistMsg（只取预填字段）。
 pub fn hist_of(msgs: [gateway.ChatMessage]) -> Vec<vt.HistMsg> {
-    return Vec.new()
+    let out = Vec.new<vt.HistMsg>()
+    for m in msgs {
+        out.push(vt.HistMsg { role: m.role.clone(), content: m.content.clone() })
+    }
+    return out
 }
 
-/// cooked 行读交互循环（Stdio 服务面，可 Capture 测试）：
-/// 打 "> " 提示符 → 读一行 → classify → 提交回调 / q 退出 / EOF 退出。
-/// 返回退出码（q/EOF 均 0）。
+/// vt.Line 列落到标准流：Warning → stderr，其余 stdout（只追加）。
+pub fn emit_lines(lines: [vt.Line]) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    for l in lines {
+        if l.err {
+            std.sys.Stdio.write_err_bytes(std.bytes.of_str(l.text).view_of())?
+        } else {
+            std.sys.Stdio.write_out(std.bytes.of_str(l.text).view_of())?
+        }
+    }
+}
+
+/// cooked 行读交互循环（Stdio 服务面，Capture 可测）：
+/// "> " 提示符 → read_in 攒行 → classify → 提交回调 / q 退出 / EOF 退出。
+/// 行编辑/回显/Ctrl+C(SIGINT)/Ctrl+D(EOF) 全由终端 cooked 模式承担。
 pub fn cooked_loop(on_submit: str -> ()) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
-    return 0
+    let pending = std.bytes.Bytes.new()
+    loop {
+        std.sys.Stdio.write_out(b"> ")?
+        loop {
+            let line = take_line(mut pending)
+            match line {
+                .Some(raw) => {
+                    match vt.classify_line(raw) {
+                        .Submit { text } => on_submit(text),
+                        .Ignore => (),
+                        .Quit => return 0,
+                        .Eof => return 0,
+                    }
+                    break
+                },
+                .None => (),
+            }
+            let n = std.sys.Stdio.read_in(mut pending)?
+            if n == 0 {
+                // EOF：把残行当最后一行处理，然后退出
+                if pending.len() > 0 {
+                    let raw = pending.to_str() ?? ""
+                    if vt.classify_line(raw) is .Submit { text } { on_submit(text) }
+                }
+                return 0
+            }
+        }
+    }
+}
+
+/// 从缓冲取出一整行（\n 结尾，剥 \r\n）；没有完整行返回 None。
+fn take_line(mut pending: std.bytes.Bytes) -> Option<str> {
+    let s = pending.to_str() ?? ""
+    let at = try { s.find("\n")? } catch { NotFound {} => return .None }
+    let line = s[0..at].clone()
+    pending.consume(at + 1)
+    return .Some(line)
+}
+
+/// VT 交互入口：fresh（id ""）或 resume。非 TTY 报 usage exit 2（防脚本挂死）。
+/// 设置/会话错误沿用 CLI 既有文案与退出码（main 的 catch 面）。
+pub fn vt_session(id: str) -> u8
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, lua.LuaC, std.Unsafe, std.mem.Arena }
+    fails { NoMessage, BadArgs, config.MissingSettings, config.BadSettings, std.sys.IoError, std.Malformed, std.json.Bad, session.BadLine }
+{
+    if !interactive_ok() { fail NoMessage {} }
+    let settings = config.load()?
+    let home = std.sys.Env.var_non_empty("HOME") ?? ""
+    let fresh = id.is_empty()
+    let sid = if fresh { new_id() } else { id.clone() }
+    let dir = "${sessions_dir(home)}/${sid}"
+    let t = if fresh {
+        std.sys.Fs.make_dir_all(dir)?
+        let log = session.Log.create(dir, sid, home)?
+        Turn { msg: "", settings: settings, home: home, id: sid.clone(), dir: dir.clone(), log: log }
+    } else {
+        if !std.sys.Fs.exists("${dir}/log.jsonl")? {
+            fail BadArgs { why: "no such session: ${sid}" }
+        }
+        let frames = session.replay("${dir}/log.jsonl")?
+        let hist = history_from(frames.view_of())
+        let log = session.Log.from_frames(dir, frames.view_of())
+        let last_turn = 0
+        for f in frames.view_of() {
+            if f.turn > last_turn { last_turn = f.turn }
+        }
+        Turn { msg: "", settings: settings, home: home, id: sid.clone(), dir: dir.clone(), log: log, turn: last_turn + 1, history: hist }
+    }
+    let messages = Vec.new<gateway.ChatMessage>()
+    messages.push(gateway.ChatMessage { role: "system", content: system_prompt() })
+    for m in t.history.view_of() {
+        messages.push(gateway.ChatMessage { role: m.role.clone(), content: m.content.clone(), tool_calls_json: m.tool_calls_json.clone(), tool_call_id: m.tool_call_id.clone() })
+    }
+    let budget = budget_from_env(std.sys.Env.var("BLOOD_CODE_COMPACT_BUDGET"))
+    std.sys.Stdio.write_out(std.bytes.of_str("blood-code VT · Enter 发送 · q 或 Ctrl+D 退出 · session ${sid}\n").view_of())?
+    if !fresh {
+        emit_lines(vt.prefill_lines(hist_of(t.history.view_of()).view_of()).view_of())?
+    }
+    return vt_run(mut t, mut messages, budget)?
+}
+
+/// 交互主循环：cooked 读行 → 引擎回合（事件即时追加打印）→ 状态行。
+/// 循环体与 cooked_loop 同构，但提交点是本函数内联的单点闭包——
+/// std.mem.Arena 不能被非内联闭包参数捕获（服务面限制），故不走高阶面。
+fn vt_run(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64) -> u8
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, lua.LuaC, std.Unsafe, std.mem.Arena }
+    fails { std.sys.IoError }
+{
+    let pending = std.bytes.Bytes.new()
+    loop {
+        std.sys.Stdio.write_out(b"> ")?
+        loop {
+            let line = take_line(mut pending)
+            match line {
+                .Some(raw) => {
+                    match vt.classify_line(raw) {
+                        .Submit { text } => vt_turn(mut t, mut messages, budget, text),
+                        .Ignore => (),
+                        .Quit => return 0,
+                        .Eof => return 0,
+                    }
+                    break
+                },
+                .None => (),
+            }
+            let n = std.sys.Stdio.read_in(mut pending)?
+            if n == 0 {
+                if pending.len() > 0 {
+                    let raw = pending.to_str() ?? ""
+                    if vt.classify_line(raw) is .Submit { text } { vt_turn(mut t, mut messages, budget, text) }
+                }
+                return 0
+            }
+        }
+    }
+}
+
+/// 一次提交：user 行普通打印进 scrollback → 帧落盘 → 引擎回合（Delta 直接
+/// write_out，⚙ 工具行，Warning 走 stderr）→ 收尾换行 + 状态行。
+/// 引擎失败不清空进程：一行 stderr 警告，已写帧留在盘上（T-13 泵同款语义）。
+fn vt_turn(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, text: str)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, lua.LuaC, std.Unsafe, std.mem.Arena }
+{
+    let show = try {
+        std.sys.Stdio.write_out(std.bytes.of_str("you: ${text}\n").view_of())?
+        t.log.append_user(t.turn, text)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    if !show {
+        std.sys.Stdio.eprintln("warning: session log write failed; turn aborted")
+        return
+    }
+    messages.push(gateway.ChatMessage { role: "user", content: text.clone() })
+    let settings = t.settings.clone()
+    let run: Option<TurnOutcome> = try { .Some(run_turn(settings, mut t, mut messages, budget, { ev => emit_ev(ev) })?) } catch {
+        http.ClientError.Request { .. } => .None,
+        http.ClientError.Response { .. } => .None,
+        std.sys.IoError { .. } => .None,
+        std.Malformed { .. } => .None,
+    }
+    match run {
+        .Some(out) => {
+            std.sys.Stdio.write_out(b"\n") ?? ()
+            messages.clear()
+            for m in out.messages.view_of() {
+                messages.push(gateway.ChatMessage { role: m.role.clone(), content: m.content.clone(), tool_calls_json: m.tool_calls_json.clone(), tool_call_id: m.tool_call_id.clone() })
+            }
+            t.turn += 1
+            let used = compactor.estimate_tokens(messages.view_of())
+            std.sys.Stdio.write_out(std.bytes.of_str("${vt.status_line(used, budget)}\n").view_of()) ?? ()
+        },
+        .None => {
+            std.sys.Stdio.eprintln("warning: turn failed (gateway or session log); partial frames stay on disk")
+            let _ = messages.try_pop()
+        },
+    }
+}
+
+/// 引擎事件即时上屏（追加式，无重绘）。输出失败静默：不因终端断开丢帧。
+fn emit_ev(ev: view TurnEvent) needs { std.sys.Stdio } {
+    let _ = emit_lines(vt.event_lines(ev_of(ev)).view_of()) ?? ()
 }
