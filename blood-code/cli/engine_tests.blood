@@ -1,0 +1,365 @@
+namespace cli
+
+// ---- T-11 engine 事件序列测试 ----
+// 网关用进程内 loopback 假网关（真 http 栈 + 本地 socket，SSE 脚本按请求序号回放），
+// 不依赖外部真网关；会话落盘走 TempDir。事件用假 on_event 收集后逐条断言。
+// 假网关轮询 CancelToken：断言失败/引擎失败时 catch 里 src.cancel() 让它立即退出，
+// 测试快速红而不是等超时（scope 结构本身不会取消不 join 的 fork）。
+
+/// 一个 SSE 回复：把若干 data 行 + [DONE]（可选）包成 HTTP/1.1 响应体。
+fn sse_reply(lines: [str], with_done: bool) -> str {
+    let b = std.bytes.Bytes.new()
+    b.push_str("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n")
+    for l in lines {
+        b.push_str("data: ")
+        b.push_str(l)
+        b.push_str("\n\n")
+    }
+    if with_done {
+        b.push_str("data: [DONE]\n\n")
+    }
+    return b.to_str() ?? ""
+}
+
+fn delta_chunk(text: str) -> str {
+    return "{\"choices\":[{\"delta\":{\"content\":${std.json.encode(text)}}}]}"
+}
+
+fn tool_chunk(id: str, arguments: str) -> str {
+    return "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"function\":{\"arguments\":${std.json.encode(arguments)},\"name\":\"codemode\"},\"id\":${std.json.encode(id)},\"index\":0,\"type\":\"function\"}]}}]}"
+}
+
+fn finish_chunk() -> str {
+    return "{\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}"
+}
+
+/// 假网关：监听 127.0.0.1:port，按请求顺序回放 replies。
+/// Content-Length 请求体读完整才回下一段（compaction 的纯文本请求也走这里）。
+fn fake_gateway(port: u16, replies: [str], tok: std.tasks.CancelToken) -> u64 needs { std.sys.Net, std.tasks.Tasks } fails { std.sys.IoError } {
+    let listener = std.sys.Net.listen(.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f00_0001 }, port: port }, std.sys.ListenOptions {})?
+    defer std.sys.Net.close_quiet(move listener)
+    let served: u64 = 0
+    for reply in replies {
+        if tok.is_cancelled() { return served }
+        let conn = loop {
+            if tok.is_cancelled() { return served }
+            let c: Option<std.os.Fd> = try { .Some(std.sys.Net.accept_nonblocking(listener)?) } catch { std.sys.IoError { .. } => .None }
+            let .Some(fd) = c else {
+                let _ = try { std.tasks.sleep(std.time.millis(2))? } catch { std.tasks.Cancelled { .. } => () }
+                continue ()
+            }
+            break fd
+        }
+        defer std.sys.Net.close_quiet(move conn)
+        let buf = std.bytes.Bytes.new()
+        loop {
+            if tok.is_cancelled() { return served }
+            let n = std.sys.Net.recv_upto(conn, mut buf, 65536)?
+            if n == 0 { break () }
+            let s = buf.to_str() ?? ""
+            let .Some(at) = try { .Some(s.find("\r\n\r\n")?) } catch { NotFound {} => .None } else { continue () }
+            let head_end = at + 4
+            let want = content_length(s)
+            if buf.len() >= head_end + want { break () }
+        }
+        std.sys.Net.send(conn, std.bytes.of_str(reply).view_of())?
+        std.sys.Net.shutdown_write(conn)?
+        served += 1
+    }
+    return served
+}
+
+fn content_length(head: str) -> u64 {
+    let lower = head.lower()
+    let .Some(at) = try { .Some(lower.find("content-length:")?) } catch { NotFound {} => .None } else { return 0 }
+    let rest = lower[at + 15..]
+    let .Some(nl) = try { .Some(rest.find("\r\n")?) } catch { NotFound {} => .None } else { return 0 }
+    return std.num.parse_u64(rest[0..nl].trim()) ?? 0
+}
+
+/// 收集到的事件压成一行文本，便于顺序断言。
+fn event_line(ev: view TurnEvent) -> str {
+    return match ev {
+        .Delta { text } => "D:${text}",
+        .ToolStart { name, id } => "S:${name}:${id}",
+        .ToolDone { id, result } => "T:${id}:${result}",
+        .Compacted { summary } => "C:${summary}",
+        .Warning { text } => "W:${text}",
+    }
+}
+
+fn settings_for(port: u16) -> config.Settings {
+    return config.Settings { provider: "fake", base_url: "http://127.0.0.1:${port}/v1", model: "fake-model" }
+}
+
+fn turn_with_log(dir: str, id: str) -> Turn needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(dir)?
+    let log = session.Log.create(dir, id, "/ws")?
+    log.append_user(1u64, "q")?
+    return Turn { msg: "q", settings: settings_for(0), home: "/home", id: id.clone(), dir: dir.clone(), log: log }
+}
+
+fn base_messages() -> Vec<gateway.ChatMessage> {
+    let m = Vec.new<gateway.ChatMessage>()
+    m.push(gateway.ChatMessage { role: "system", content: "sys" })
+    m.push(gateway.ChatMessage { role: "user", content: "q" })
+    return m
+}
+
+test "engine: two-round tool turn emits Delta/ToolStart/ToolDone in order and persists frames" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks } {
+        let port: u16 = 39811
+        let script_args = "{\"script\": \"text(\\\"tool-ok\\\")\"}"
+        let replies = [
+            sse_reply([tool_chunk("call_e1", script_args), finish_chunk()], true),
+            sse_reply([delta_chunk("最终"), delta_chunk("回答")], true),
+        ]
+        let td = std.r#test.TempDir.with_prefix("t11e1")?
+        defer td.close()?
+        let dir = td.join("e1")?
+        let t0 = turn_with_log(dir, "e1")?
+        let src = std.tasks.CancelSource.new()
+        defer src.close()
+        scope {
+            let server = fork { fake_gateway(port, replies, src.token())? }
+            try {
+                let t = t0
+                let events = Vec.new<str>()
+                let outcome: Option<TurnOutcome> = try run_turn(settings_for(port), mut t, mut base_messages(), 128_000, { ev => events.push(event_line(ev)) })
+                // 引擎成败都不再需要假网关：先取消再 join，红时快速失败而不是等超时
+                src.cancel()
+                let joined = server.join()
+                let served = joined?
+                let .Some(out) = outcome else { fail std.sys.IoError { path: "run_turn failed", kind: .Other { code: 1 } } }
+                assert served == 2
+                assert events.len() == 4
+                assert events[0] == "S:codemode:call_e1"
+                assert events[1] == "T:call_e1:tool-ok"
+                assert events[2] == "D:最终"
+                assert events[3] == "D:回答"
+                assert out.final_text == "最终回答"
+                assert out.done
+                assert !out.hit_limit
+                // system,user,assistant(tool_calls),tool —— final 文本只在 outcome/落盘
+                assert out.messages.len() == 4
+                assert out.messages[2].role == "assistant"
+                assert out.messages[3].role == "tool"
+                assert out.messages[3].tool_call_id == "call_e1"
+                let frames = session.replay("${dir}/log.jsonl")?
+                // session_created + user + assistant_tools + tool_result + assistant final
+                assert frames.len() == 5
+                assert frames[2].item_type == "assistant"
+                assert frames[2].tool_calls_json.contains("call_e1")
+                assert frames[3].item_type == "tool"
+                assert frames[3].tool_call_id == "call_e1"
+                assert frames[3].text == "tool-ok"
+                assert frames[4].item_type == "assistant"
+                assert frames[4].text == "最终回答"
+            } catch { e => { src.cancel(); fail e } }
+        }
+    }
+}
+
+test "engine: compaction emits Compacted and writes checkpoint frame" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks } {
+        let port: u16 = 39812
+        let long = std.text.repeat("这是一段很长的历史消息内容用来把预算撑爆，", 40)
+        let replies = [
+            sse_reply([delta_chunk("要点：早期讨论了长内容")], true),
+            sse_reply([delta_chunk("压缩后回答")], true),
+        ]
+        let td = std.r#test.TempDir.with_prefix("t11e2")?
+        defer td.close()?
+        let dir = td.join("e2")?
+        let t0 = turn_with_log(dir, "e2")?
+        let src = std.tasks.CancelSource.new()
+        defer src.close()
+        scope {
+            let server = fork { fake_gateway(port, replies, src.token())? }
+            try {
+                let t = t0
+                let messages = base_messages()
+                messages.push(gateway.ChatMessage { role: "user", content: long.clone() })
+                messages.push(gateway.ChatMessage { role: "assistant", content: long.clone() })
+                let events = Vec.new<str>()
+                let outcome: Option<TurnOutcome> = try run_turn(settings_for(port), mut t, mut messages, 200, { ev => events.push(event_line(ev)) })
+                // 引擎成败都不再需要假网关：先取消再 join，红时快速失败而不是等超时
+                src.cancel()
+                let joined = server.join()
+                let served = joined?
+                let .Some(out) = outcome else { fail std.sys.IoError { path: "run_turn failed", kind: .Other { code: 1 } } }
+                assert served == 2
+                assert events.len() == 2
+                assert events[0] == "C:要点：早期讨论了长内容"
+                assert events[1] == "D:压缩后回答"
+                assert out.final_text == "压缩后回答"
+                assert out.messages[1].content.contains("[conversation summary]")
+                let frames = session.replay("${dir}/log.jsonl")?
+                // created + user + checkpoint + assistant final
+                assert frames.len() == 4
+                assert frames[2].item_type == "context_checkpoint"
+                assert frames[2].covers_through_seq == 2
+                assert frames[2].summary == "要点：早期讨论了长内容"
+            } catch { e => { src.cancel(); fail e } }
+        }
+    }
+}
+
+test "engine: summary request failure warns and continues uncompacted" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks } {
+        let port: u16 = 39813
+        let long = std.text.repeat("这是一段很长的历史消息内容用来把预算撑爆，", 40)
+        // 摘要请求 HTTP 500 → http.ClientError.Response → Warning + 不压缩
+        let err_reply = "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        let replies = [
+            err_reply,
+            sse_reply([delta_chunk("照常回答")], true),
+        ]
+        let td = std.r#test.TempDir.with_prefix("t11e3")?
+        defer td.close()?
+        let dir = td.join("e3")?
+        let t0 = turn_with_log(dir, "e3")?
+        let src = std.tasks.CancelSource.new()
+        defer src.close()
+        scope {
+            let server = fork { fake_gateway(port, replies, src.token())? }
+            try {
+                let t = t0
+                let messages = base_messages()
+                messages.push(gateway.ChatMessage { role: "user", content: long.clone() })
+                messages.push(gateway.ChatMessage { role: "assistant", content: long.clone() })
+                let events = Vec.new<str>()
+                let outcome: Option<TurnOutcome> = try run_turn(settings_for(port), mut t, mut messages, 200, { ev => events.push(event_line(ev)) })
+                // 引擎成败都不再需要假网关：先取消再 join，红时快速失败而不是等超时
+                src.cancel()
+                let joined = server.join()
+                let served = joined?
+                let .Some(out) = outcome else { fail std.sys.IoError { path: "run_turn failed", kind: .Other { code: 1 } } }
+                assert served == 2
+                assert events.len() == 2
+                assert events[0] == "W:warning: compaction summary request failed; continuing with full history"
+                assert events[1] == "D:照常回答"
+                assert out.final_text == "照常回答"
+                assert out.messages.len() == 4
+                let frames = session.replay("${dir}/log.jsonl")?
+                assert frames.len() == 3
+                assert frames[2].text == "照常回答"
+            } catch { e => { src.cancel(); fail e } }
+        }
+    }
+}
+
+test "engine: stream without [DONE] warns; round_status semantics preserved" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks } {
+        let port: u16 = 39814
+        let replies = [ sse_reply([delta_chunk("没说完")], false) ]
+        let td = std.r#test.TempDir.with_prefix("t11e4")?
+        defer td.close()?
+        let dir = td.join("e4")?
+        let t0 = turn_with_log(dir, "e4")?
+        let src = std.tasks.CancelSource.new()
+        defer src.close()
+        scope {
+            let server = fork { fake_gateway(port, replies, src.token())? }
+            try {
+                let t = t0
+                let events = Vec.new<str>()
+                let outcome: Option<TurnOutcome> = try run_turn(settings_for(port), mut t, mut base_messages(), 128_000, { ev => events.push(event_line(ev)) })
+                // 引擎成败都不再需要假网关：先取消再 join，红时快速失败而不是等超时
+                src.cancel()
+                let joined = server.join()
+                let served = joined?
+                let .Some(out) = outcome else { fail std.sys.IoError { path: "run_turn failed", kind: .Other { code: 1 } } }
+                assert served == 1
+                assert events.len() == 2
+                assert events[0] == "D:没说完"
+                assert events[1].contains("warning: stream ended without [DONE]")
+                assert !out.done
+                assert !out.hit_limit
+                assert out.final_text == "没说完"
+                assert round_status(out.hit_limit, out.done) == 1
+                let frames = session.replay("${dir}/log.jsonl")?
+                assert frames[frames.len() - 1].text == "没说完"
+            } catch { e => { src.cancel(); fail e } }
+        }
+    }
+}
+
+test "engine: 16-round cap emits round-limit warning and persists every tool frame" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks } {
+        let port: u16 = 39815
+        let script_args = "{\"script\": \"text(\\\"again\\\")\"}"
+        let replies = Vec.new<str>()
+        for _ in 0..MAX_ROUNDS {
+            replies.push(sse_reply([tool_chunk("call_loop", script_args), finish_chunk()], true))
+        }
+        let td = std.r#test.TempDir.with_prefix("t11e5")?
+        defer td.close()?
+        let dir = td.join("e5")?
+        let t0 = turn_with_log(dir, "e5")?
+        let src = std.tasks.CancelSource.new()
+        defer src.close()
+        scope {
+            let server = fork { fake_gateway(port, replies.view_of(), src.token())? }
+            try {
+                let t = t0
+                let events = Vec.new<str>()
+                let outcome: Option<TurnOutcome> = try run_turn(settings_for(port), mut t, mut base_messages(), 128_000, { ev => events.push(event_line(ev)) })
+                // 引擎成败都不再需要假网关：先取消再 join，红时快速失败而不是等超时
+                src.cancel()
+                let joined = server.join()
+                let served = joined?
+                let .Some(out) = outcome else { fail std.sys.IoError { path: "run_turn failed", kind: .Other { code: 1 } } }
+                assert served == 16
+                // 16 × (ToolStart + ToolDone) + round-limit Warning
+                assert events.len() == 33
+                assert events[0] == "S:codemode:call_loop"
+                assert events[1] == "T:call_loop:again"
+                assert events[32].contains("warning: reached round limit (16)")
+                assert out.hit_limit
+                assert out.final_text == ""
+                assert round_status(out.hit_limit, out.done) == 1
+                let frames = session.replay("${dir}/log.jsonl")?
+                // created + user + 16×(assistant_tools+tool_result) + 空 assistant 收尾
+                assert frames.len() == 35
+                assert frames[34].item_type == "assistant"
+                assert frames[34].text == ""
+            } catch { e => { src.cancel(); fail e } }
+        }
+    }
+}
+
+test "engine: bad script becomes ToolDone error text, loop continues" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks } {
+        let port: u16 = 39816
+        let replies = [
+            sse_reply([tool_chunk("call_bad", "not json"), finish_chunk()], true),
+            sse_reply([delta_chunk("纠正后回答")], true),
+        ]
+        let td = std.r#test.TempDir.with_prefix("t11e6")?
+        defer td.close()?
+        let dir = td.join("e6")?
+        let t0 = turn_with_log(dir, "e6")?
+        let src = std.tasks.CancelSource.new()
+        defer src.close()
+        scope {
+            let server = fork { fake_gateway(port, replies, src.token())? }
+            try {
+                let t = t0
+                let events = Vec.new<str>()
+                let outcome: Option<TurnOutcome> = try run_turn(settings_for(port), mut t, mut base_messages(), 128_000, { ev => events.push(event_line(ev)) })
+                // 引擎成败都不再需要假网关：先取消再 join，红时快速失败而不是等超时
+                src.cancel()
+                let joined = server.join()
+                let served = joined?
+                let .Some(out) = outcome else { fail std.sys.IoError { path: "run_turn failed", kind: .Other { code: 1 } } }
+                assert served == 2
+                assert events.len() == 3
+                assert events[0] == "S:codemode:call_bad"
+                assert events[1].starts_with("T:call_bad:bad tool_call:")
+                assert events[2] == "D:纠正后回答"
+                assert out.final_text == "纠正后回答"
+            } catch { e => { src.cancel(); fail e } }
+        }
+    }
+}

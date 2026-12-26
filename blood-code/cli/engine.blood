@@ -1,0 +1,33 @@
+namespace cli
+
+/// 回合事件：引擎经回调吐给前端，引擎自身不做任何 IO 输出（本文件不出现 Stdio）。
+/// Delta 只在非空文本增量时触发（与 gateway on_delta 语义一致）。
+pub enum TurnEvent {
+    /// 流式文本增量
+    Delta { text: str },
+    /// 一个 tool_call 开始执行
+    ToolStart { name: str, id: str },
+    /// 工具结果（截断后的完整 result 文本，与喂回模型的 role:"tool" 内容一致）
+    ToolDone { id: str, result: str },
+    /// compaction 发生（summary 为中文摘要文本）
+    Compacted { summary: str },
+    /// 非致命警告（摘要失败/round limit/流未收尾等）
+    Warning { text: str },
+}
+
+/// run_turn 的收尾形态：final_text 为最后一轮无工具回复文本（打满轮数时为 ""）。
+pub struct TurnOutcome {
+    pub final_text: str,
+    pub done: bool,
+    pub hit_limit: bool,
+    pub messages: Vec<gateway.ChatMessage>,
+}
+
+/// T-11 stub（红）：真实抽取在绿 commit 完成。
+pub fn run_turn(settings: config.Settings, mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, on_event: TurnEvent -> ()) -> TurnOutcome
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Process, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, lua.LuaC, std.Unsafe, std.mem.Arena, GatewayConsole }
+    fails { std.sys.IoError, std.Malformed, http.ClientError }
+{
+    // 红：立刻失败（未抽取），事件序列测试对 stub 必须失败
+    fail std.sys.IoError { path: "engine stub (T-11 red)", kind: .Other { code: 1 } }
+}
