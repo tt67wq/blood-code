@@ -206,8 +206,8 @@ test "history rebuilds through the latest checkpoint plus tail" {
         log.append_assistant(1, "好的，紫罗兰")?
         log.append_user(2, "今天几号")?
         log.append_assistant(2, "12月26日")?
-        // checkpoint covers seq 1..4 (both early turns)
-        log.append_checkpoint(4, "用户代号紫罗兰；今天是12月26日")?
+        // checkpoint covers seq 1..5 (session_created + both early turns)
+        log.append_checkpoint(5, "用户代号紫罗兰；今天是12月26日")?
         log.append_user(3, "尾部问题")?
         log.append_assistant(3, "尾部回答")?
         let hist = cli.history("${dir}/log.jsonl")?
@@ -263,9 +263,17 @@ test "compact_messages keeps system first, summary second, tail verbatim" {
 }
 
 test "round_status: 16 rounds without final text exits 1" {
-    assert cli.round_status(false, true) == 1
+    // hit_limit dominates: even a DONE stream without final text exits 1
+    assert cli.round_status(true, true) == 1
     assert cli.round_status(true, false) == 1
-    assert cli.round_status(true, true) == 0
-    assert cli.round_status(false, false) == 0
+    assert cli.round_status(false, true) == 0
+    assert cli.round_status(false, false) == 1
 }
 
+
+test "budget_from_env overrides only with a valid number" {
+    assert cli.budget_from_env(.None) == compactor.DEFAULT_BUDGET
+    assert cli.budget_from_env(.Some("300")) == 300
+    assert cli.budget_from_env(.Some("junk")) == compactor.DEFAULT_BUDGET
+    assert cli.budget_from_env(.Some("")) == compactor.DEFAULT_BUDGET
+}

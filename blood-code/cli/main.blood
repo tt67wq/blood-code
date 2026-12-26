@@ -112,6 +112,96 @@ fn system_prompt() -> str needs { std.sys.Env, std.sys.Process, std.sys.Clock, s
     return "${SYSTEM_PROMPT}${ctx}"
 }
 
+/// Compaction budget: env override (e2e parameter injection) or the default.
+pub fn budget_from_env(v: Option<str>) -> u64 {
+    let .Some(s) = v else { return compactor.DEFAULT_BUDGET }
+    return try { std.num.parse_u64(s)? } catch {
+        std.Malformed { .. } => compactor.DEFAULT_BUDGET,
+        std.Overflow { .. } => compactor.DEFAULT_BUDGET,
+    }
+}
+
+/// Exit status for the round loop: hit the cap with no final text -> 1
+/// (content so far is still persisted); stream without [DONE] -> 1; else 0.
+pub fn round_status(hit_limit: bool, done: bool) -> u8 {
+    if hit_limit { return 1 }
+    if !done { return 1 }
+    return 0
+}
+
+/// Apply a compaction plan: system stays first, the summary stands in for
+/// messages [1, keep_from), the kept tail follows verbatim.
+pub fn compact_messages(messages: [gateway.ChatMessage], p: compactor.Plan, summary: str) -> Vec<gateway.ChatMessage> {
+    let out = Vec.new<gateway.ChatMessage>()
+    if messages.len() == 0u64 { return out }
+    let sys = messages[0]
+    out.push(gateway.ChatMessage { role: sys.role.clone(), content: sys.content.clone() })
+    out.push(compactor.summary_message(summary))
+    for i in p.keep_from..messages.len() {
+        let m = messages[i]
+        out.push(gateway.ChatMessage { role: m.role.clone(), content: m.content.clone(), tool_calls_json: m.tool_calls_json.clone(), tool_call_id: m.tool_call_id.clone() })
+    }
+    return out
+}
+
+/// Compaction before a request: plan -> Chinese summary via gateway.chat
+/// (plain text, no tools) -> summary replaces the prefix -> checkpoint frame.
+/// Returns true when messages were compacted. A summary failure never breaks
+/// the conversation: one stderr warning, then continue uncompacted.
+// shortcut: 溢出真 400 时 M5 再做硬失败路径; 现在摘要失败只警告不中断
+fn maybe_compact(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64) -> bool
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup }
+    fails { std.sys.IoError }
+{
+    if !compactor.should_compact(messages.view_of(), budget) { return false }
+    let p = compactor.plan(messages.view_of(), budget)
+    if p.summarize_through <= 1u64 { return false }
+    let prefix = Vec.new<gateway.ChatMessage>()
+    for i in 1..p.summarize_through {
+        let m = messages[i]
+        prefix.push(gateway.ChatMessage { role: m.role.clone(), content: m.content.clone(), tool_calls_json: m.tool_calls_json.clone(), tool_call_id: m.tool_call_id.clone() })
+    }
+    let req = [
+        gateway.ChatMessage { role: "system", content: "你是对话压缩器。只输出摘要本身。" },
+        gateway.ChatMessage { role: "user", content: compactor.summarize_prompt(prefix.view_of()) },
+    ]
+    let summary = try {
+        let reply = gateway.chat(t.settings.base_url, t.settings.model, req, { _delta => () })?
+        reply.text
+    } catch {
+        http.ClientError.Request { .. } => {
+            std.sys.Stdio.eprintln("warning: compaction summary request failed; continuing with full history")
+            return false
+        },
+        http.ClientError.Response { .. } => {
+            std.sys.Stdio.eprintln("warning: compaction summary request failed; continuing with full history")
+            return false
+        },
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("warning: compaction summary request failed; continuing with full history")
+            return false
+        },
+        std.Malformed { .. } => {
+            std.sys.Stdio.eprintln("warning: compaction summary request failed; continuing with full history")
+            return false
+        },
+    }
+    if summary.trim().is_empty() {
+        std.sys.Stdio.eprintln("warning: compaction summary was empty; continuing with full history")
+        return false
+    }
+    // covers_through_seq = seq of the last summarized frame: the newest
+    // message frame on disk (the pending user frame is already appended).
+    let covers = t.log.seq_now()
+    let compacted = compact_messages(messages.view_of(), p, summary)
+    messages.clear()
+    for m in compacted.view_of() {
+        messages.push(gateway.ChatMessage { role: m.role.clone(), content: m.content.clone(), tool_calls_json: m.tool_calls_json.clone(), tool_call_id: m.tool_call_id.clone() })
+    }
+    t.log.append_checkpoint(covers, summary)?
+    return true
+}
+
 /// The shared model<->sandbox round loop; writes every tool-turn frame and
 /// the final assistant frame under t.turn, then reports the exit status.
 fn run_rounds(mut t: Turn, mut messages: Vec<gateway.ChatMessage>) -> u8
@@ -120,11 +210,16 @@ fn run_rounds(mut t: Turn, mut messages: Vec<gateway.ChatMessage>) -> u8
 {
     let final_text = ""
     let done = false
+    let hit_limit = true
+    // Test-only budget injection for e2e (T-10); the constant stays untouched.
+    let budget = budget_from_env(std.sys.Env.var("BLOOD_CODE_COMPACT_BUDGET"))
     for round in 0..MAX_ROUNDS {
+        maybe_compact(mut t, mut messages, budget)?
         let reply = gateway.chat_tools(t.settings.base_url, t.settings.model, messages.view_of(), TOOL_DESCRIPTION, { delta => std.sys.Stdio.write_out(delta) ?? () })?
         done = reply.done
         if reply.tool_calls.len() == 0u64 {
             final_text = reply.text
+            hit_limit = false
             break
         }
         let calls_json = tool_calls_array(reply.tool_calls.view_of())
@@ -138,6 +233,10 @@ fn run_rounds(mut t: Turn, mut messages: Vec<gateway.ChatMessage>) -> u8
     }
     std.sys.Stdio.write_out("\n")?
     t.log.append_assistant(t.turn, final_text)?
+    if hit_limit {
+        std.sys.Stdio.eprintln("warning: reached round limit (${MAX_ROUNDS}); partial reply saved to ${t.dir}/log.jsonl")
+        return round_status(hit_limit, done)
+    }
     if !done {
         std.sys.Stdio.eprintln("warning: stream ended without [DONE]; partial reply saved to ${t.dir}/log.jsonl")
         return 1
