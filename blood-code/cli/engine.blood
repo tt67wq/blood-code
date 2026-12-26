@@ -1,6 +1,6 @@
 namespace cli
 
-/// 回合事件：引擎经回调吐给前端，引擎自身不做任何 IO 输出（本文件不出现 Stdio）。
+/// 回合事件：引擎经回调吐给前端，引擎自身不做任何终端输出（grep 断言：本文件无标准 IO 服务名）。
 /// Delta 只在非空文本增量时触发（与 gateway on_delta 语义一致）。
 pub enum TurnEvent {
     /// 流式文本增量
@@ -11,11 +11,12 @@ pub enum TurnEvent {
     ToolDone { id: str, result: str },
     /// compaction 发生（summary 为中文摘要文本）
     Compacted { summary: str },
-    /// 非致命警告（摘要失败/round limit/流未收尾等）
+    /// 非致命警告（摘要失败/round limit/流未收尾等），文本与 M3 stderr 警告逐字一致
     Warning { text: str },
 }
 
-/// run_turn 的收尾形态：final_text 为最后一轮无工具回复文本（打满轮数时为 ""）。
+/// run_turn 的收尾形态。messages 是喂过最后一轮请求并追加完 tool 帧后的完整消息列
+/// （final assistant 文本只落盘 + 进 final_text，不 push——与 M3 run_rounds 相同）。
 pub struct TurnOutcome {
     pub final_text: str,
     pub done: bool,
@@ -23,11 +24,117 @@ pub struct TurnOutcome {
     pub messages: Vec<gateway.ChatMessage>,
 }
 
-/// T-11 stub（红）：真实抽取在绿 commit 完成。
+/// 输出无关的回合引擎（T-11）：M3 run_rounds/maybe_compact/run_tool_call 的全部行为
+/// ——16 轮上限、工具帧落盘、compaction 触发与失败不中断、round_status 语义——原样保留；
+/// 唯一差别是 stdout/stderr 输出改为 TurnEvent 回调。
+/// 签名偏差声明（契约允许按 Turn 形态微调）：log/dir/turn 用现有 cli.Turn 携带而非独立
+/// view session.Log 形参；budget 由调用方注入（ask 从 env 读，测试直接传）；
+/// 收尾换行 "\n" 属前端职责（stdout 前端在 run_turn 返回后自己打印），事件集不变。
 pub fn run_turn(settings: config.Settings, mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, on_event: TurnEvent -> ()) -> TurnOutcome
-    needs { std.sys.Fs, std.sys.Clock, std.sys.Process, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, lua.LuaC, std.Unsafe, std.mem.Arena, GatewayConsole }
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, lua.LuaC, std.Unsafe, std.mem.Arena, GatewayConsole }
     fails { std.sys.IoError, std.Malformed, http.ClientError }
 {
-    // 红：立刻失败（未抽取），事件序列测试对 stub 必须失败
-    fail std.sys.IoError { path: "engine stub (T-11 red)", kind: .Other { code: 1 } }
+    let final_text = ""
+    let done = false
+    let hit_limit = true
+    for round in 0..MAX_ROUNDS {
+        maybe_compact(mut t, mut messages, settings, budget, on_event)?
+        let reply = gateway.chat_tools(settings.base_url, settings.model, messages.view_of(), TOOL_DESCRIPTION, { delta => on_event(.Delta { text: delta.clone() }) })?
+        done = reply.done
+        if reply.tool_calls.len() == 0u64 {
+            final_text = reply.text
+            hit_limit = false
+            break
+        }
+        let calls_json = tool_calls_array(reply.tool_calls.view_of())
+        messages.push(gateway.ChatMessage { role: "assistant", content: "", tool_calls_json: calls_json.clone() })
+        t.log.append_assistant_tools(t.turn, calls_json)?
+        for call in reply.tool_calls.view_of() {
+            on_event(.ToolStart { name: call.name.clone(), id: call.id.clone() })
+            let result = run_tool_call(call)
+            on_event(.ToolDone { id: call.id.clone(), result: result.clone() })
+            messages.push(gateway.ChatMessage { role: "tool", content: result.clone(), tool_call_id: call.id.clone() })
+            t.log.append_tool_result(t.turn, call.id, result)?
+        }
+    }
+    t.log.append_assistant(t.turn, final_text)?
+    if hit_limit {
+        on_event(.Warning { text: "warning: reached round limit (${MAX_ROUNDS}); partial reply saved to ${t.dir}/log.jsonl" })
+    } else if !done {
+        on_event(.Warning { text: "warning: stream ended without [DONE]; partial reply saved to ${t.dir}/log.jsonl" })
+    }
+    // mut 形参不能 move-out（T-9 [T] 教训）：outcome 拿 clone，调用方原 messages 保持可用
+    return TurnOutcome { final_text: final_text, done: done, hit_limit: hit_limit, messages: messages.clone() }
+}
+
+/// Compaction before a request: plan -> Chinese summary via gateway.chat
+/// (plain text, no tools) -> summary replaces the prefix -> checkpoint frame
+/// -> Compacted 事件。摘要失败绝不中断对话：一条 Warning 事件后继续不压缩。
+// shortcut: 溢出真 400 时 M5 再做硬失败路径; 现在摘要失败只警告不中断
+fn maybe_compact(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, settings: config.Settings, budget: u64, on_event: TurnEvent -> ()) -> bool
+    needs { std.sys.Fs, std.sys.Clock, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, GatewayConsole }
+    fails { std.sys.IoError }
+{
+    if !compactor.should_compact(messages.view_of(), budget) { return false }
+    let p = compactor.plan(messages.view_of(), budget)
+    if p.summarize_through <= 1u64 { return false }
+    let prefix = Vec.new<gateway.ChatMessage>()
+    for i in 1..p.summarize_through {
+        let m = messages[i]
+        prefix.push(gateway.ChatMessage { role: m.role.clone(), content: m.content.clone(), tool_calls_json: m.tool_calls_json.clone(), tool_call_id: m.tool_call_id.clone() })
+    }
+    let req = [
+        gateway.ChatMessage { role: "system", content: "你是对话压缩器。只输出摘要本身。" },
+        gateway.ChatMessage { role: "user", content: compactor.summarize_prompt(prefix.view_of()) },
+    ]
+    let summary = try {
+        let reply = gateway.chat(settings.base_url, settings.model, req, { _delta => () })?
+        reply.text
+    } catch {
+        http.ClientError.Request { .. } => {
+            on_event(.Warning { text: "warning: compaction summary request failed; continuing with full history" })
+            return false
+        },
+        http.ClientError.Response { .. } => {
+            on_event(.Warning { text: "warning: compaction summary request failed; continuing with full history" })
+            return false
+        },
+        std.sys.IoError { .. } => {
+            on_event(.Warning { text: "warning: compaction summary request failed; continuing with full history" })
+            return false
+        },
+        std.Malformed { .. } => {
+            on_event(.Warning { text: "warning: compaction summary request failed; continuing with full history" })
+            return false
+        },
+    }
+    if summary.trim().is_empty() {
+        on_event(.Warning { text: "warning: compaction summary was empty; continuing with full history" })
+        return false
+    }
+    // covers_through_seq = seq of the last summarized frame: the newest
+    // message frame on disk (the pending user frame is already appended).
+    let covers = t.log.seq_now()
+    let compacted = compact_messages(messages.view_of(), p, summary)
+    messages.clear()
+    for m in compacted.view_of() {
+        messages.push(gateway.ChatMessage { role: m.role.clone(), content: m.content.clone(), tool_calls_json: m.tool_calls_json.clone(), tool_call_id: m.tool_call_id.clone() })
+    }
+    t.log.append_checkpoint(covers, summary)?
+    on_event(.Compacted { summary: summary })
+    return true
+}
+
+/// Execute one codemode tool_call: parse the script, run the sandbox with the
+/// real bridge, and shape the tool result. Every failure becomes result text
+/// (never a loop abort), so the model sees it and can retry.
+fn run_tool_call(call: view gateway.ToolCall) -> str
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Poll, http.Tls, http.HostLookup, lua.LuaC, std.Unsafe, std.mem.Arena }
+{
+    if call.name != "codemode" {
+        return "unknown tool: ${call.name} (only codemode exists)"
+    }
+    let script = try { script_of(call.arguments)? } catch { BadScript { why } => return "bad tool_call: ${why}" }
+    let r = lua.run_with(script, { name, args => bridge.dispatch(name, args) })
+    return sandbox_result(r)
 }

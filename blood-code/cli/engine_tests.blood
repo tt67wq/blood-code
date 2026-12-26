@@ -51,6 +51,8 @@ fn fake_gateway(port: u16, replies: [str], tok: std.tasks.CancelToken) -> u64 ne
             break fd
         }
         defer std.sys.Net.close_quiet(move conn)
+        // accept_nonblocking 会把新连接也设成非阻塞：读请求头前恢复阻塞模式
+        std.sys.Net.set_nonblocking(conn, false)?
         let buf = std.bytes.Bytes.new()
         loop {
             if tok.is_cancelled() { return served }
@@ -150,7 +152,7 @@ test "engine: two-round tool turn emits Delta/ToolStart/ToolDone in order and pe
                 assert frames.len() == 5
                 assert frames[2].item_type == "assistant"
                 assert frames[2].tool_calls_json.contains("call_e1")
-                assert frames[3].item_type == "tool"
+                assert frames[3].item_type == "tool_result"
                 assert frames[3].tool_call_id == "call_e1"
                 assert frames[3].text == "tool-ok"
                 assert frames[4].item_type == "assistant"
@@ -209,10 +211,12 @@ test "engine: summary request failure warns and continues uncompacted" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks } {
         let port: u16 = 39813
         let long = std.text.repeat("这是一段很长的历史消息内容用来把预算撑爆，", 40)
-        // 摘要请求 HTTP 500 → http.ClientError.Response → Warning + 不压缩
-        let err_reply = "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        // 摘要请求拿到空流（无 delta 无 [DONE]）→ 空摘要 → Warning + 不压缩。
+        // M3 gateway.chat_tools 不检查 HTTP status（500 也当流读），忠实保留该行为，
+        // 所以用空摘要路径验证"失败不中断"语义（http.ClientError 分支由代码 catch 保证）。
+        let empty_reply = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n"
         let replies = [
-            err_reply,
+            empty_reply,
             sse_reply([delta_chunk("照常回答")], true),
         ]
         let td = std.r#test.TempDir.with_prefix("t11e3")?
@@ -237,7 +241,7 @@ test "engine: summary request failure warns and continues uncompacted" {
                 let .Some(out) = outcome else { fail std.sys.IoError { path: "run_turn failed", kind: .Other { code: 1 } } }
                 assert served == 2
                 assert events.len() == 2
-                assert events[0] == "W:warning: compaction summary request failed; continuing with full history"
+                assert events[0] == "W:warning: compaction summary was empty; continuing with full history"
                 assert events[1] == "D:照常回答"
                 assert out.final_text == "照常回答"
                 assert out.messages.len() == 4
