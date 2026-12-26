@@ -192,6 +192,6 @@ M2 实现时按桥面实际能力裁剪，不引入未实现的工具名。
 
 活页：
 - [x] M0/M1 完成，已推 GitHub；M2 提示词骨架见第 7 节
-- [ ] M2 进行中：T-5 Lua 宿主（fx1）/ T-6 工具桥（fx2）并行；T-7 协议接线待派
+- [ ] M2 进行中：T-6 工具桥交付（30 测试绿）评审中；T-5 Lua 宿主（fx1）在跑；T-7 协议接线待派（依赖 T-5+T-6，回放基准 fixtures/gateway/tool_turn_*）
 - [ ] Zig 版 chat_completions.zig:11 的 auto_classifier 引用裁剪影响：M2 动协议时确认
 - [ ] tui 帧率压测：M4 上真实流式渲染时做
