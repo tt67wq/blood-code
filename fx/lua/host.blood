@@ -311,6 +311,18 @@ priv fn read_mirror(l: std.ffi.Ptr<u8>, name: std.ffi.CStr, fallback: str) -> st
 /// tools.call forwarded to bridge.call across coroutine yields. Globals
 /// never leak between runs (Zig host parity).
 pub fn run(script: str, bridge: Bridge) -> RunResult needs { LuaC, std.Unsafe, std.mem.Arena } {
+    let call = bridge.call
+    run_with(script, { name, args => call(name, args) })
+}
+
+/// Same as run, but the bridge call arrives as a second-class callback: an
+/// @inline splice lets the caller pass a closure that uses ambient services
+/// (bridge.dispatch), whose needs flow into the caller's needs row. A stored
+/// fn value cannot carry needs, so this is the wiring point for the real bridge.
+@inline
+pub fn run_with(script: str, call: (str, str) -> str) -> RunResult
+    needs { LuaC, std.Unsafe, std.mem.Arena }
+{
     let state = LuaC.newstate()
     let .Some(l) = state else {
         return RunResult { ok: false, text_output: "", error: "lua state allocation failed", stored: "{}" }
@@ -341,7 +353,6 @@ pub fn run(script: str, bridge: Bridge) -> RunResult needs { LuaC, std.Unsafe, s
         let name = stack_str(co, -2)
         let args = stack_str(co, -1)
         LuaC.settop(co, -3)
-        let call = bridge.call
         let result = call(name, args)
         LuaC.pushlstring(co, result)
         let next = LuaC.resume(co, .Some(l), 1, mut nres)

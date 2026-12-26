@@ -3,6 +3,11 @@ namespace gateway
 pub struct ChatMessage {
     pub role: str,
     pub content: str,
+    /// Assistant tool-turn: raw JSON tool_calls array; content encodes as
+    /// null when set (round-2 fixture shape). Empty keeps a plain message.
+    pub tool_calls_json: str = "",
+    /// role:"tool" result message: the originating tool_call id.
+    pub tool_call_id: str = "",
 }
 
 pub struct Reply {
@@ -26,8 +31,17 @@ pub fn request_body(model: str, messages: [ChatMessage]) -> str fails { std.Malf
         first = false
         body.push_str("{\"role\":")
         std.json.push_str_with(mut body, m.role, std.json.PutStrOptions {})
-        body.push_str(",\"content\":")
-        std.json.push_str_with(mut body, m.content, std.json.PutStrOptions {})
+        if !m.tool_calls_json.is_empty() {
+            body.push_str(",\"content\":null,\"tool_calls\":")
+            body.push_str(m.tool_calls_json)
+        } else {
+            body.push_str(",\"content\":")
+            std.json.push_str_with(mut body, m.content, std.json.PutStrOptions {})
+        }
+        if !m.tool_call_id.is_empty() {
+            body.push_str(",\"tool_call_id\":")
+            std.json.push_str_with(mut body, m.tool_call_id, std.json.PutStrOptions {})
+        }
         body.push_str("}")
     }
     body.push_str("]}")
@@ -59,20 +73,85 @@ pub fn acc_new() -> ChunkAcc {
 /// openers, finish chunks and malformed data are no-ops. Returns the text
 /// delta ("" when none) so the caller can stream it live.
 pub fn acc_apply(mut acc: ChunkAcc, data: str) -> str {
-    // red stub: not implemented
-    return ""
+    // Malformed chunks and absent fields are no-ops by contract: the fold
+    // must survive role-only openers, usage tails and non-JSON keepalives.
+    let v = try { std.json.decode<std.json.Value>(data)? } catch { std.json.Bad { .. } => return "" }
+    let choices = try { v.get("choices")? } catch { std.NotFound { .. } => return "" }
+    // The usage tail carries choices:[] — nothing to fold (fixture round1/2).
+    let choice = try { choices.at(0)? } catch { std.NotFound { .. } => return "" }
+    let delta = try { choice.get("delta")? } catch { std.NotFound { .. } => return "" }
+    if delta.get_view("tool_calls") is .Some(calls) {
+        for i in 0..calls.len() {
+            let .Some(tc) = calls.at_view(i) else { continue }
+            let key = index_key(tc)
+            if !acc.order.contains(key) {
+                acc.order.push(key.clone())
+            }
+            if tc.get_view("id") is .Some(id) {
+                if id.as_str_view() is .Some(s) {
+                    acc.ids.insert(key.clone(), s.to_owned())
+                }
+            }
+            if tc.get_view("function") is .Some(f) {
+                if f.get_view("name") is .Some(n) {
+                    if n.as_str_view() is .Some(s) {
+                        acc.names.insert(key.clone(), s.to_owned())
+                    }
+                }
+                if f.get_view("arguments") is .Some(a) {
+                    if a.as_str_view() is .Some(s) {
+                        let so_far = acc.args.lookup(key) ?? ""
+                        so_far.push(s.to_owned())
+                        acc.args.insert(key.clone(), so_far)
+                    }
+                }
+            }
+        }
+    }
+    let d = if delta.get_view("content") is .Some(cv) { cv.as_str() ?? "" } else { "" }
+    if !d.is_empty() {
+        acc.text.push(d)
+    }
+    return d
+}
+
+/// The wire tool_call "index" as a decimal map key (0 when absent).
+fn index_key(tc: view std.json.Value) -> str {
+    let n: u64 = 0
+    if tc.get_view("index") is .Some(iv) {
+        if iv.as_u64() is .Some(x) {
+            n = x
+        }
+    }
+    let b = std.bytes.Bytes.new()
+    b.push_u64(n)
+    return b.to_str() ?? "0"
 }
 
 /// Finish assembly: tool calls in first-seen index order.
 pub fn acc_calls(acc: ChunkAcc) -> Vec<ToolCall> {
-    // red stub: not implemented
-    return Vec.new()
+    let out = Vec.new<ToolCall>()
+    for key in acc.order.view_of() {
+        out.push(ToolCall {
+            id: acc.ids.lookup(key) ?? "",
+            name: acc.names.lookup(key) ?? "",
+            arguments: acc.args.lookup(key) ?? "",
+        })
+    }
+    return out
 }
 
 /// Request body with the codemode tools array (fixture tool_turn_request.json).
 pub fn request_body_tools(model: str, messages: [ChatMessage], tool_description: str) -> str fails { std.Malformed } {
-    // red stub: plain body without tools
-    return request_body(model, messages)?
+    let plain = request_body(model, messages)?
+    // Splice the tools array in before the closing brace: exactly one
+    // function tool, codemode(script), per the T-7 contract and fixtures.
+    let body = std.bytes.Bytes.new()
+    body.push_str(plain[0u64..plain.len() - 1u64])
+    body.push_str(",\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"codemode\",\"description\":")
+    std.json.push_str_with(mut body, tool_description, std.json.PutStrOptions {})
+    body.push_str(",\"parameters\":{\"type\":\"object\",\"properties\":{\"script\":{\"type\":\"string\"}},\"required\":[\"script\"]}}}]}")
+    body.to_str()?
 }
 
 /// Parse one SSE data JSON chunk and return its text delta ("" when there is none).
@@ -91,14 +170,28 @@ pub fn chat(base_url: str, model: str, messages: [ChatMessage], on_delta: |str| 
     needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Stdio }
     fails { http.ClientError, std.sys.IoError, std.Malformed }
 {
-    let body = request_body(model, messages)?
+    return chat_tools(base_url, model, messages, "", on_delta)?
+}
+
+/// Same as chat, but with the codemode tools array in the request body and
+/// tool_calls accumulated into Reply. tool_description "" keeps the plain
+/// text-only request (chat's M1 behavior).
+pub fn chat_tools(base_url: str, model: str, messages: [ChatMessage], tool_description: str, on_delta: |str| -> ()) -> Reply
+    needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Stdio }
+    fails { http.ClientError, std.sys.IoError, std.Malformed }
+{
+    let body = if tool_description.is_empty() {
+        request_body(model, messages)?
+    } else {
+        request_body_tools(model, messages, tool_description)?
+    }
     let req = http.ClientRequest.post("${base_url}/chat/completions").with_json_body(body)
     // Local cleartext gateway (M1): plain http on a private address.
     let config = http.StreamConfig { allow_http: true, allow_private_ips: true }
     let s: http.HttpStream = http.HttpStream.open(req, config)?
     defer http.HttpStream.close(move s)
     let parser = http.SseParser.new()
-    let text = ""
+    let acc = acc_new()
     let events: u64 = 0
     let done = false
     loop {
@@ -108,13 +201,12 @@ pub fn chat(base_url: str, model: str, messages: [ChatMessage], on_delta: |str| 
             done = true
             break ()
         }
-        let d = delta_text(ev.data)
+        let d = acc_apply(mut acc, ev.data)
         if !d.is_empty() {
-            text.push(d)
             on_delta(d)
         }
     }
-    Reply { text: text, events: events, done: done }
+    Reply { text: acc.text, events: events, done: done, tool_calls: acc_calls(acc) }
 }
 
 /// One-shot live smoke against the local gateway: `blood run gateway.main`.

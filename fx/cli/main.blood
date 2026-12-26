@@ -69,25 +69,89 @@ pub fn prepare_turn(args: [str]) -> Turn
     return Turn { msg: msg, settings: settings, home: home, id: id, dir: "${sessions_dir(home)}/${id}", log: log }
 }
 
-/// One full round: prepare -> gateway.chat streaming to stdout -> append assistant frame.
+/// The full codemode agent loop: system prompt + turn context, then up to
+/// MAX_ROUNDS model<->sandbox rounds. A tool turn runs lua.run_with the real
+/// bridge (bridge.dispatch) and feeds each result back as a role:"tool"
+/// message; sandbox errors go back as text so the model can self-correct.
+/// The final text round streams to stdout. shortcut: session 落盘沿用
+/// record_turn 的 user+assistant 两帧, 工具轮帧 M3 再补.
 pub fn ask(args: [str]) -> u8
-    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup }
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, lua.LuaC, std.Unsafe, std.mem.Arena }
     fails { NoMessage, config.MissingSettings, config.BadSettings, std.sys.IoError, std.Malformed, std.json.Bad, http.ClientError }
 {
     let t = prepare_turn(args)?
-    let messages = [gateway.ChatMessage { role: "user", content: t.msg }]
-    let reply = gateway.chat(t.settings.base_url, t.settings.model, messages, { delta => std.sys.Stdio.write_out(delta) ?? () })?
+    let ctx = turn_context(std.sys.Env.var("PWD") ?? "", os_name(), today_utc(), git_branch())
+    let system = "${SYSTEM_PROMPT}${ctx}"
+    let messages = Vec.new<gateway.ChatMessage>()
+    messages.push(gateway.ChatMessage { role: "system", content: system })
+    messages.push(gateway.ChatMessage { role: "user", content: t.msg })
+    let final_text = ""
+    let done = false
+    for round in 0..MAX_ROUNDS {
+        let reply = gateway.chat_tools(t.settings.base_url, t.settings.model, messages.view_of(), TOOL_DESCRIPTION, { delta => std.sys.Stdio.write_out(delta) ?? () })?
+        done = reply.done
+        if reply.tool_calls.len() == 0u64 {
+            final_text = reply.text
+            break
+        }
+        messages.push(gateway.ChatMessage { role: "assistant", content: "", tool_calls_json: tool_calls_array(reply.tool_calls.view_of()) })
+        for call in reply.tool_calls.view_of() {
+            let result = run_tool_call(call)
+            messages.push(gateway.ChatMessage { role: "tool", content: result, tool_call_id: call.id.clone() })
+        }
+    }
     std.sys.Stdio.write_out("\n")?
-    t.log.append_assistant(1u64, reply.text)?
-    if !reply.done {
+    t.log.append_assistant(1u64, final_text)?
+    if !done {
         std.sys.Stdio.eprintln("warning: stream ended without [DONE]; partial reply saved to ${t.dir}/log.jsonl")
         return 1
     }
     return 0
 }
 
+/// Execute one codemode tool_call: parse the script, run the sandbox with the
+/// real bridge, and shape the tool result. Every failure becomes result text
+/// (never a loop abort), so the model sees it and can retry.
+fn run_tool_call(call: view gateway.ToolCall) -> str
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Poll, http.Tls, http.HostLookup, lua.LuaC, std.Unsafe, std.mem.Arena }
+{
+    if call.name != "codemode" {
+        return "unknown tool: ${call.name} (only codemode exists)"
+    }
+    let script = try { script_of(call.arguments)? } catch { BadScript { why } => return "bad tool_call: ${why}" }
+    let r = lua.run_with(script, { name, args => bridge.dispatch(name, args) })
+    return sandbox_result(r)
+}
+
+/// Best-effort git branch for the turn context ("" outside a repo).
+fn git_branch() -> str needs { std.sys.Process, std.sys.Clock, std.sys.Fs } {
+    let out = try { std.sys.Process.run(std.sys.command("git branch --show-current"))? } catch {
+        std.sys.IoError { .. } => return "",
+        std.sys.Nonzero { .. } => return "",
+    }
+    return out.stdout.trim()
+}
+
+/// Best-effort UTC date (YYYY-MM-DD) from the wall clock.
+fn today_utc() -> str needs { std.sys.Clock } {
+    let ns = std.time.wall_ns()
+    let days = ns / 86_400_000_000_000
+    let d = std.time.civil_from_days(days)
+    return std.time.format_date(d)
+}
+
+/// OS name for the turn context.
+fn os_name() -> str {
+    return match std.os.target() {
+        .Linux => "Linux",
+        .MacOs => "macOS",
+        .Windows => "Windows",
+        .Wasm => "Wasm",
+    }
+}
+
 pub fn main() -> u8 {
-    provide { std.sys.Host, http.DnsLookup, http.tls.Live } {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena } {
         try { ask(std.os.args())? } catch {
             NoMessage {} => {
                 std.sys.Stdio.eprintln("usage: blood-code \"一句话\"")
