@@ -33,3 +33,12 @@ test "every sealed line is valid JSON as a whole (fixture parity)" {
     let crc = cur.field("crc")?.as_str()?
     assert crc.len() == 8u64
 }
+
+test "nested data object keeps its closing brace in sealed line" {
+    let line = session.seal("{\"v\":1,\"kind\":\"item\",\"type\":\"user\",\"data\":{\"text\":\"hi\",\"images\":[]}")
+    let cur = std.json.Cursor.new(line)
+    let text = cur.field("data")?.field("text")?.as_str()?
+    assert text == "hi"
+    let crc = cur.field("crc")?.as_str()?
+    assert crc.len() == 8u64
+}
