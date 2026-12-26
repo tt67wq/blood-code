@@ -97,3 +97,97 @@ test "missing_settings_hint names the copy command from ~/.fx" {
     assert hint.contains("cp ~/.fx/settings.json ~/.blood-code/settings.json")
     assert hint.contains("/home/.blood-code/settings.json")
 }
+test "history rebuilds user -> assistant tool_calls -> tool -> assistant final" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sim.SimClockStore(), std.sim.SimClock } {
+        let dir = cli.resume_dir("/home", "h1")
+        std.sys.Fs.make_dir_all(dir)?
+        let log = session.Log.create(dir, "h1", "/ws")?
+        log.append_user(1, "do it")?
+        let calls = "[{\"id\":\"call_a\",\"type\":\"function\",\"function\":{\"name\":\"codemode\",\"arguments\":\"{}\"}}]"
+        log.append_assistant_tools(1, calls)?
+        log.append_tool_result(1, "call_a", "done ok")?
+        log.append_assistant(1, "all finished")?
+        let hist = cli.history("${dir}/log.jsonl")?
+        assert hist.len() == 4
+        assert hist[0].role == "user"
+        assert hist[0].content == "do it"
+        assert hist[1].role == "assistant"
+        assert hist[1].content == ""
+        assert hist[1].tool_calls_json == calls
+        assert hist[2].role == "tool"
+        assert hist[2].tool_call_id == "call_a"
+        assert hist[2].content == "done ok"
+        assert hist[3].role == "assistant"
+        assert hist[3].content == "all finished"
+        assert hist[3].tool_calls_json == ""
+    }
+}
+
+test "history skips unknown item types for forward compatibility" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sim.SimClockStore(), std.sim.SimClock } {
+        let dir = cli.resume_dir("/home", "h2")
+        std.sys.Fs.make_dir_all(dir)?
+        let log = session.Log.create(dir, "h2", "/ws")?
+        log.append_user(1, "q")?
+        // future item type sealed the same way must not blow up history
+        let payload = "{\"v\":1,\"seq\":3,\"ts\":0,\"kind\":\"item\",\"turn\":1,\"type\":\"compaction\",\"data\":{\"summary\":\"s\"}"
+        std.sys.Fs.write("${dir}/log.jsonl", std.bytes.of_str("${std.sys.Fs.read_text("${dir}/log.jsonl")?}${session.seal(payload)}"))?
+        log.append_assistant(1, "a")?
+        let hist = cli.history("${dir}/log.jsonl")?
+        assert hist.len() == 2
+        assert hist[0].content == "q"
+        assert hist[1].content == "a"
+    }
+}
+test "prepare_resume opens the existing log and continues turn and seq" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sim.SimClockStore(), std.sim.SimClock, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home")])?) } {
+        std.sys.Fs.make_dir_all("/home/.blood-code")?
+        std.sys.write_text("/home/.blood-code/settings.json",
+            "{\"provider\":\"magpie\",\"providers\":{\"magpie\":{\"base_url\":\"http://127.0.0.1:3425/v1\"}},\"models\":{\"magpie\":\"dewu/qwen4-max\"}}")?
+        let dir = cli.record_turn("/home", "rid1", "/ws", "first q", "first a")?
+        let t = cli.prepare_resume("rid1", ["second q"])?
+        assert t.dir == dir
+        assert t.turn == 2
+        assert t.history.len() == 2
+        assert t.history[0].role == "user"
+        assert t.history[0].content == "first q"
+        assert t.history[1].role == "assistant"
+        assert t.history[1].content == "first a"
+        let frames = session.replay("${dir}/log.jsonl")?
+        assert frames.len() == 4
+        assert frames[3].seq == 4
+        assert frames[3].turn == 2
+        assert frames[3].text == "second q"
+    }
+}
+
+test "prepare_resume with a missing id fails BadArgs" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sim.SimClockStore(), std.sim.SimClock, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home")])?) } {
+        std.sys.Fs.make_dir_all("/home/.blood-code")?
+        std.sys.write_text("/home/.blood-code/settings.json",
+            "{\"provider\":\"magpie\",\"providers\":{\"magpie\":{\"base_url\":\"http://127.0.0.1:3425/v1\"}},\"models\":{\"magpie\":\"dewu/qwen4-max\"}}")?
+        let hit = try { let _ = cli.prepare_resume("nosuch", ["q"])?
+            false
+        } catch {
+            cli.BadArgs { .. } => true,
+            _ => false,
+        }
+        assert hit
+    }
+}
+
+test "argv parsing routes --resume and --list" {
+    let a = cli.parse_args(["--resume", "abc", "hello"])
+    assert a.mode == "resume"
+    assert a.id == "abc"
+    assert a.message == "hello"
+    let b = cli.parse_args(["--list"])
+    assert b.mode == "list"
+    let c = cli.parse_args(["plain question"])
+    assert c.mode == "ask"
+    assert c.message == "plain question"
+    let bad = try { let _ = cli.parse_args(["--resume", "abc"])?
+        ""
+    } catch { cli.BadArgs { why } => why }
+    assert bad.contains("--resume")
+}

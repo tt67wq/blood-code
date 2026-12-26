@@ -98,3 +98,40 @@ test "turn_context injects only non-empty fields" {
     assert !sparse.contains("cwd:")
     assert !sparse.contains("git_branch:")
 }
+test "recent_sessions lists newest first with mtime and first-user preview" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sim.SimClockStore(), std.sim.SimClock } {
+        let _ = cli.record_turn("/home", "sess_a", "/ws", "第一条用户消息甲", "答复")?
+        let _ = cli.record_turn("/home", "sess_b", "/ws", "第二条用户消息乙", "答复")?
+        let rows = cli.recent_sessions("/home")?
+        assert rows.len() == 2
+        // id is the wall-clock ns in hex, so sess_b (created later) sorts first
+        assert rows[0].id == "sess_b"
+        assert rows[0].preview.contains("第二条用户消息乙")
+        assert rows[1].id == "sess_a"
+        assert rows[1].mtime_ns >= 0
+    }
+}
+
+test "session_rows caps at 20 and previews at 60 chars" {
+    let entries = Vec.new<cli.SessionInfo>()
+    for i in 0..25 {
+        entries.push(cli.SessionInfo { id: "id${i}", mtime_ns: i.to_i64(), preview: "x" })
+    }
+    let long = "这是一段超过六十个字符的很长很长的用户消息，用来验证预览截断逻辑是否会按字符而不是字节来截断这段文字，确保表格不会炸掉也不会截出半个字符来"
+    let rows = cli.session_rows(entries)
+    assert rows.len() == 20
+    assert rows[0].contains("id24")
+    let p = cli.preview_of(long)
+    let n = 0
+    for _ in p.chars() { n += 1 }
+    assert n == 60
+    assert long.starts_with(p)
+}
+
+test "list_sessions prints a table on stdout" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sim.SimClockStore(), std.sim.SimClock, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home")])?) } {
+        let _ = cli.record_turn("/home", "sess_x", "/ws", "你好世界", "答复")?
+        let code = cli.list_sessions()?
+        assert code == 0
+    }
+}
