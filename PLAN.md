@@ -129,7 +129,8 @@ blood-code/
 
 ### M4 能看（TUI 完整体验，原 M5）— 进行中
 
-wave-1：T-11 回合引擎抽取（fx1，cli/，TurnEvent 事件流输出无关）∥ T-12 TUI 壳（fx2，新包 ui/，假引擎驱动，TestApp 无头测试+帧率压测）。
+wave-1：T-12 TUI 壳评审 pass 已合并（95 测试绿；帧率压测清账 ~2.4ms/帧×1000 帧；namespace 叫 shell——ui 被 pkg/ui 占用）。T-11 引擎抽取（fx1）在跑。
+T-13 接线注意（T-12 评审留）：宿主 winsize 要同步进 shell State（现在固定 80 列折行，宽屏不利用新增宽度）。
 wave-2：T-13 接线（真引擎喂 TUI、--tui 入口、session 落盘复用）等前两路交付。
 
 - pkg/tui 重搭：transcript 滚动区、输入框、footer 菜单、流式渲染。
