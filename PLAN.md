@@ -142,6 +142,9 @@ wave-2：T-13 接线（真引擎喂 TUI、--tui 入口、session 落盘复用）
 ### M5 收尾（自用切换，原 M6）— 进行中
 
 wave-1 完成 ✅（T-14 covers/硬路径 + T-15 busy 键盘泵，118 测试绿）。
+**方向变更（用户指示）：弃全屏 TUI，对齐 Zig fx 的 VT 纯终端方案**——正常滚屏进 scrollback、
+无 alternate screen、底部状态行 `[blood-code] context … tokens (…%), compact at …`（Zig orchestrator.zig:6715 格式）。
+T-16 VT 交互模式已派 fx1（新 vt/ 包，无参进交互，--tui 旧全屏留后路）。Zig render_engine 两万行只当行为参考不翻译。
 wave-2 候选（按需，自用撞到再做）：blobs 外置、二进制回放缓存、JSONL 治理（见活页）、优雅中断。
 收官门：双版本跑同一任务集，行为一致后 Blood 版转正。
 
