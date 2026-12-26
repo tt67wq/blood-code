@@ -1,0 +1,136 @@
+namespace cli
+
+// ---- T-13 接线测试：映射 / --tui 参数 / resume 预填 / 引擎泵 ----
+// 泵测试沿用 engine_tests 的进程内假网关（真 http 栈 + loopback socket）。
+
+test "tui wiring: msg_of maps all five TurnEvent shapes field-for-field" {
+    let d = msg_of(TurnEvent.Delta { text: "流式" })
+    assert d is .Delta { text } && text == "流式"
+    let s = msg_of(TurnEvent.ToolStart { name: "codemode", id: "c1" })
+    assert s is .ToolStart { name, id } && name == "codemode" && id == "c1"
+    let t = msg_of(TurnEvent.ToolDone { id: "c1", result: "ok" })
+    assert t is .ToolDone { id, result } && id == "c1" && result == "ok"
+    let c = msg_of(TurnEvent.Compacted { summary: "摘要" })
+    assert c is .Compacted { summary } && summary == "摘要"
+    let w = msg_of(TurnEvent.Warning { text: "warn" })
+    assert w is .Warning { text } && text == "warn"
+}
+
+test "tui wiring: parse_args --tui fresh and --tui --resume" {
+    let a = parse_args(["--tui"])?
+    assert a.mode == "tui" && a.id == ""
+    let b = parse_args(["--tui", "--resume", "abc123"])?
+    assert b.mode == "tui" && b.id == "abc123"
+    let why1 = try { let _ = parse_args(["--tui", "--resume"])?
+        ""
+    } catch { BadArgs { why } => why }
+    assert !why1.is_empty()
+    let why2 = try { let _ = parse_args(["--tui", "extra"])?
+        ""
+    } catch { BadArgs { why } => why }
+    assert !why2.is_empty()
+    // 既有 CLI 形态不受影响
+    let c = parse_args(["--resume", "abc", "hello"])?
+    assert c.mode == "resume" && c.id == "abc" && c.message == "hello"
+    let d = parse_args(["--list"])?
+    assert d.mode == "list"
+    let e = parse_args(["plain question"])?
+    assert e.mode == "ask" && e.message == "plain question"
+}
+
+test "tui wiring: prefill renders checkpoint-rebuilt history rows" {
+    provide { std.sim.SimDisk(), std.sys.SimFs } {
+        let frames = [
+            session.Frame { kind: "item", seq: 1u64, turn: 1u64, item_type: "user", text: "第一问" },
+            session.Frame { kind: "item", seq: 2u64, turn: 1u64, item_type: "assistant", text: "第一答" },
+            session.Frame { kind: "item", seq: 3u64, turn: 2u64, item_type: "user", text: "第二问" },
+            session.Frame { kind: "item", seq: 4u64, turn: 2u64, item_type: "context_checkpoint", text: "", covers_through_seq: 4u64, summary: "前两轮要点" },
+            session.Frame { kind: "item", seq: 5u64, turn: 3u64, item_type: "user", text: "压缩后的新问题" },
+            session.Frame { kind: "item", seq: 6u64, turn: 3u64, item_type: "assistant", text: "压缩后的回答" },
+        ]
+        let hist = history_from(frames)
+        let s = shell.State.new(80u16, 18u64)
+        prefill(mut s, hist.view_of())
+        let app = tui.TestApp.new<shell.Msg>(80u16, 24u16)
+        let _ = app.draw { mut v => shell.draw(s, mut v) }
+        assert app.contains("前两轮要点")
+        assert app.contains("压缩后的新问题")
+        assert app.contains("压缩后的回答")
+        // 被摘要顶替的前缀不再作为普通行出现
+        assert !app.contains("第一问")
+        assert !app.contains("第一答")
+        assert s.phase is .Idle
+        assert !s.busy
+    }
+}
+
+test "tui wiring: engine pump streams a tool turn through the channel and persists frames" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks } {
+        let port: u16 = 39831
+        let script_args = "{\"script\": \"text(\\\"pump-ok\\\")\"}"
+        let replies = [
+            sse_reply([tool_chunk("call_p1", script_args), finish_chunk()], true),
+            sse_reply([delta_chunk("泵"), delta_chunk("回答")], true),
+        ]
+        let td = std.r#test.TempDir.with_prefix("t13p1")?
+        defer td.close()?
+        let dir = td.join("p1")?
+        let t0 = turn_with_log(dir, "p1")?
+        let src = std.tasks.CancelSource.new()
+        defer src.close()
+        let jobs = std.sync.Channel.new<str>(8)
+        defer std.sync.Channel.release(jobs)
+        let events = std.sync.Channel.new<shell.Msg>(1024)
+        defer std.sync.Channel.release(events)
+        let sink = events.sink()
+        defer std.sync.Sink.release(move sink)
+        scope {
+            let server = fork { fake_gateway(port, replies, src.token())? }
+            try {
+                let job: str = "q"
+                jobs.send(move job)
+                std.sync.Channel.close(jobs)
+                // 泵在调用线程内联跑（LuaC extern 不可跨 worker，T-11 评审红线）；
+                // 假网关在 fork 里服务，send 阻塞期间 PoolTasks 借槽给它。
+                let t = t0
+                engine_pump(mut t, mut base_messages(), 128_000, jobs, sink)
+                src.cancel()
+                let served = server.join()?
+                assert served == 2
+                let kinds = Vec.new<str>()
+                loop {
+                    match events.try_recv() {
+                        .Ok(m) => {
+                            match m {
+                                .TurnBegin => kinds.push("B"),
+                                .TurnEnd => kinds.push("E"),
+                                .Delta { text } => kinds.push("D:${text}"),
+                                .ToolStart { name, id } => kinds.push("S:${name}:${id}"),
+                                .ToolDone { id, result } => kinds.push("T:${id}:${result}"),
+                                .Compacted { summary } => kinds.push("C:${summary}"),
+                                .Warning { text } => kinds.push("W:${text}"),
+                                .User { text } => kinds.push("U:${text}"),
+                            }
+                        },
+                        .Err(_) => break,
+                    }
+                }
+                assert kinds.len() == 6
+                assert kinds[0] == "B"
+                assert kinds[1] == "S:codemode:call_p1"
+                assert kinds[2] == "T:call_p1:pump-ok"
+                assert kinds[3] == "D:泵"
+                assert kinds[4] == "D:回答"
+                assert kinds[5] == "E"
+                // 回合落盘沿用 engine 现有路径：user / assistant_tools / tool_result / final
+                let frames = session.replay("${dir}/log.jsonl")?
+                assert frames.len() == 5
+                assert frames[1].item_type == "user"
+                assert frames[1].text == "q"
+                assert frames[3].item_type == "tool_result"
+                assert frames[4].item_type == "assistant"
+                assert frames[4].text == "泵回答"
+            } catch { e => { src.cancel(); fail e } }
+        }
+    }
+}

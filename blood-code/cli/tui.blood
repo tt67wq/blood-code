@@ -1,0 +1,31 @@
+namespace cli
+
+// T-13: TUI front-end for the real engine. shell (blood-code/ui/) never imports
+// cli; the TurnEvent -> shell.Msg mapping and the engine pump live here.
+// Red stubs: shapes compile, behavior unimplemented.
+
+/// Trivial mapping from the engine event face to the shell's Msg (T-11 contract).
+pub fn msg_of(ev: view TurnEvent) -> shell.Msg {
+    .Warning { text: "stub" }
+}
+
+/// Prefill the transcript from checkpoint-rebuilt history (resume startup).
+pub fn prefill(mut s: shell.State, history: [gateway.ChatMessage]) {}
+
+/// One engine turn pump: recv submitted texts, append the user frame, run the
+/// turn, forward mapped events, and signal TurnBegin/TurnEnd around each turn.
+/// Infallible by contract: engine failures become Warning rows + TurnEnd, never
+/// a lost turn (frames already written by run_turn stay on disk).
+pub fn engine_pump(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, jobs: std.sync.Channel<str>, events: std.sync.Sink<shell.Msg>)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, lua.LuaC, std.Unsafe, std.mem.Arena, GatewayConsole }
+{
+    let _ = try { jobs.recv()? } catch { std.sync.ChannelClosed { .. } => return }
+}
+
+/// Interactive --tui entry: fresh session when id is "", resume otherwise.
+pub fn tui_session(id: str) -> u8
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, lua.LuaC, std.Unsafe, std.mem.Arena }
+    fails { BadArgs, config.MissingSettings, config.BadSettings, std.sys.IoError, std.Malformed, std.json.Bad, session.BadLine }
+{
+    1u8
+}
