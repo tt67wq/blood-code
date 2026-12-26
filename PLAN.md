@@ -116,8 +116,12 @@ blood-code/
 
 ### M3 能续命（会话完整语义）
 
-- resume：读 Zig 版留下的旧 session.json 继续对话（只读兼容优先）。
+- resume：读 Zig 版旧会话继续对话（只读兼容优先）。
 - compaction：超长历史压缩，语义对照 Zig 版 compactor 行为。
+- 长日志三件套（Zig 版实测规格，防"JSONL 越跑越长拖慢打开"）：
+  - recovery.json 检查点：**事件驱动，非定时**——每次发网关请求前 + 中断/最终回复时写（orchestrator persistRecoveryCheckpoint）；恢复时日志只回放边界之后的尾部。
+  - history-cache.bin 二进制回放缓存：**可写 open 时扫描全日志重建**，commit 时不追加；逐帧 CRC + 水位绑定日志字节范围，缓存坏了/对不上就弃用回退原始 JSONL（日志永远是权威）。
+  - blobs/：大 payload（图片、大工具输出）按 sha256 存文件，日志只留名字（真实样本：80MB 日志旁 2.6 万个 blob）。
 - 写路径回放测试先行：旧样本读→写→再读，字节级或语义级一致。
 
 验收：拿 Zig 版真实旧会话 resume 成功；compaction 夹具通过。
@@ -194,6 +198,10 @@ M2 实现时按桥面实际能力裁剪，不引入未实现的工具名。
 - [x] M0/M1 完成，已推 GitHub；M2 提示词骨架见第 7 节
 - [x] M2 wave-1：T-5 Lua 宿主（prelude+coroutine 桥，无 C 回调过 FFI）+ T-6 工具桥（7 工具）双评审 pass 已合并
 - [ ] T-7 协议接线已派 fx1（进行中）：tools 数组仅 codemode、tool_call→lua.run→tool 消息循环、system prompt 用第 7 节骨架；回放基准 fixtures/gateway/tool_turn_*；顺手修两评审的 minor 项
+- [ ] 超长 JSONL 磁盘治理（用户提出，SSD 紧缺；**先不做**，自用撞到体积痛点再启动）：
+  1. 首选**归档压缩**：会话闲置 N 天后 log.jsonl → zstd 压成 log.jsonl.zst（文本压缩比通常 10x+），resume 时透明解压；blobs 已是内容寻址，跨会话去重天然可做
+  2. 次选**换代截断**：把最近 checkpoint 之后的状态写成新 generation 日志，旧代归档压缩（Zig 版有 log_generation 机制可对照）；风险高于归档，需回放测试护住
+  3. 红线：log.jsonl 是权威、只追加不涂改的契约不破；任何治理都是"派生物可重建"（同 history-cache 思路）；动手前先量 du 找大头（大概率是 blobs 不是日志）
 - [ ] fx/ workspace 目录改名（用户提出，不急）：等 M2 收官、worker 清理后一并改，避免撞 ownership
 - [ ] Zig 版 chat_completions.zig:11 的 auto_classifier 引用裁剪影响：M2 动协议时确认
 - [ ] tui 帧率压测：M4 上真实流式渲染时做
