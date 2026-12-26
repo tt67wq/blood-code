@@ -1,0 +1,12 @@
+namespace bridge
+
+/// Single execution entry for the M2 tool bridge: tool name + args JSON ->
+/// result JSON. Tool failures never escape as Blood failures; they come back
+/// as {"error":"..."} so the Lua host can handle them uniformly. This is the
+/// one host-side execution point a future permission gate hooks into.
+pub fn dispatch(name: str, args_json: str) -> str
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Poll, http.Tls, http.HostLookup }
+{
+    // Stub (red phase): every call reports unknown tool.
+    return "{\"error\":\"unknown tool: ${name}\"}"
+}

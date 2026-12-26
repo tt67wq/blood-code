@@ -1,0 +1,157 @@
+namespace bridge
+
+/// Decode a dispatch result; every result must be a JSON object.
+fn result_json(s: str) -> std.json.Value fails { std.json.Bad } {
+    return std.json.decode<std.json.Value>(s)?
+}
+
+fn field_str(v: std.json.Value, key: str) -> str fails { std.NotFound } {
+    let x = v.get(key)?
+    let .Some(s) = x.as_str() else { fail std.NotFound {} }
+    return s
+}
+
+fn field_u64(v: std.json.Value, key: str) -> u64 fails { std.NotFound } {
+    let x = v.get(key)?
+    let .Some(n) = x.as_u64() else { fail std.NotFound {} }
+    return n
+}
+
+fn field_bool(v: std.json.Value, key: str) -> bool fails { std.NotFound } {
+    let x = v.get(key)?
+    let .Some(b) = x.as_bool() else { fail std.NotFound {} }
+    return b
+}
+
+fn list_len(v: std.json.Value) -> u64 {
+    match v {
+        .List { items } => items.len(),
+        _ => 0u64,
+    }
+}
+
+fn list_str(v: std.json.Value, i: u64) -> str fails { std.NotFound } {
+    let x = v.at(i)?
+    let .Some(s) = x.as_str() else { fail std.NotFound {} }
+    return s
+}
+
+test "dispatch: unknown tool returns error JSON, not a failure" {
+    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, http.LiteralLookup } {
+        let out = bridge.dispatch("no_such_tool", "{}")
+        let v = result_json(out)?
+        assert field_str(v, "error")? == "unknown tool: no_such_tool"
+    }
+}
+
+test "dispatch: bad args JSON returns error JSON" {
+    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, http.LiteralLookup } {
+        let out = bridge.dispatch("read_file", "not json")
+        let v = result_json(out)?
+        assert field_str(v, "error")?.len() > 0
+    }
+}
+
+test "dispatch: write_file then read_file roundtrip on SimFs, parents created" {
+    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, http.LiteralLookup } {
+        let w = bridge.dispatch("write_file", "{\"path\":\"/w/a/b/hello.txt\",\"content\":\"hello bridge\"}")
+        let wv = result_json(w)?
+        assert field_bool(wv, "ok")? == true
+        assert field_u64(wv, "bytes")? == 12
+        let r = bridge.dispatch("read_file", "{\"path\":\"/w/a/b/hello.txt\"}")
+        let rv = result_json(r)?
+        assert field_str(rv, "content")? == "hello bridge"
+        // Missing file: error JSON, no failure.
+        let miss = bridge.dispatch("read_file", "{\"path\":\"/w/nope.txt\"}")
+        assert field_str(result_json(miss)?, "error")?.len() > 0
+    }
+}
+
+test "dispatch: edit_file replaces a unique match" {
+    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, http.LiteralLookup } {
+        std.sys.Fs.make_dir_all("/e")?
+        std.sys.write_text("/e/f.txt", "alpha beta gamma")?
+        let out = bridge.dispatch("edit_file", "{\"path\":\"/e/f.txt\",\"old\":\"beta\",\"new\":\"BETA\"}")
+        assert field_bool(result_json(out)?, "ok")? == true
+        assert std.sys.Fs.read_text("/e/f.txt")? == "alpha BETA gamma"
+    }
+}
+
+test "dispatch: edit_file rejects zero or multiple matches" {
+    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, http.LiteralLookup } {
+        std.sys.Fs.make_dir_all("/e2")?
+        std.sys.write_text("/e2/f.txt", "dup dup")?
+        let multi = bridge.dispatch("edit_file", "{\"path\":\"/e2/f.txt\",\"old\":\"dup\",\"new\":\"x\"}")
+        assert field_str(result_json(multi)?, "error")?.len() > 0
+        let zero = bridge.dispatch("edit_file", "{\"path\":\"/e2/f.txt\",\"old\":\"absent\",\"new\":\"x\"}")
+        assert field_str(result_json(zero)?, "error")?.len() > 0
+        // File untouched after both refusals.
+        assert std.sys.Fs.read_text("/e2/f.txt")? == "dup dup"
+    }
+}
+
+test "dispatch: grep_files finds literal substring hits with line numbers" {
+    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, http.LiteralLookup } {
+        std.sys.Fs.make_dir_all("/g/sub")?
+        std.sys.write_text("/g/a.txt", "first line\nneedle here\nlast")?
+        std.sys.write_text("/g/sub/b.txt", "no hit")?
+        let out = bridge.dispatch("grep_files", "{\"pattern\":\"needle\",\"path\":\"/g\"}")
+        let v = result_json(out)?
+        let matches = v.get("matches")?
+        assert list_len(matches) == 1
+        let m0 = matches.at(0)?
+        assert field_u64(m0, "line")? == 2
+        assert field_str(m0, "file")? == "a.txt"
+        assert field_str(m0, "text")? == "needle here"
+    }
+}
+
+test "dispatch: glob_files matches * and ** relative to path" {
+    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, http.LiteralLookup } {
+        std.sys.Fs.make_dir_all("/gl/sub")?
+        std.sys.write_text("/gl/top.blood", "x")?
+        std.sys.write_text("/gl/sub/deep.blood", "x")?
+        std.sys.write_text("/gl/sub/skip.txt", "x")?
+        let star = bridge.dispatch("glob_files", "{\"pattern\":\"*.blood\",\"path\":\"/gl\"}")
+        let sv = result_json(star)?
+        let files = sv.get("files")?
+        assert list_len(files) == 1
+        assert list_str(files, 0)? == "top.blood"
+        let deep = bridge.dispatch("glob_files", "{\"pattern\":\"**/*.blood\",\"path\":\"/gl\"}")
+        let dv = result_json(deep)?
+        let dfiles = dv.get("files")?
+        assert list_len(dfiles) == 2
+        let found_deep = false
+        let i: u64 = 0
+        while i < list_len(dfiles) {
+            if list_str(dfiles, i)? == "sub/deep.blood" { found_deep = true }
+            i += 1
+        }
+        assert found_deep
+    }
+}
+
+test "dispatch: run_command really runs /bin/zsh -c echo" {
+    provide { std.sys.Host, http.tls.Live, http.LiteralLookup } {
+        let out = bridge.dispatch("run_command", "{\"command\":\"echo bridge-ok\"}")
+        let v = result_json(out)?
+        assert field_u64(v, "exit_code")? == 0
+        assert field_str(v, "output")?.contains("bridge-ok")
+    }
+}
+
+test "dispatch: run_command reports nonzero exit without failing" {
+    provide { std.sys.Host, http.tls.Live, http.LiteralLookup } {
+        let out = bridge.dispatch("run_command", "{\"command\":\"echo boom >&2; exit 3\"}")
+        let v = result_json(out)?
+        assert field_u64(v, "exit_code")? == 3
+        assert field_str(v, "output")?.contains("boom")
+    }
+}
+
+test "dispatch: web_fetch invalid url returns error JSON" {
+    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, http.LiteralLookup } {
+        let out = bridge.dispatch("web_fetch", "{\"url\":\"not a url\"}")
+        assert field_str(result_json(out)?, "error")?.len() > 0
+    }
+}
