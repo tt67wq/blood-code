@@ -210,9 +210,11 @@ test "tui busy pump: q while busy defers quit to TurnEnd and Esc clears the comp
         let quitting = false
         busy_repaint(mut rt, mut s, inbox, keys, 0u64, mut quitting)
         assert s.composer.text() == "draft"
-        // Esc 清空 composer（分 chunk 喂入，now 前进让孤立 ESC 超时判定为按键）
+        // Esc 清空 composer：孤立 ESC 有 25ms 消歧窗口（可能续成序列），
+        // 下一次泵（now 已过窗口）才判定为 Escape 按键——生产里引擎事件持续触发泵
         let _ = keys.try_send("\x1b")
         busy_repaint(mut rt, mut s, inbox, keys, 1_000_000_000u64, mut quitting)
+        busy_repaint(mut rt, mut s, inbox, keys, 1_100_000_000u64, mut quitting)
         assert s.composer.is_empty()
         // busy 中 q 只挂起退出，不立刻 Quit
         let _ = keys.try_send("q")
@@ -226,4 +228,3 @@ test "tui busy pump: q while busy defers quit to TurnEnd and Esc clears the comp
         assert !s.busy
     }
 }
-
