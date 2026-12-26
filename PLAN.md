@@ -1,0 +1,179 @@
+# fx → Blood 功能迁移：规划与施工文档
+
+一份文档两用：前半是规划和已定决策，后半是照着开工的施工步骤。
+源规格：/Users/admin/Project/Zig/fx（Zig 版，commit 9c8d489bab，版本 0.0.17）。
+目标仓库：本仓库 blood-code。工具链：blood 0.0.22。
+
+## 1. 定性：功能迁移，不是源码翻译
+
+Zig 版 fx 只当**行为规格**用：跑它、抓输入输出、录会话样本，做成回放夹具。
+Blood 版按 Blood 的习惯重新设计，模块划分、类型、行数都不与 Zig 版对应。
+
+保真契约（只有这四样）：
+
+| 契约 | 原因 | 依据 |
+|---|---|---|
+| session.json 磁盘格式 | 用户数据，旧会话必须可读 | src/core/session/session_store_paths.zig:27 |
+| 网关线上协议（SSE、chat completions） | 对端是真实 API | src/gateway/chat_completions_protocol.zig、sse.zig |
+| CLI 参数与交互行为 | 使用习惯不变 | src/main.zig |
+| 工具语义（输入输出） | 模型看到的工具面要一致 | src/tools/ |
+
+不保真：内部模块划分、并发结构、测试代码（借行为重写断言）、代码行数。
+
+## 2. 已定决策（2026-12-26 确认）
+
+1. **不做 permissions**：full access 直跑，不留权限接口。后续要加回，工具执行入口是唯一插入点。
+2. **不做 MCP**：工具面只剩内置工具，capability_search 一并省掉。
+3. **codemode 只砍 QuickJS，保留 Lua**：vendor/lua 的 C 源码走 FFI 照搬，宿主用 Blood 重写。
+4. **HTTPS 直接用 pkg/http.tls**：官方标注 unaudited，个人使用、不上生产，风险接受。
+5. **功能迁移**：见第 1 节，Zig 源码不逐行读，只按需查行为。
+
+裁剪在 Zig 版里对应的规模（仅说明砍掉的复杂度，不是工作量预算）：
+permissions 13,436 行 + 审批 UI 5,585 行 + MCP 三块 41,783 行 + QuickJS 路径约 4,500 行。
+
+## 3. Blood 版目标形态
+
+```
+CLI 入口 ──> agent 循环 ──> 网关客户端（pkg/http + SSE）
+                │──────> 内置工具（Fs / shell / web / codemode-Lua）
+                │──────> 会话存储（session.json 兼容）
+                │──────> TUI（pkg/tui）
+配置（settings.json）──> agent 循环
+codemode ──> vendor/lua（FFI）
+```
+
+现成包直接吃掉 fx 手写基建，不再造：
+
+| 能力 | Blood 方案 |
+|---|---|
+| HTTPS + SSE + 连接池 | pkg/http + http.tls |
+| 终端 UI、输入解码 | pkg/tui + terminal + ansi |
+| 目录遍历（.gitignore） | pkg/walk |
+| 模糊匹配 / diff / 正则 / 高亮 | pkg/fuzzy、diff、regex、syntax |
+| Markdown 渲染 | pkg/md |
+| 子进程、伪终端 | std.sys.Process + pkg/pty |
+| Lua 引擎 | vendor/lua + Ffi.c_sources |
+
+Zig 版的 compactor、profiles、recovery 按需并入相邻模块，不单独建包。
+
+## 4. 风险与红线
+
+- **Blood pre-alpha**：1.0 前不保兼容。每个里程碑锁定 BLOOD_TOOLCHAIN=0.0.22，升级单独排期。
+- **并发重新设计**：Blood 无隐藏引用计数，Channel/Shared 是显式线性类型，不能照抄 Zig 线程结构（Zig 版 63 个文件用线程共享）。
+- **行为遗漏**：夹具没覆盖的边角行为会丢。自用中发现缺啥补啥，不追求一次覆盖。
+- **会话数据**：写路径先过回放测试再上线；起步只读旧格式。
+- **HashDoS**：来自模型/网络的键用 std.SecureMap，不用 Map/Set。
+- **无权限门**：模型可直跑任意命令，个人机自担。
+
+## 5. 施工总则
+
+- 每个里程碑交付一个能用的功能；验收 = `blood test` 通过 + 行为夹具对照。
+- 完工门：`blood check` + `blood test` + `blood lint` + `blood build` 全过。
+- 测试先行：先写夹具和 `*_tests.blood` 断言，再写实现。
+- 新库先 `blood pkg add <name>`，再 `blood map '<name>.*' --docs` 读 API，不凭记忆写。
+- FFI 依赖要 `Dep { allow_ffi: true }`；回调列入 `allow_callbacks`。
+- 卡住看 `blood guide effects`（needs/fails/provide）和 `blood guide ffi`。
+
+## 6. 仓库结构（M1 建立，随里程碑生长）
+
+```
+blood-code/
+  workspace.blood        # 成员清单
+  PLAN.md                # 本文档
+  fx/                    # 主程序包
+    package.blood
+    src/main.blood       # CLI 入口
+    src/agent/           # agent 循环、compaction
+    src/gateway/         # http+sse 客户端、协议编解码
+    src/tools/           # 内置工具 + codemode Lua 宿主
+    src/session/         # session.json 读写、resume
+    src/ui/              # pkg/tui 之上的界面
+    src/config/          # settings.json
+  lua/                   # vendor/lua C 包（FFI）
+    package.blood        # Ffi.c_sources
+    c/                   # 从 Zig 版 vendor/lua 照搬的 C 源码
+  fixtures/              # 行为夹具（网关报文、session 样本、任务输出）
+```
+
+## 7. 里程碑施工步骤
+
+### M0 摸底（三个 spike + 录夹具）
+
+任一 spike 失败都改变后续路线，所以先做。
+
+```bash
+cd /Users/admin/Project/blood-code
+blood new fx --workspace
+```
+
+- spike 1：建 lua 包，拷 Zig 版 vendor/lua 的 C 源码进 c/，
+  `Ffi { common: Link { c_sources: [...] } }` + `extern service` 声明
+  lua_newstate / luaL_loadstring / lua_pcall 三个符号起步，
+  测试跑通 `return 40 + 2` 得 42。参考 `blood guide ffi`。
+- spike 2：`blood pkg add http`（按提示加 caps/grants，含 http.tls），
+  用真实网关凭证发一条 chat completions 请求，收 SSE 到 [DONE]。
+  凭证从 ~/.fx 现有配置读，不写进仓库。
+- spike 3：`blood pkg add tui`，画一屏静态 transcript（标题+消息+输入框）。
+- 夹具：跑 Zig 版录三类样本进 fixtures/——
+  完整网关请求/响应报文（含工具调用轮）、若干真实 session.json、
+  三个典型任务的终端输出。
+
+验收：三个 spike 各自 `blood test` 通过；fixtures/ 有三类样本。
+
+### M1 能对话（最小 agent 循环）
+
+- 建第 6 节目录骨架；config 读 settings.json（provider、model、key）。
+- gateway：请求编码 → http.tls 发送 → SSE 逐事件解码 → 文本增量回调。
+  报文以 fixtures 为准，先只支持文本，无工具。
+- session：新会话写 session.json（格式对照夹具），追加消息。
+- CLI：`fx "一句话"` 流式打印回复后退出。
+
+验收：真实对话一轮成功；session.json 与 Zig 版同构（字段级对照夹具）。
+
+### M2 能干活（内置工具）
+
+- 工具面：read_file、write_file、edit_file、glob_files、grep_files、
+  run_command、web_fetch。语义对照 Zig 版 src/tools/ 同名工具。
+- 协议补全：请求带 tools 数组，响应解析 tool_calls，执行后回传 tool 结果，
+  循环直到模型给最终文本。轮次上限沿用 Zig 版语义。
+- 执行入口只有一个函数（未来权限门的插入点），现在直通。
+
+验收：夹具里的工具调用轮回放通过；真实任务"读文件并改一行"跑通。
+
+### M3 能续命（会话完整语义）
+
+- resume：读 Zig 版留下的旧 session.json 继续对话（只读兼容优先）。
+- compaction：超长历史压缩，语义对照 Zig 版 compactor 行为。
+- 写路径回放测试先行：旧样本读→写→再读，字节级或语义级一致。
+
+验收：拿 Zig 版真实旧会话 resume 成功；compaction 夹具通过。
+
+### M4 能写脚本（codemode Lua）
+
+- 把 spike 1 的 lua 包扩到完整宿主需要的符号面。
+- 宿主重写：tools.call 桥、@options 头解析、超时预算、输出截断、
+  store/load。行为对照 Zig 版 src/tools/codemode/lua_host.zig（按需查，不逐行译）。
+- 每次嵌套工具调用走 M2 的同一执行入口。
+
+验收：本规划对话里用过的 Lua 用法（tools.call、text、store/load）全部可跑。
+
+### M5 能看（TUI 完整体验）
+
+- pkg/tui 重搭：transcript 滚动区、输入框、footer 菜单、流式渲染。
+- 不做审批屏。主题/快捷键对齐使用习惯即可，不追像素级复刻。
+- 典型任务逐屏对照 Zig 版输出（fixtures 第三类）。
+
+验收：三个典型任务全程在 TUI 里完成，无渲染错乱。
+
+### M6 收尾（自用切换）
+
+- 双版本跑同一任务集，行为一致后 Blood 版转正。
+- 缺啥补啥清单进本文档第 8 节。
+
+## 8. 待办与缺口的活页（自用中随手记）
+
+- [ ] M0 三个 spike 未跑
+- [ ] 夹具未录
+- [ ] pkg/tui 帧率是否够用：M0 spike 3 验证
+- [ ] http.tls 对真实网关握手：M0 spike 2 验证
+- [ ] Zig 版 chat_completions.zig:11 引用 permissions/auto_classifier，裁剪后该行为是否需要替代：M2 动手时确认
