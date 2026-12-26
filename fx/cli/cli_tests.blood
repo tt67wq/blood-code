@@ -81,7 +81,7 @@ test "prepare_turn loads settings and opens the log with the user frame" {
 }
 
 test "prepare_turn with missing settings fails MissingSettings" {
-    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home")])?) } {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sim.SimClockStore(), std.sim.SimClock, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home")])?) } {
         let hit = try { let _ = cli.prepare_turn(["hi"])?
             false
         } catch {
