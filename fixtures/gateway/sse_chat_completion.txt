@@ -1,0 +1,8 @@
+data: {"id":"spike2","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"role":"assistant","content":""}}]}
+
+data: {"id":"spike2","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":"spike2 ok"}}]}
+
+data: {"id":"spike2","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
+
+data: [DONE]
+

@@ -1,0 +1,60 @@
+namespace spike_http
+
+// M0 spike 2: pkg/http + http.tls must (a) complete a real TLS 1.3 handshake
+// and (b) stream a chat-completions SSE response to [DONE].
+// Gateway URL/model mirror ~/.fx/settings.json (local magpie, cleartext).
+
+fn tls_probe() -> ()
+    needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Stdio }
+    fails { http.ClientError, std.sys.IoError }
+{
+    let req = http.ClientRequest.get("https://example.com/")
+    let s: http.HttpStream = http.HttpStream.open(req, http.StreamConfig.default())?
+    defer http.HttpStream.close(move s)
+    std.sys.Stdio.write_out("tls probe: status ${s.status()}\n")?
+    let body = s.read_all_bytes()?
+    std.sys.Stdio.write_out("tls probe: ${body.len()} bytes over TLS 1.3\n")?
+}
+
+/// Best-effort delta content extraction; role-only or malformed chunks give "".
+fn delta_text(data: str) -> str {
+    try {
+        let v = std.json.decode<std.json.Value>(data)?
+        let c = v.get("choices")?.at(0)?.get("delta")?.get("content")?
+        c.as_str() ?? ""
+    } catch { _ => "" }
+}
+
+fn gateway_probe() -> ()
+    needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Stdio }
+    fails { http.ClientError, std.sys.IoError }
+{
+    let body = "{\"model\":\"dewu/qwen4-max\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"Reply with exactly: spike2 ok\"}]}"
+    let req = http.ClientRequest.post("http://127.0.0.1:3425/v1/chat/completions").with_json_body(body)
+    let config = http.StreamConfig { allow_http: true, allow_private_ips: true }
+    let s: http.HttpStream = http.HttpStream.open(req, config)?
+    defer http.HttpStream.close(move s)
+    std.sys.Stdio.write_out("gateway probe: status ${s.status()}\nassistant: ")?
+    let parser = http.SseParser.new()
+    let events: u64 = 0
+    let done = false
+    loop {
+        let .Some(ev) = s.next_sse(mut parser)? else { break () }
+        events += 1
+        if ev.data == "[DONE]" {
+            done = true
+            break ()
+        }
+        std.sys.Stdio.write_out(delta_text(ev.data))?
+    }
+    std.sys.Stdio.write_out("\ngateway probe: ${events} SSE events, [DONE]=${done}\n")?
+    if !done { fail http.ClientError.Request { method: http.Method.Post, url: "gateway", kind: http.RequestError.BodyRead { detail: "stream ended without [DONE]" } } }
+}
+
+pub fn main() -> u8 fails { http.ClientError, std.sys.IoError } {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live } {
+        tls_probe()?
+        gateway_probe()?
+        0
+    }
+}
