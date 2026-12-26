@@ -1,0 +1,49 @@
+namespace gateway
+
+/// Read a recorded gateway fixture from this checkout (real host FS; no network).
+fn fixture(name: str) -> str needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, std.Malformed } {
+    let home = std.sys.Env.var("HOME") ?? "/Users/admin"
+    std.sys.Fs.read_text("${home}/worktrees/blood-code-fx1/fixtures/gateway/${name}")?
+}
+
+test "delta_text replays the recorded SSE fixture to [DONE]" {
+    provide { std.sys.Host } {
+        let raw = fixture("sse_chat_completion.txt")?
+        let bytes = std.bytes.of_str(raw)
+        let parser = http.SseParser.new()
+        let at: u64 = 0
+        let text = ""
+        let events: u64 = 0
+        let done = false
+        loop {
+            let .Some(ev) = parser.step(bytes.view_of(), mut at)? else { break () }
+            events += 1
+            if ev.data == "[DONE]" {
+                done = true
+                break ()
+            }
+            text.push(gateway.delta_text(ev.data))
+        }
+        assert done
+        assert events == 4
+        assert text == "spike2 ok"
+    }
+}
+
+test "delta_text yields empty on role-only, empty-delta and malformed chunks" {
+    assert gateway.delta_text("{\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"\"}}]}") == ""
+    assert gateway.delta_text("{\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}") == ""
+    assert gateway.delta_text("not json at all") == ""
+    assert gateway.delta_text("{\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}") == "hi"
+}
+
+test "request body encodes model, messages and stream:true with JSON escaping" {
+    let messages = [gateway.ChatMessage { role: "user", content: "say \"hi\"\nnow" }]
+    let body = gateway.request_body("dewu/qwen4-max", messages)?
+    let v = std.json.decode<std.json.Value>(body)?
+    assert (v.get("model")?.as_str() ?? "") == "dewu/qwen4-max"
+    assert v.get("stream")?.as_bool() ?? false
+    let m0 = v.get("messages")?.at(0)?
+    assert (m0.get("role")?.as_str() ?? "") == "user"
+    assert (m0.get("content")?.as_str() ?? "") == "say \"hi\"\nnow"
+}
