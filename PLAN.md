@@ -204,6 +204,7 @@ M2 实现时按桥面实际能力裁剪，不引入未实现的工具名。
   2. 次选**换代截断**：把最近 checkpoint 之后的状态写成新 generation 日志，旧代归档压缩（Zig 版有 log_generation 机制可对照）；风险高于归档，需回放测试护住
   3. 红线：log.jsonl 是权威、只追加不涂改的契约不破；任何治理都是"派生物可重建"（同 history-cache 思路）；动手前先量 du 找大头（大概率是 blobs 不是日志）
 - [x] fx/ workspace 目录已改名 blood-code/（51 测试绿；顺手修掉 gateway 测试写死已删 worktree 夹具路径的隐患）
+- [ ] M3 wave-1 在跑：T-8 工具轮帧+resume+--list（fx1，session/cli）；T-9 compaction 纯逻辑新包（fx2，零文件交集）；T-10 接线待派（compactor 进 ask 循环+摘要走网关+context_checkpoint 帧）
 - [ ] M3 顺手项（T-7 评审 minor）：16 轮上限打满时 stderr 提示；string.dump 一并 nil（T-5 评审建议）
 - [ ] Zig 版 chat_completions.zig:11 的 auto_classifier 引用裁剪影响：M2 动协议时确认
 - [ ] tui 帧率压测：M4 上真实流式渲染时做
