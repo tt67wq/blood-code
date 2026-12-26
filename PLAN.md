@@ -13,7 +13,7 @@ Blood 版按 Blood 的习惯重新设计，模块划分、类型、行数都不�
 
 | 契约 | 原因 | 依据 |
 |---|---|---|
-| session.json 磁盘格式 | 用户数据，旧会话必须可读 | src/core/session/session_store_paths.zig:27 |
+| session 磁盘格式（blood-code 自己的 v2 JSONL） | 自家会话跨版本可读、崩溃不丢帧 | 沿用 fx v2 封帧设计（crc32c），但**不承诺读 fx 旧会话**（决策 10） |
 | 网关线上协议（SSE、chat completions） | 对端是真实 API | src/gateway/chat_completions_protocol.zig、sse.zig |
 | CLI 参数与交互行为 | 使用习惯不变 | src/main.zig |
 | 工具语义（输入输出） | 模型看到的工具面要一致 | src/tools/ |
@@ -31,6 +31,7 @@ Blood 版按 Blood 的习惯重新设计，模块划分、类型、行数都不�
 7. **codemode 是一等公民**：模型工具面只有 `codemode`（Lua 脚本），无可选开关。7 个内置工具全部作为沙箱内 tools.* 桥，不注册为独立模型工具；协议层只解析一种 tool_call；宿主侧执行入口唯一。
 8. **不做回复语言校验**：语言只靠提示词"始终用中文回复"，无运行时检测/重问。
 9. **配置根 `~/.blood-code`**：settings/sessions/logs 都在这，不共用 ~/.fx。settings 沿用 fx schema，首次从 ~/.fx/settings.json 拷贝；夹具仍从 ~/.fx 取样本。
+10. **不兼容 fx 的 session 历史**（2026-12-26 确认）：resume 只读 blood-code 自家会话；不做 ~/.fx 存量导入/只读兼容。封帧格式沿用 fx v2 设计（已实现、够用），但字段可随 blood-code 需要演进，不受 fx 格式牵制。~/.fx 仍只作行为夹具来源。
 
 ## 3. Blood 版目标形态
 
@@ -116,15 +117,15 @@ blood-code/
 
 ### M3 能续命（会话完整语义）
 
-- resume：读 Zig 版旧会话继续对话（只读兼容优先）。
+- resume：`--resume <id>` 读自家 ~/.blood-code 会话继续对话（决策 10：不碰 ~/.fx 存量）。CLI 加会话列表（最近 N 个）供挑选。
 - compaction：超长历史压缩，语义对照 Zig 版 compactor 行为。
-- 长日志三件套（Zig 版实测规格，防"JSONL 越跑越长拖慢打开"）：
+- 长日志三件套（Zig 版实测规格作参考，按 blood-code 需要裁剪实现）：
   - recovery.json 检查点：**事件驱动，非定时**——每次发网关请求前 + 中断/最终回复时写（orchestrator persistRecoveryCheckpoint）；恢复时日志只回放边界之后的尾部。
   - history-cache.bin 二进制回放缓存：**可写 open 时扫描全日志重建**，commit 时不追加；逐帧 CRC + 水位绑定日志字节范围，缓存坏了/对不上就弃用回退原始 JSONL（日志永远是权威）。
   - blobs/：大 payload（图片、大工具输出）按 sha256 存文件，日志只留名字（真实样本：80MB 日志旁 2.6 万个 blob）。
-- 写路径回放测试先行：旧样本读→写→再读，字节级或语义级一致。
+- 写路径回放测试先行：自家样本读→写→再读语义一致；每种帧形态（平铺+嵌套）全覆盖。
 
-验收：拿 Zig 版真实旧会话 resume 成功；compaction 夹具通过。
+验收：自家真实会话 resume 后继续对话成功（模型记得上文）；compaction 夹具通过；检查点/缓存损坏时回退原始日志不丢数据。
 
 ### M4 能看（TUI 完整体验，原 M5）
 
