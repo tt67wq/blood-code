@@ -205,7 +205,8 @@ M2 实现时按桥面实际能力裁剪，不引入未实现的工具名。
   3. 红线：log.jsonl 是权威、只追加不涂改的契约不破；任何治理都是"派生物可重建"（同 history-cache 思路）；动手前先量 du 找大头（大概率是 blobs 不是日志）
 - [x] fx/ workspace 目录已改名 blood-code/（51 测试绿；顺手修掉 gateway 测试写死已删 worktree 夹具路径的隐患）
 - [x] T-8 工具轮帧+resume+--list 评审 pass 已合并（63 测试绿；conductor 独立 e2e：resume 正确复述上文、7 帧 JSON+CRC 全过）
-- [ ] T-9 compactor 纯逻辑包交付（58 绿）评审中；T-10 接线待派（compactor 进 ask 循环+摘要走网关+checkpoint 帧；顺手合并 resume 的 3 次 replay 为 1 次）
+- [x] T-9 compactor 评审 pass 已合并（70 测试绿；切割不劈工具轮经对抗性用例实测；view [T]→[T] 借用系 0.0.23 工具链缺陷已声明）
+- [ ] T-10 收官接线已派 fx1：compaction 进循环+checkpoint 帧+三条 minor 清账（16 轮提示/string.dump nil/replay 合并）
 - [ ] M3 顺手项（T-7 评审 minor）：16 轮上限打满时 stderr 提示；string.dump 一并 nil（T-5 评审建议）
 - [ ] Zig 版 chat_completions.zig:11 的 auto_classifier 引用裁剪影响：M2 动协议时确认
 - [ ] tui 帧率压测：M4 上真实流式渲染时做
