@@ -111,6 +111,45 @@ fn run_one_turn_with(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget
     }
 }
 
+/// T-15 busy 键盘泵：回合中每个引擎事件后的重绘钩子（可无头测试的实体）。
+/// drain 引擎 inbox → 非阻塞消费 keys 通道里的终端原始字节（生产路径由
+/// poll_host 截止=now 读入后转发；测试直接喂字节）→ 解码经 shell.handle_key
+/// 进 composer / 滚动 / quit_pending → render。busy 中 Enter 语义：吞掉不排队
+/// （shell.handle_key 的 busy 门控），文本留在 composer，TurnEnd 后再按 Enter
+/// 提交——最简单且不易误触。q/Ctrl+C 仍延迟到 TurnEnd 落盘后兑现（T-13 契约）。
+fn busy_repaint(mut rt: tui.Runtime<shell.Msg>, mut s: shell.State, inbox: std.sync.Channel<shell.Msg>, keys: std.sync.Channel<std.bytes.Bytes>, now_ns: u64, mut quitting: bool) {
+    loop {
+        match inbox.try_recv() {
+            .Ok(m) => {
+                if shell.apply(mut s, move m) == tui.Action.Quit { quitting = true }
+            },
+            .Err(_) => break,
+        }
+    }
+    let events = Vec.with_capacity<terminal.Event>(16)
+    let got_keys = false
+    loop {
+        match keys.try_recv() {
+            .Ok(chunk) => {
+                rt.step_host_bytes(chunk.view_of(), false, now_ns, mut events)
+                got_keys = true
+            },
+            .Err(_) => break,
+        }
+    }
+    if !got_keys {
+        // 空步进：推进解码器时钟，让上一泵留下的孤立 ESC 过 25ms 消歧窗口后兑现
+        rt.step_host_bytes(b"", false, now_ns, mut events)
+    }
+    for ev in events.view_of() {
+        // busy 期间不可能提交新回合：on_submit 空回调（handle_key busy 门控护住）
+        let act = shell.handle_key(mut s, ev, { _ => () })
+        if act == tui.Action.Quit { quitting = true }
+    }
+    rt.compact_rx()
+    let _ = rt.render(now_ns, { mut v => shell.draw(s, mut v) })
+}
+
 /// Interactive --tui entry: fresh session when id is "", resume otherwise.
 /// Settings/session errors keep the CLI's exact messages and exit codes.
 pub fn tui_session(id: str) -> u8
@@ -212,6 +251,11 @@ fn tui_run(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64) -> 
 
     let inbox = std.sync.Channel.new<shell.Msg>(1024)
     let sink = inbox.sink()
+    // T-15 busy 键盘泵：回合中 poll_host（截止=now，非阻塞）读到的原始字节经
+    // keys 通道交给 busy_repaint 解码——引擎/LuaC/Net/Fs 全程留在本线程，
+    // 泵只发生在引擎事件间隙（on_event repaint 钩子），不跨 PoolTasks worker。
+    // 原始字节通道（非 str）：多字节 UTF-8 被 read 边界噼开也不丢字节，解码器自己攒
+    let keys = std.sync.Channel.new<std.bytes.Bytes>(256)
     let scratch: [u8; 4096] = [0; 4096]
     let events = Vec.with_capacity<terminal.Event>(64)
     let quitting = false
@@ -253,15 +297,43 @@ fn tui_run(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64) -> 
         rt.compact_rx()
         if quitting { break }
         if submitted is .Some(text) {
-            // 引擎在本线程内联跑一个回合；每个引擎事件后回调重绘（真流式上屏）
+            // 引擎在本线程内联跑一个回合；每个引擎事件后回调重绘（真流式上屏）。
+            // T-15：钩子里非阻塞泵键盘（poll_host 截止=now 绝不等待）——打字即时
+            // 回显、PageUp/Down 即时滚动、Esc 清空；busy Enter 吞掉不排队（文本留
+            // composer，TurnEnd 后再按 Enter 提交）；q/Ctrl+C 挂起到 TurnEnd 落盘
+            // 后兑现（quitting 只挂标志，回合跑完才 break，T-13 契约不放松）。
+            // 残留阻塞窗口 = 两次引擎事件之间的单次 SSE read / Lua 工具执行。
             run_one_turn_with(mut t, mut messages, budget, text, sink, { =>
-                loop {
-                    match inbox.try_recv() {
-                        .Ok(m) => { let _ = shell.apply(mut state, move m) },
-                        .Err(_) => break,
+                let now = h.now()
+                let ready = rt.poll_host(mut h, wake, now, mut scratch)
+                if ready >= 0 {
+                    if (ready & terminal.WAIT_RESIZE) != 0 || (ready & terminal.WAIT_RESUMED) != 0 {
+                        // busy 中 winsize 同步：shell 折行/视口跟随新尺寸
+                        let ws = h.size()
+                        if ws.ws_col > 0u16 && ws.ws_row > 0u16 {
+                            shell.sync_size(mut state, ws.ws_col, ws.ws_row)
+                        }
+                    }
+                    let is_rep = h.last_read_was_report()
+                    loop {
+                        let got = h.read(now, mut scratch)
+                        if got <= 0 { break }
+                        let raw = std.bytes.Bytes.new()
+                        raw.push_bytes(scratch[0..got.to_u64()])
+                        if is_rep {
+                            // 宿主合成报告（粘贴/控制串回复）不进按键通道，直接解码路由
+                            let rep_events = Vec.with_capacity<terminal.Event>(8)
+                            rt.step_host_bytes(raw.view_of(), true, now, mut rep_events)
+                            for ev in rep_events.view_of() {
+                                let act = shell.handle_key(mut state, ev, { _ => () })
+                                if act == tui.Action.Quit { quitting = true }
+                            }
+                        } else {
+                            let _ = keys.try_send(raw)
+                        }
                     }
                 }
-                let _ = rt.render(h.now(), { mut v => shell.draw(state, mut v) })
+                busy_repaint(mut rt, mut state, inbox, keys, now, mut quitting)
                 let _ = rt.flush(mut h)
             })
             rt.mark_dirty()
@@ -276,6 +348,7 @@ fn tui_run(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64) -> 
     }
     std.sync.Sink.release(move sink)
     std.sync.Channel.release(inbox)
+    std.sync.Channel.release(keys)
     let hc = terminal.Host.close(move h)
     if hc != 0 { return 1 }
     return status
