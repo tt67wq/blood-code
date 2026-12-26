@@ -27,7 +27,8 @@ Blood 版按 Blood 的习惯重新设计，模块划分、类型、行数都不�
 3. **codemode 只砍 QuickJS，保留 Lua**：vendor/lua 的 C 源码走 FFI 照搬，宿主用 Blood 重写。
 4. **HTTPS 直接用 pkg/http.tls**：官方标注 unaudited，个人使用、不上生产，风险接受。
 5. **功能迁移**：见第 1 节，Zig 源码不逐行读，只按需查行为。
-6. **配置根 `~/.blood-code`**（2026-12-26 确认）：settings.json、sessions/、logs 都在这个目录下，不共用 ~/.fx。settings.json 的字段格式沿用 fx 的 schema（provider/base_url/models），首次运行可从 ~/.fx/settings.json 拷一份当起点；录夹具仍从 ~/.fx 取真实样本。
+6. **不做 fx ask**（2026-12-26 确认）：ask_user_question 工具及整套问答 UI 不迁（Zig 侧核心 6 文件 4651 行，另 46 个文件有引用）。agent 需要澄清时直接在回复文本里问，不走结构化提问工具。
+7. **配置根 `~/.blood-code`**（2026-12-26 确认）：settings.json、sessions/、logs 都在这个目录下，不共用 ~/.fx。settings.json 的字段格式沿用 fx 的 schema（provider/base_url/models），首次运行可从 ~/.fx/settings.json 拷一份当起点；录夹具仍从 ~/.fx 取真实样本。
 
 裁剪在 Zig 版里对应的规模（仅说明砍掉的复杂度，不是工作量预算）：
 permissions 13,436 行 + 审批 UI 5,585 行 + MCP 三块 41,783 行 + QuickJS 路径约 4,500 行。
@@ -134,7 +135,7 @@ blood new fx --workspace
 ### M2 能干活（内置工具）
 
 - 工具面：read_file、write_file、edit_file、glob_files、grep_files、
-  run_command、web_fetch。语义对照 Zig 版 src/tools/ 同名工具。
+  run_command、web_fetch。不含 ask_user_question（决策 6）。语义对照 Zig 版 src/tools/ 同名工具。
 - 协议补全：请求带 tools 数组，响应解析 tool_calls，执行后回传 tool 结果，
   循环直到模型给最终文本。轮次上限沿用 Zig 版语义。
 - 执行入口只有一个函数（未来权限门的插入点），现在直通。
