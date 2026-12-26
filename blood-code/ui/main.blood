@@ -1,6 +1,9 @@
 namespace shell
 
-// T-12 red stubs: shapes exist, behavior unimplemented so the tests fail.
+// T-12: fx-style TUI shell driven by a fake event source. Msg mirrors the T-11
+// engine TurnEvent contract (plus the local User echo); ui never imports cli.
+// Package/namespace is `shell` because the `ui` name is claimed by pkg/ui.*;
+// the directory stays blood-code/ui/ per the task ownership map.
 
 pub enum Msg {
     User { text: str },
@@ -11,6 +14,7 @@ pub enum Msg {
     Warning { text: str },
 }
 
+@derive(Copy)
 pub enum RowKind { User, Assistant, Tool, Compact, Warn }
 
 @derive(Copy)
@@ -31,7 +35,6 @@ pub struct State {
     pub scroll: u64,
     pub view_h: u64,
     pub cols: u16,
-    pub submitted: Vec<str>,
 }
 
 pub fn State.new(cols: u16, view_h: u64) -> State {
@@ -43,22 +46,213 @@ pub fn State.new(cols: u16, view_h: u64) -> State {
         scroll: 0u64,
         view_h,
         cols,
-        submitted: Vec.new<str>(),
     }
 }
 
-pub fn preview(result: str) -> str { "" }
+/// Tool results never flood the transcript: at most 200 bytes + one ellipsis.
+pub fn preview(result: str) -> str {
+    if result.len() <= 200u64 { return result.clone() }
+    let cut = result.floor_char_boundary(200u64)
+    let out: str = result[0u64..cut].clone()
+    out.push("…")
+    out
+}
 
-pub fn apply(mut s: State, move msg: Msg) -> tui.Action { .None }
+priv fn push_row(mut s: State, move row: Row) {
+    s.rows.push(row)
+    resync_scroll(mut s)
+}
 
-pub fn total_lines(s: State) -> u64 { 0u64 }
+priv fn resync_scroll(mut s: State) {
+    let max = max_scroll(s)
+    if s.follow { s.scroll = max } else if s.scroll > max { s.scroll = max }
+}
 
-pub fn max_scroll(s: State) -> u64 { 0u64 }
+pub fn apply(mut s: State, move msg: Msg) -> tui.Action {
+    match msg {
+        .User { text } => {
+            s.phase = .Streaming
+            push_row(mut s, Row { kind: .User, text, tool_id: "", done: false })
+        },
+        .Delta { text } => {
+            s.phase = .Streaming
+            let n = s.rows.len()
+            let appended = if n > 0u64 {
+                let last = s.rows.get_view(n - 1u64)
+                match last {
+                    .Some(row) => row.kind is .Assistant,
+                    .None => false,
+                }
+            } else { false }
+            if appended {
+                let old = s.rows.get(n - 1u64) ?? Row { kind: .Assistant, text: "", tool_id: "", done: false }
+                let next = Row { kind: old.kind, text: "${old.text}${text}", tool_id: old.tool_id, done: old.done }
+                let _ = s.rows.replace(n - 1u64, move next) ?? Row { kind: .Assistant, text: "", tool_id: "", done: false }
+                resync_scroll(mut s)
+            } else {
+                push_row(mut s, Row { kind: .Assistant, text, tool_id: "", done: false })
+            }
+        },
+        .ToolStart { name, id } => {
+            s.phase = .ToolRunning
+            push_row(mut s, Row { kind: .Tool, text: name, tool_id: id, done: false })
+        },
+        .ToolDone { id, result } => {
+            s.phase = .Streaming
+            for i in 0..s.rows.len() {
+                let found = s.rows.get_cloned(i)
+                if found is .Some(row) && row.kind is .Tool && row.tool_id == id && !row.done {
+                    let text = "${row.text} ✓ ${preview(result)}"
+                    let next = Row { kind: row.kind, text, tool_id: row.tool_id, done: true }
+                    let _ = s.rows.replace(i, move next) ?? Row { kind: .Tool, text: "", tool_id: "", done: false }
+                    break
+                }
+            }
+            resync_scroll(mut s)
+        },
+        .Compacted { summary } => {
+            push_row(mut s, Row { kind: .Compact, text: summary, tool_id: "", done: false })
+        },
+        .Warning { text } => {
+            push_row(mut s, Row { kind: .Warn, text, tool_id: "", done: false })
+        },
+    }
+    .Redraw
+}
 
-pub fn page_up(mut s: State) {}
+priv fn display_text(row: Row) -> str {
+    match row.kind {
+        .User => "you: ${row.text}",
+        .Assistant => "fx: ${row.text}",
+        .Tool => if row.done { "⚙ ${row.text}" } else { "⚙ ${row.text} …" },
+        .Compact => "◇ ${row.text}",
+        .Warn => "⚠ ${row.text}",
+    }
+}
 
-pub fn page_down(mut s: State) {}
+pub struct Line {
+    pub text: str,
+    pub kind: RowKind,
+}
 
-pub fn handle_key(mut s: State, ev: terminal.Event, on_submit: str -> ()) -> tui.Action { .None }
+/// All transcript rows wrapped to the viewport width, in order.
+priv fn lines_of(s: State) -> Vec<Line> {
+    let out = Vec.new<Line>()
+    let width = s.cols.to_u64()
+    for row in s.rows {
+        let display = display_text(row)
+        let at: u64 = 0
+        while at <= display.len() {
+            let tl = ui.tokens.next_wrapped_line(display, width, mut at)
+            out.push(Line { text: display[tl.start..tl.end].clone(), kind: row.kind })
+        }
+    }
+    out
+}
 
-pub fn draw(s: State, mut v: tui.View<Msg>) {}
+pub fn total_lines(s: State) -> u64 {
+    lines_of(s).len()
+}
+
+pub fn max_scroll(s: State) -> u64 {
+    let total = total_lines(s)
+    if total > s.view_h { total - s.view_h } else { 0u64 }
+}
+
+pub fn page_up(mut s: State) {
+    let max = max_scroll(s)
+    s.scroll = if s.scroll > s.view_h { s.scroll - s.view_h } else { 0u64 }
+    s.follow = s.scroll >= max
+}
+
+pub fn page_down(mut s: State) {
+    let max = max_scroll(s)
+    s.scroll = std.num.min(s.scroll + s.view_h, max)
+    s.follow = s.scroll >= max
+}
+
+pub fn handle_key(mut s: State, ev: terminal.Event, on_submit: str -> ()) -> tui.Action {
+    if ev is terminal.Event.Key { code, mods, kind } {
+        if kind == terminal.KEY_RELEASE { return .None }
+        if code == 3u32 || (mods & terminal.MOD_CTRL != 0u8 && (code == 'c' || code == 'C')) {
+            return .Quit
+        }
+        if mods == 0u8 && code == terminal.KEY_PAGE_UP {
+            page_up(mut s)
+            return .Redraw
+        }
+        if mods == 0u8 && code == terminal.KEY_PAGE_DOWN {
+            page_down(mut s)
+            return .Redraw
+        }
+        if mods == 0u8 && code == terminal.KEY_ENTER {
+            if s.composer.is_empty() { return .None }
+            let text = s.composer.text().clone()
+            on_submit(text.clone())
+            s.composer.clear()
+            return apply(mut s, Msg.User { text })
+        }
+        if mods == 0u8 && code == terminal.KEY_ESCAPE {
+            s.composer.clear()
+            return .Redraw
+        }
+        if mods == 0u8 && code == 'q' && s.composer.is_empty() {
+            return .Quit
+        }
+        let act = s.composer.handle_key(tui.KeyEvent { code, mods, kind })
+        match act {
+            .Changed => .Redraw,
+            _ => .None,
+        }
+    } else { .None }
+}
+
+priv fn phase_label(p: Phase) -> str {
+    match p {
+        .Idle => "idle",
+        .Streaming => "streaming",
+        .ToolRunning => "tool-running",
+    }
+}
+
+priv fn line_options(kind: RowKind) -> tui.TextOptions {
+    match kind {
+        .User => tui.TextOptions { bold: true },
+        .Assistant => tui.TextOptions {},
+        .Tool => tui.TextOptions { dim: true },
+        .Compact => tui.TextOptions { dim: true },
+        .Warn => tui.TextOptions { foreground: tui.Color.ansi(3u8) },
+    }
+}
+
+pub fn draw(s: State, mut v: tui.View<Msg>) {
+    v.col(tui.Box { width: .Fill, height: .Fill }) { mut v =>
+        let lines = lines_of(s)
+        v.col(tui.Box { width: .Fill, height: tui.Sizing.fixed(s.view_h.to_u16()), clip: true }) { mut v =>
+            let end = std.num.min(s.scroll + s.view_h, lines.len())
+            let start = std.num.min(s.scroll, end)
+            for i in start..end {
+                let line = lines.get_cloned(i)
+                if line is .Some(l) {
+                    v.text(l.text, line_options(l.kind))
+                }
+            }
+        }
+        let empty = s.composer.is_empty()
+        let shown = if empty { "写点什么… (Enter 发送)" } else { s.composer.text() }
+        v.input_box(
+            "composer",
+            shown,
+            tui.InputOptions {
+                is_placeholder: empty,
+                cursor_col: s.composer.caret().to_u32(),
+                border: .Rounded,
+                padding: tui.Insets { left: 1, right: 1 },
+            },
+        )
+        v.text(
+            "${phase_label(s.phase)} · Enter 发送 · Esc 清空 · PageUp/PageDown 滚动 · q 空输入退出 · Ctrl+C 退出",
+            tui.TextOptions { dim: true },
+        )
+    }
+}

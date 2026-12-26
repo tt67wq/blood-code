@@ -1,5 +1,76 @@
 namespace shell
 
-pub fn demo_msgs() -> Vec<Msg> { Vec.new<Msg>() }
+// Fake engine for T-12: a deterministic multi-turn event script covering all
+// five TurnEvent kinds, long text to force scrolling, and a real-pty demo main.
+// T-13 will replace this feed with the real engine's mapped events.
 
-pub fn demo_main() -> u8 { 1u8 }
+priv fn long_paragraph(topic: str, n: u64) -> str {
+    let out: str = ""
+    for i in 0..n {
+        out.push("${topic} 第${i}段：blood 的 tui 壳把 transcript、composer、footer 分层渲染，")
+        out.push("流式增量拼进同一条 assistant 行，工具轮只占一行状态，长文本用来触发滚动跟随。 ")
+    }
+    out
+}
+
+pub fn demo_msgs() -> Vec<Msg> {
+    let msgs = Vec.new<Msg>()
+    // Turn 1: plain streaming answer, long enough to overflow the viewport.
+    msgs.push(Msg.User { text: "用 blood 重写 fx 要多久？" })
+    let reply = long_paragraph("回答", 4u64)
+    let at: u64 = 0
+    while at <= reply.len() {
+        let tl = ui.tokens.next_wrapped_line(reply, 24u64, mut at)
+        msgs.push(Msg.Delta { text: reply[tl.start..tl.end].clone() })
+    }
+    // Turn 2: codemode tool round with a long result (preview must truncate).
+    msgs.push(Msg.User { text: "开工，拆 M4，codemode 是一等公民" })
+    msgs.push(Msg.Delta { text: "好，所有 tool 都从 codemode 调度。先跑一个脚本验证：" })
+    msgs.push(Msg.ToolStart { name: "codemode", id: "call-1" })
+    let big: str = long_paragraph("工具输出", 3u64)
+    msgs.push(Msg.ToolDone { id: "call-1", result: big })
+    msgs.push(Msg.Delta { text: "脚本跑通了：codemode 作为默认姿态成立。" })
+    // Compaction + warning between turns.
+    msgs.push(Msg.Compacted { summary: "已压缩前 2 轮对话：M4 拆分与 codemode 一等公民决策" })
+    msgs.push(Msg.Warning { text: "上下文余量不足 20%，建议尽快落盘" })
+    // Turn 3: second tool round, short result, then closing stream.
+    msgs.push(Msg.User { text: "把 TUI 壳也立起来" })
+    msgs.push(Msg.ToolStart { name: "codemode", id: "call-2" })
+    msgs.push(Msg.ToolDone { id: "call-2", result: "ui tests: 17 passed" })
+    msgs.push(Msg.Delta { text: "TUI 壳完成：transcript 滚动 + composer + footer，blood demo 收尾。" })
+    msgs
+}
+
+/// Real-terminal demo: preloads the scripted turns, then live-echoes composer
+/// submissions through the injected on_submit callback into the inbox channel.
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys } {
+        demo_main()
+    }
+}
+
+pub fn demo_main() -> u8
+    needs { std.sys.Host, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys }
+{
+    let config = tui.RunConfig { title: "blood-code ui demo", tick_ms: 50u64 }
+    let rt = tui.Runtime.new<Msg>(80u16, 24u16, ui.tokens.Theme.Dark, terminal.caps_from_env(), config)
+    let wake = terminal.WakeChannel.open()
+    defer terminal.WakeChannel.close(move wake)
+    let inbox = std.sync.Channel.new<Msg>(64)
+    defer std.sync.Channel.release(inbox)
+
+    let state = State.new(80u16, 18u64)
+    let msgs = demo_msgs()
+    for m in msgs {
+        let _ = apply(mut state, m.clone())
+    }
+    let sink = inbox.sink()
+    defer std.sync.Sink.release(move sink)
+    let status = tui.run(
+        mut rt, mut state, config, wake, inbox,
+        { mut s, mut v => draw(s, mut v) },
+        { mut s, move msg => apply(mut s, move msg) },
+        { mut s, ev, _ => handle_key(mut s, ev, { text => { let _ = sink.try_send(Msg.Delta { text: "echo: ${text}" }) } }) },
+    )
+    if status == 0 { 0u8 } else { 1u8 }
+}

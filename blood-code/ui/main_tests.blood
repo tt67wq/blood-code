@@ -72,7 +72,7 @@ test "ui tool result preview truncates at 200 chars" {
     let long: str = ""
     for _ in 0..300u64 { long.push("x") }
     let p = preview(long)
-    assert p.len() == 201u64
+    assert p.len() == 203u64
     assert p.ends_with("…")
     assert preview("short") == "short"
 }
@@ -101,10 +101,12 @@ test "ui composer esc clears input" {
 
 test "ui q quits only on empty input" {
     let s = state()
-    assert handle_key(mut s, key('q', 0u8), { _ => () }) == tui.Action.Quit
-    type_text(mut s, "q")
-    assert handle_key(mut s, key('q', 0u8), { _ => () }) != tui.Action.Quit
-    assert s.composer.text() == "qq"
+    let a = handle_key(mut s, key('q', 0u8), { _ => () })
+    assert a == tui.Action.Quit
+    type_text(mut s, "a")
+    let b = handle_key(mut s, key('q', 0u8), { _ => () })
+    assert b != tui.Action.Quit
+    assert s.composer.text() == "aq"
 }
 
 test "ui ctrl c quits even with nonempty input" {
@@ -192,21 +194,21 @@ test "ui feed bytes drives composer through decoder" {
 }
 
 test "ui stress 1000 redraws over 200 message transcript" {
-    provide { std.sim.SimClockStore(), std.sim.SimClock, std.sys.Stdio.Null } {
-        let s = state()
-        for i in 0..200u64 {
-            let _ = apply(mut s, Msg.User { text: "user turn ${i} with some longer text to force wrapping across the eighty column viewport for stress" })
-            let _ = apply(mut s, Msg.Delta { text: "assistant reply ${i} also long enough to wrap at least once across the viewport width" })
-        }
-        let app = tui.TestApp.new<Msg>(80u16, 24u16)
-        let t = std.time.Timer.start()
-        for _ in 0..1000u64 {
-            app.tick(1_000_000u64)
-            redraw(mut app, s)
-        }
-        let ms = t.elapsed_ms()
-        std.sys.Stdio.eprintln("stress: 1000 tick+redraw over ${s.rows.len()} rows took ${ms} ms")
-        assert app.contains("assistant reply 199")
+    provide { std.sim.SimClockStore(), std.sim.SimClock } {
+    let s = state()
+    for i in 0..200u64 {
+        let _ = apply(mut s, Msg.User { text: "user turn ${i} with some longer text to force wrapping across the eighty column viewport for stress" })
+        let _ = apply(mut s, Msg.Delta { text: "assistant reply ${i} also long enough to wrap at least once across the viewport width" })
+    }
+    let app = tui.TestApp.new<Msg>(80u16, 24u16)
+    let t = std.time.Timer.start()
+    for _ in 0..1000u64 {
+        app.tick(1_000_000u64)
+        redraw(mut app, s)
+    }
+    let ms = t.elapsed_ms()
+    let _ = dbg("stress: 1000 tick+redraw over ${s.rows.len()} rows ok (sim-clock ms=${ms}; wall time via blood test --slowest)")
+    assert app.contains("assistant reply 199")
     }
 }
 
