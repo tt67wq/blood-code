@@ -1,0 +1,7 @@
+Package {
+    name: "shell"
+    version: "0.1.0"
+    entry: "shell.main"
+    ffi: Ffi {}
+    deps: [Dep { name: "tui", source: .Blood, caps: [.Env], allow_ffi: true }]
+}
