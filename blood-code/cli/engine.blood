@@ -24,12 +24,22 @@ pub struct TurnOutcome {
     pub messages: Vec<gateway.ChatMessage>,
 }
 
+/// maybe_compact 的收尾形态（T-14）：summary_failed 表示本轮触发过压缩但摘要失败
+/// （已按第一层语义警告继续）；此后主请求若真溢出（400/空回复）走硬失败收尾。
+@derive(Copy)
+struct CompactOutcome {
+    compacted: bool,
+    summary_failed: bool,
+}
+
 /// 输出无关的回合引擎（T-11）：M3 run_rounds/maybe_compact/run_tool_call 的全部行为
 /// ——16 轮上限、工具帧落盘、compaction 触发与失败不中断、round_status 语义——原样保留；
 /// 唯一差别是 stdout/stderr 输出改为 TurnEvent 回调。
 /// 签名偏差声明（契约允许按 Turn 形态微调）：log/dir/turn 用现有 cli.Turn 携带而非独立
 /// view session.Log 形参；budget 由调用方注入（ask 从 env 读，测试直接传）；
 /// 收尾换行 "\n" 属前端职责（stdout 前端在 run_turn 返回后自己打印），事件集不变。
+/// T-14 硬路径：摘要失败后主请求真溢出 → Warning 说明原因 + done=false/hit_limit=false
+/// （round_status=1）收尾，不重试；fails 集不变，前端无需感知新错误形态。
 pub fn run_turn(settings: config.Settings, mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, on_event: TurnEvent -> ()) -> TurnOutcome
     needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, lua.LuaC, std.Unsafe, std.mem.Arena, GatewayConsole }
     fails { std.sys.IoError, std.Malformed, http.ClientError }
@@ -37,19 +47,41 @@ pub fn run_turn(settings: config.Settings, mut t: Turn, mut messages: Vec<gatewa
     let final_text = ""
     let done = false
     let hit_limit = true
+    let summary_failed = false
     for round in 0..MAX_ROUNDS {
-        maybe_compact(mut t, mut messages, settings, budget, on_event)?
-        let reply = gateway.chat_tools(settings.base_url, settings.model, messages.view_of(), TOOL_DESCRIPTION, { delta => on_event(.Delta { text: delta.clone() }) })?
-        done = reply.done
-        if reply.tool_calls.len() == 0u64 {
-            final_text = reply.text
+        let c = maybe_compact(mut t, mut messages, settings, budget, on_event)?
+        if c.summary_failed { summary_failed = true }
+        let reply: Option<gateway.Reply> = try { .Some(gateway.chat_tools(settings.base_url, settings.model, messages.view_of(), TOOL_DESCRIPTION, { delta => on_event(.Delta { text: delta.clone() }) })?) } catch {
+            // 第一层（警告继续）之后网关仍真溢出：清晰错误收尾，本轮失败，不许重试
+            http.ClientError.Response { status, .. } if summary_failed && status == 400u16 => {
+                on_event(.Warning { text: "warning: gateway rejected the request with HTTP 400 (context overflow) after compaction summary failed; aborting this turn without retry" })
+                .None
+            },
+            e => fail e,
+        }
+        let .Some(r) = reply else {
+            done = false
             hit_limit = false
             break
         }
-        let calls_json = tool_calls_array(reply.tool_calls.view_of())
+        done = r.done
+        if r.tool_calls.len() == 0u64 {
+            if summary_failed && !r.done && r.events == 0u64 && r.text.is_empty() {
+                // 真网关的 400 上下文超限是非 SSE JSON 错误体：SSE 读取零事件收场。
+                // 摘要已失败 + 零事件空回复 = 真溢出，硬失败收尾，不许重试。
+                on_event(.Warning { text: "warning: gateway returned an empty non-stream reply (context overflow) after compaction summary failed; aborting this turn without retry" })
+                done = false
+                hit_limit = false
+                break
+            }
+            final_text = r.text
+            hit_limit = false
+            break
+        }
+        let calls_json = tool_calls_array(r.tool_calls.view_of())
         messages.push(gateway.ChatMessage { role: "assistant", content: "", tool_calls_json: calls_json.clone() })
         t.log.append_assistant_tools(t.turn, calls_json)?
-        for call in reply.tool_calls.view_of() {
+        for call in r.tool_calls.view_of() {
             on_event(.ToolStart { name: call.name.clone(), id: call.id.clone() })
             let result = run_tool_call(call)
             on_event(.ToolDone { id: call.id.clone(), result: result.clone() })
@@ -60,7 +92,7 @@ pub fn run_turn(settings: config.Settings, mut t: Turn, mut messages: Vec<gatewa
     t.log.append_assistant(t.turn, final_text)?
     if hit_limit {
         on_event(.Warning { text: "warning: reached round limit (${MAX_ROUNDS}); partial reply saved to ${t.dir}/log.jsonl" })
-    } else if !done {
+    } else if !done && !summary_failed {
         on_event(.Warning { text: "warning: stream ended without [DONE]; partial reply saved to ${t.dir}/log.jsonl" })
     }
     // mut 形参不能 move-out（T-9 [T] 教训）：outcome 拿 clone，调用方原 messages 保持可用
@@ -69,15 +101,15 @@ pub fn run_turn(settings: config.Settings, mut t: Turn, mut messages: Vec<gatewa
 
 /// Compaction before a request: plan -> Chinese summary via gateway.chat
 /// (plain text, no tools) -> summary replaces the prefix -> checkpoint frame
-/// -> Compacted 事件。摘要失败绝不中断对话：一条 Warning 事件后继续不压缩。
-// shortcut: 溢出真 400 时 M5 再做硬失败路径; 现在摘要失败只警告不中断
-fn maybe_compact(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, settings: config.Settings, budget: u64, on_event: TurnEvent -> ()) -> bool
+/// -> Compacted 事件。摘要失败绝不中断对话：一条 Warning 事件后继续不压缩（第一层）；
+/// summary_failed 上报给 run_turn，主请求若真溢出走硬失败路径（第二层，T-14）。
+fn maybe_compact(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, settings: config.Settings, budget: u64, on_event: TurnEvent -> ()) -> CompactOutcome
     needs { std.sys.Fs, std.sys.Clock, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, GatewayConsole }
-    fails { std.sys.IoError }
+    fails { std.sys.IoError, std.Malformed }
 {
-    if !compactor.should_compact(messages.view_of(), budget) { return false }
+    if !compactor.should_compact(messages.view_of(), budget) { return CompactOutcome { compacted: false, summary_failed: false } }
     let p = compactor.plan(messages.view_of(), budget)
-    if p.summarize_through <= 1u64 { return false }
+    if p.summarize_through <= 1u64 { return CompactOutcome { compacted: false, summary_failed: false } }
     let prefix = Vec.new<gateway.ChatMessage>()
     for i in 1..p.summarize_through {
         let m = messages[i]
@@ -93,28 +125,37 @@ fn maybe_compact(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, settings: 
     } catch {
         http.ClientError.Request { .. } => {
             on_event(.Warning { text: "warning: compaction summary request failed; continuing with full history" })
-            return false
+            return CompactOutcome { compacted: false, summary_failed: true }
         },
         http.ClientError.Response { .. } => {
             on_event(.Warning { text: "warning: compaction summary request failed; continuing with full history" })
-            return false
+            return CompactOutcome { compacted: false, summary_failed: true }
         },
         std.sys.IoError { .. } => {
             on_event(.Warning { text: "warning: compaction summary request failed; continuing with full history" })
-            return false
+            return CompactOutcome { compacted: false, summary_failed: true }
         },
         std.Malformed { .. } => {
             on_event(.Warning { text: "warning: compaction summary request failed; continuing with full history" })
-            return false
+            return CompactOutcome { compacted: false, summary_failed: true }
         },
     }
     if summary.trim().is_empty() {
         on_event(.Warning { text: "warning: compaction summary was empty; continuing with full history" })
-        return false
+        return CompactOutcome { compacted: false, summary_failed: true }
     }
-    // covers_through_seq = seq of the last summarized frame: the newest
-    // message frame on disk (the pending user frame is already appended).
-    let covers = t.log.seq_now()
+    // covers_through_seq = 被摘要前缀末条消息对应落盘帧的 seq（T-14）。
+    // 本轮 pending user 帧（以及摘要没盖到的工具帧）已落盘但不在前缀里，
+    // 绝不能被 checkpoint 吞掉，否则 resume 丢本轮提问/劈开工具轮。
+    let frames = try { session.replay("${t.dir}/log.jsonl")? } catch {
+        // 刚落盘的日志理论上必然可回放；真坏了宁可本轮不压缩也不吞帧
+        session.BadLine { .. } => {
+            on_event(.Warning { text: "warning: session log unreadable for compaction coverage; continuing with full history" })
+            return CompactOutcome { compacted: false, summary_failed: false }
+        },
+        e => fail e,
+    }
+    let covers = covered_seq(frames.view_of(), messages.view_of(), p.summarize_through)
     let compacted = compact_messages(messages.view_of(), p, summary)
     messages.clear()
     for m in compacted.view_of() {
@@ -122,7 +163,126 @@ fn maybe_compact(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, settings: 
     }
     t.log.append_checkpoint(covers, summary)?
     on_event(.Compacted { summary: summary })
-    return true
+    return CompactOutcome { compacted: true, summary_failed: false }
+}
+
+/// 被摘要前缀 messages[1..through) 末条消息对应的落盘帧 seq（T-14 covers 保真）。
+/// 消息列与落盘帧顺序一致：按 role/content/tool_call_id 贪心配对（system 无帧跳过；
+/// checkpoint 顶替的 summary 消息映射到该 checkpoint 自己的 covers_through_seq，
+/// 即上一次摘要已覆盖的范围）。配对提前耗尽时退回已匹配的最后一帧；
+/// 一帧都没配上给 0（宁可不压缩历史，也不吞未摘要的帧）。
+/// 最后向前收紧：covers 不许停在 assistant(tool_calls) 帧上（其后 tool_result
+/// 不在摘要里）——回退到工具轮开始之前，孤儿工具轮不许出现在 resume 重建里。
+fn covered_seq(frames: [session.Frame], messages: [gateway.ChatMessage], through: u64) -> u64 {
+    // 消息列与帧列的对齐规则（history_from 重建 + 本轮追加）：
+    // - 最新 checkpoint 的 summary 顶替 messages[1]，对齐从该 cp 之后开始；
+    // - 更早 checkpoint 的 summary 顶替消息映射到该 cp 自己的 covers_through_seq；
+    // - 其余消息与帧按 role/content/tool_call_id 顺序配对；角色不同可跳过，
+    //   同角色内容不同即失配（宁可少盖也不吞未摘要的帧）。
+    // covers = 已配对前缀里最后一个安全帧的 seq（带 tool_calls 的 assistant 帧
+    // 不安全：它的 tool_result 不在摘要里，不许劈开工具轮）。
+    let cp_at = frames.len()
+    for i in 0..frames.len() {
+        let f = frames[i]
+        if f.kind == "item" && f.item_type == "context_checkpoint" { cp_at = i }
+    }
+    let fi = 0u64
+    let start_mi = 1u64
+    let best = 0u64
+    let have = false
+    if cp_at < frames.len() && messages.len() > 1u64 {
+        let cp = frames[cp_at]
+        let m1 = messages[1]
+        if m1.role == "user" && m1.content == compactor.summary_message(cp.summary).content {
+            best = cp.covers_through_seq
+            have = true
+            // covers 与 cp 帧之间可能还有未覆盖的尾巴帧（seq > covers），必须回放对齐
+            fi = 0u64
+            loop {
+                if fi >= frames.len() { break }
+                let f0 = frames[fi]
+                if f0.seq > cp.covers_through_seq { break }
+                fi += 1u64
+                continue
+            }
+            start_mi = 2u64
+        }
+    }
+    for mi in start_mi..through {
+        if mi >= messages.len() { break }
+        let m = messages[mi]
+        if m.role == "system" { continue }
+        let found = false
+        loop {
+            if fi >= frames.len() { break }
+            let f = frames[fi]
+            if f.kind == "item" && f.item_type == "context_checkpoint" {
+                if m.role == "user" && m.content == compactor.summary_message(f.summary).content {
+                    // 旧 cp 的 summary 顶替消息：映射到它声明的覆盖范围
+                    if f.covers_through_seq > best { best = f.covers_through_seq }
+                    have = true
+                    fi += 1u64
+                    found = true
+                    break
+                }
+                fi += 1u64
+                continue
+            }
+            if f.kind != "item" {
+                fi += 1u64
+                continue
+            }
+            let role_ok = (m.role == "user" && f.item_type == "user") ||
+                (m.role == "assistant" && f.item_type == "assistant") ||
+                (m.role == "tool" && f.item_type == "tool_result")
+            if !role_ok {
+                // 更早的未配对历史帧（如旧 checkpoint 的尾巴）：跳过继续找
+                fi += 1u64
+                continue
+            }
+            let text_ok = if m.role == "tool" {
+                f.tool_call_id == m.tool_call_id && f.text == m.content
+            } else if m.role == "assistant" {
+                f.text == m.content && f.tool_calls_json == m.tool_calls_json
+            } else {
+                f.text == m.content
+            }
+            if !text_ok { break }
+            if covers_ok(frames, fi) {
+                if f.seq > best { best = f.seq }
+                have = true
+            }
+            fi += 1u64
+            found = true
+            break
+        }
+        if !found { break }
+    }
+    if have { return best }
+    return 0
+}
+
+/// frames[at] 之前（不含 at）最后一个可安全作为 covers 终点的帧的 seq。
+/// 带 tool_calls 的 assistant 帧不安全（工具轮会被劈开）；checkpoint 帧取它自己的
+/// covers_through_seq（其覆盖范围已由上一次摘要保证）；session_created 等非 item 帧给 0。
+fn safe_cover_before(frames: [session.Frame], at: u64) -> u64 {
+    loop (i: u64 = at) {
+        if i == 0u64 { break 0 }
+        i -= 1u64
+        let f = frames[i]
+        if f.kind != "item" { break 0 }
+        if f.item_type == "context_checkpoint" { break f.covers_through_seq }
+        if covers_ok(frames, i) { break f.seq }
+        continue(i)
+    }
+}
+
+/// frames[at] 作为 covers 终点是否安全：不能是带 tool_calls 的 assistant 帧
+///（它的 tool_result 还在后面，摘要没盖到）。
+fn covers_ok(frames: [session.Frame], at: u64) -> bool {
+    if at >= frames.len() { return false }
+    let f = frames[at]
+    return !(f.kind == "item" && f.item_type == "assistant" && !f.tool_calls_json.is_empty())
 }
 
 /// Execute one codemode tool_call: parse the script, run the sandbox with the
@@ -138,3 +298,4 @@ fn run_tool_call(call: view gateway.ToolCall) -> str
     let r = lua.run_with(script, { name, args => bridge.dispatch(name, args) })
     return sandbox_result(r)
 }
+

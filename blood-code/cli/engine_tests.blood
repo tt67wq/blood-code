@@ -390,8 +390,8 @@ test "engine: covers stops before the pending user frame; resume keeps this turn
         std.sys.Fs.make_dir_all(dir)?
         let log = session.Log.create(dir, "c1", "/ws")?
         // 上一轮完整落盘：user + assistant（seq 2、3）
-        log.append_user(1u64, long.clone())?
-        log.append_assistant(1u64, long.clone())?
+        log.append_user(1u64, long)?
+        log.append_assistant(1u64, long)?
         // 本轮 pending user 帧已落盘（seq 4），但它不在摘要前缀里
         log.append_user(2u64, "本轮提问：我的代号是什么")?
         let t0 = Turn { msg: "本轮提问：我的代号是什么", settings: settings_for(port), home: "/home", id: "c1", dir: dir.clone(), log: log, turn: 2u64 }
@@ -401,7 +401,8 @@ test "engine: covers stops before the pending user frame; resume keeps this turn
             let server = fork { fake_gateway(port, replies, src.token())? }
             try {
                 let t = t0
-                let messages = base_messages()
+                let messages = Vec.new<gateway.ChatMessage>()
+                messages.push(gateway.ChatMessage { role: "system", content: "sys" })
                 messages.push(gateway.ChatMessage { role: "user", content: long.clone() })
                 messages.push(gateway.ChatMessage { role: "assistant", content: long.clone() })
                 messages.push(gateway.ChatMessage { role: "user", content: "本轮提问：我的代号是什么" })
@@ -435,8 +436,9 @@ test "engine: covers stops before the pending user frame; resume keeps this turn
 test "engine: mid-turn compaction keeps whole tool turns; resume rebuild has no orphan tool messages" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks } {
         let port: u16 = 39822
-        // 工具输出巨大：第一轮请求前不压缩，工具帧落盘后第二轮才触发压缩
-        let script_args = "{\"script\": \"text(string.rep(\\\"早期长内容把预算撑爆，\\\", 300))\"}"
+        // 第一轮总量低于阈值不压缩；工具帧落盘后第二轮超阈值触发压缩。
+        // 工具轮整体小于保留窗口 → 前缀停在 user 帧，工具轮整轮保留。
+        let script_args = "{\"script\": \"text(string.rep(\\\"出\\\", 60))\"}"
         let replies = [
             sse_reply([tool_chunk("call_mid", script_args), finish_chunk()], true),
             sse_reply([delta_chunk("要点：早期提问与巨大工具输出")], true),
@@ -445,15 +447,22 @@ test "engine: mid-turn compaction keeps whole tool turns; resume rebuild has no 
         let td = std.r#test.TempDir.with_prefix("t14c2")?
         defer td.close()?
         let dir = td.join("c2")?
-        let t0 = turn_with_log(dir, "c2")?
+        std.sys.Fs.make_dir_all(dir)?
+        let log = session.Log.create(dir, "c2", "/ws")?
+        let seed = std.text.repeat("q", 400)
+        log.append_user(1u64, seed)?
+        let t0 = Turn { msg: seed.clone(), settings: settings_for(port), home: "/home", id: "c2", dir: dir.clone(), log: log }
         let src = std.tasks.CancelSource.new()
         defer src.close()
         scope {
             let server = fork { fake_gateway(port, replies, src.token())? }
             try {
                 let t = t0
+                let messages = Vec.new<gateway.ChatMessage>()
+                messages.push(gateway.ChatMessage { role: "system", content: "sys" })
+                messages.push(gateway.ChatMessage { role: "user", content: seed.clone() })
                 let events = Vec.new<str>()
-                let outcome: Option<TurnOutcome> = try run_turn(settings_for(port), mut t, mut base_messages(), 200, { ev => events.push(event_line(ev)) })
+                let outcome: Option<TurnOutcome> = try run_turn(settings_for(port), mut t, mut messages, 200, { ev => events.push(event_line(ev)) })
                 src.cancel()
                 let served = server.join()?
                 let .Some(out) = outcome else { fail std.sys.IoError { path: "run_turn failed", kind: .Other { code: 1 } } }
@@ -587,20 +596,22 @@ test "engine: second compaction checkpoint covers only its own prefix; newest ch
         let port1: u16 = 39825
         let port2: u16 = 39826
         let long = std.text.repeat("早期长内容把预算撑爆，", 60)
-        let long_reply = "第一次压缩后回答：${long}"
+        // 第一次回答也要够长：cp1 之后 [summary1, user2, final1, user3] 仍超预算，
+        // 第二次压缩才会触发（保留窗口 320 字符，final1 独占超窗 → 前缀盖到 final1）
+        let long_reply = "第一次压缩后回答：${std.text.repeat("答", 400)}"
         let td = std.r#test.TempDir.with_prefix("t14c3")?
         defer td.close()?
         let dir = td.join("c3")?
         std.sys.Fs.make_dir_all(dir)?
         let log = session.Log.create(dir, "c3", "/ws")?
-        log.append_user(1u64, long.clone())?
-        log.append_assistant(1u64, long.clone())?
+        log.append_user(1u64, long)?
+        log.append_assistant(1u64, long)?
         log.append_user(2u64, "第二次提问")?
         let t0 = Turn { msg: "第二次提问", settings: settings_for(port1), home: "/home", id: "c3", dir: dir.clone(), log: log, turn: 2u64 }
         // 第一段：第一次压缩（摘要请求 + 主请求）
         let replies1 = [
             sse_reply([delta_chunk("要点一：早期长内容")], true),
-            sse_reply([delta_chunk(long_reply.clone())], true),
+            sse_reply([delta_chunk(long_reply)], true),
         ]
         let src1 = std.tasks.CancelSource.new()
         defer src1.close()
@@ -608,7 +619,8 @@ test "engine: second compaction checkpoint covers only its own prefix; newest ch
         scope {
             let server = fork { fake_gateway(port1, replies1, src1.token())? }
             try {
-                let messages = base_messages()
+                let messages = Vec.new<gateway.ChatMessage>()
+                messages.push(gateway.ChatMessage { role: "system", content: "sys" })
                 messages.push(gateway.ChatMessage { role: "user", content: long.clone() })
                 messages.push(gateway.ChatMessage { role: "assistant", content: long.clone() })
                 messages.push(gateway.ChatMessage { role: "user", content: "第二次提问" })
@@ -635,7 +647,8 @@ test "engine: second compaction checkpoint covers only its own prefix; newest ch
         scope {
             let server = fork { fake_gateway(port2, replies2, src2.token())? }
             try {
-                let m2 = base_messages()
+                let m2 = Vec.new<gateway.ChatMessage>()
+                m2.push(gateway.ChatMessage { role: "system", content: "sys" })
                 for m in hist1.view_of() {
                     m2.push(gateway.ChatMessage { role: m.role.clone(), content: m.content.clone(), tool_calls_json: m.tool_calls_json.clone(), tool_call_id: m.tool_call_id.clone() })
                 }
@@ -654,7 +667,8 @@ test "engine: second compaction checkpoint covers only its own prefix; newest ch
         assert frames.len() == 9
         assert frames[4].item_type == "context_checkpoint"
         assert frames[7].item_type == "context_checkpoint"
-        // cp1 只盖到 assistant(seq3)；cp2 只盖到 final1(seq6)，都不吞本轮 pending user
+        // cp1 只盖到 assistant(seq3)；cp2 前缀盖到 final1(seq6)，都不吞本轮 pending user
+        // （seq_now() 旧实现分别给 4 和 7）
         assert frames[4].covers_through_seq == 3
         assert frames[7].covers_through_seq == 6
         let hist = history_from(frames.view_of())
