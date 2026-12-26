@@ -1,0 +1,311 @@
+namespace bridge
+
+/// Single execution entry for the M2 tool bridge: tool name + args JSON ->
+/// result JSON. Tool failures never escape as Blood failures; they come back
+/// as {"error":"..."} so the Lua host can handle them uniformly. This is the
+/// one host-side execution point a future permission gate hooks into.
+pub fn dispatch(name: str, args_json: str) -> str
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Poll, http.Tls, http.HostLookup }
+{
+    match name {
+        "read_file" | "write_file" | "edit_file" | "glob_files" | "grep_files" | "run_command" | "web_fetch" => (),
+        _ => return error_json("unknown tool: ${name}"),
+    }
+    let args = try { std.json.decode<std.json.Value>(args_json)? } catch { std.json.Bad { .. } => return error_json("invalid args JSON") }
+    return try { run(name, args)? } catch {
+        ToolError { msg } => error_json(msg),
+        std.sys.IoError { kind, path } => error_json("${kind.message()}: ${path}"),
+        std.Malformed { .. } => error_json("malformed input"),
+    }
+}
+
+fn run(name: str, args: std.json.Value) -> str
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Poll, http.Tls, http.HostLookup }
+    fails { ToolError, std.sys.IoError, std.Malformed }
+{
+    match name {
+        "read_file" => return read_file(args)?,
+        "write_file" => return write_file(args)?,
+        "edit_file" => return edit_file(args)?,
+        "glob_files" => return glob_files(args)?,
+        "grep_files" => return grep_files(args)?,
+        "run_command" => return run_command(args)?,
+        "web_fetch" => return web_fetch(args)?,
+        _ => return error_json("unknown tool: ${name}"),
+    }
+}
+
+/// A tool-level refusal, already phrased for the model.
+pub struct ToolError {
+    pub msg: str,
+}
+
+/// One tool result / one command output never exceeds 1 MiB.
+const MAX_BYTES: u64 = 1_048_576
+
+fn error_json(msg: str) -> str {
+    return "{\"error\":${std.json.encode(msg)}}"
+}
+
+fn arg_str(args: std.json.Value, key: str) -> str fails { ToolError } {
+    let x = try { args.get(key)? } catch { _ => fail ToolError { msg: "missing field: ${key}" } }
+    let .Some(s) = x.as_str() else { fail ToolError { msg: "field ${key} must be a string" } }
+    return s
+}
+
+fn arg_str_opt(args: std.json.Value, key: str) -> Option<str> fails { ToolError } {
+    let x = try { args.get(key)? } catch { std.NotFound { .. } => return .None }
+    let .Some(s) = x.as_str() else { fail ToolError { msg: "field ${key} must be a string" } }
+    return .Some(s)
+}
+
+fn arg_u64_opt(args: std.json.Value, key: str) -> Option<u64> fails { ToolError } {
+    let x = try { args.get(key)? } catch { std.NotFound { .. } => return .None }
+    let .Some(n) = x.as_u64() else { fail ToolError { msg: "field ${key} must be a non-negative integer" } }
+    return .Some(n)
+}
+
+/// read_file {path} -> {content, truncated?}; text only, capped at 1 MiB.
+fn read_file(args: std.json.Value) -> str needs { std.sys.Fs } fails { ToolError, std.sys.IoError, std.Malformed } {
+    let path = arg_str(args, "path")?
+    let fd = std.sys.Fs.open(path, .ReadNonBlock)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let buf = std.bytes.Bytes.new()
+    let n = std.sys.Fs.read_at(fd, 0u64, MAX_BYTES + 1u64, mut buf)?
+    let truncated = n > MAX_BYTES
+    let end = if truncated { MAX_BYTES } else { n }
+    let text = utf8_prefix(buf.view_of(), end)?
+    if truncated {
+        return "{\"content\":${std.json.encode(text)},\"truncated\":true}"
+    }
+    return "{\"content\":${std.json.encode(text)}}"
+}
+
+/// Decode xs[0..end] as UTF-8, dropping an incomplete trailing character
+/// (a mid-cut code point at the 1 MiB boundary).
+fn utf8_prefix(xs: [u8], end: u64) -> str fails { std.Malformed } {
+    let cut = end
+    while cut > 0u64 && (xs[cut - 1u64] & 0xC0u8) == 0x80u8 {
+        cut -= 1u64
+    }
+    if cut > 0u64 {
+        let lead = xs[cut - 1u64]
+        let need: u64 = if lead >= 0xF0u8 { 4u64 } else if lead >= 0xE0u8 { 3u64 } else if lead >= 0xC0u8 { 2u64 } else { 1u64 }
+        if end - (cut - 1u64) < need {
+            cut -= 1u64
+        }
+    }
+    return std.text.from_utf8_slice(xs[0u64..cut])?
+}
+
+/// write_file {path, content} -> {ok:true, bytes:N}; creates parent dirs.
+fn write_file(args: std.json.Value) -> str needs { std.sys.Fs } fails { ToolError, std.sys.IoError } {
+    let path = arg_str(args, "path")?
+    let content = arg_str(args, "content")?
+    let parent = std.path.parent(path) ?? ""
+    if parent.len() > 0 {
+        std.sys.Fs.make_dir_all(parent)?
+    }
+    std.sys.write_text(path, content)?
+    return "{\"ok\":true,\"bytes\":${content.len()}}"
+}
+
+/// edit_file {path, old, new} -> {ok:true}; old must match exactly once.
+fn edit_file(args: std.json.Value) -> str needs { std.sys.Fs } fails { ToolError, std.sys.IoError, std.Malformed } {
+    let path = arg_str(args, "path")?
+    let old = arg_str(args, "old")?
+    let new = arg_str(args, "new")?
+    if old.is_empty() {
+        fail ToolError { msg: "edit_file: old must not be empty" }
+    }
+    let text = std.sys.Fs.read_text(path)?
+    let count = count_matches(text, old)
+    if count != 1u64 {
+        fail ToolError { msg: "edit_file: old matches ${count} times, need exactly 1" }
+    }
+    std.sys.write_text(path, text.replace(old, new))?
+    return "{\"ok\":true}"
+}
+
+/// Non-overlapping occurrences of needle, stopping the count at 2.
+fn count_matches(text: str, needle: str) -> u64 {
+    let count: u64 = 0
+    let at: u64 = 0
+    loop {
+        let hit = try { text.find_from(needle, at)? } catch { std.NotFound { .. } => break () }
+        count += 1u64
+        if count > 1u64 { break () }
+        at = hit + needle.len()
+    }
+    return count
+}
+
+/// glob_files {pattern, path?} -> {files:[...]}; relative to path (default
+/// cwd), supporting * within a segment and ** across segments.
+fn glob_files(args: std.json.Value) -> str needs { std.sys.Fs } fails { ToolError, std.sys.IoError } {
+    let pattern = arg_str(args, "pattern")?
+    let base = arg_str_opt(args, "path")? ?? "."
+    let all = Vec.new<str>()
+    walk_files(base, "", mut all)?
+    all.sort()
+    let segs = pattern.split("/")
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"files\":[")
+    let first = true
+    for f in all {
+        let parts = f.split("/")
+        if path_match(segs.view_of(), parts.view_of()) {
+            if !first { out.push_str(",") }
+            first = false
+            out.push_str(std.json.encode(f))
+        }
+    }
+    out.push_str("]}")
+    return try { out.to_str()? } catch { std.Malformed { .. } => "{\"files\":[]}" }
+}
+
+/// Collect regular files under dir as paths relative to the walk root.
+fn walk_files(dir: str, prefix: str, mut out: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for e in std.sys.Fs.list(dir)? {
+        let rel = if prefix.is_empty() { e.name.clone() } else { "${prefix}/${e.name}" }
+        match e.kind {
+            .Dir => walk_files(std.path.join(dir, e.name), rel, mut out)?,
+            .File => out.push(rel),
+            _ => (),
+        }
+    }
+}
+
+/// Glob match over '/'-split segments; a ** segment spans zero or more dirs.
+fn path_match(pat: [str], path: [str]) -> bool {
+    if pat.len() == 0u64 { return path.len() == 0u64 }
+    if pat[0u64] == "**" {
+        let i: u64 = 0
+        loop {
+            if path_match(pat[1u64..pat.len()], path[i..path.len()]) { return true }
+            if i >= path.len() { return false }
+            i += 1u64
+        }
+    }
+    if path.len() == 0u64 { return false }
+    if !seg_match(pat[0u64], path[0u64]) { return false }
+    return path_match(pat[1u64..pat.len()], path[1u64..path.len()])
+}
+
+/// Wildcard match inside one path segment (* only; byte-wise, UTF-8 safe).
+fn seg_match(pat: str, s: str) -> bool {
+    let pi: u64 = 0
+    let si: u64 = 0
+    let star: u64 = std.u64.MAX
+    let mark: u64 = 0
+    while si < s.len() {
+        if pi < pat.len() && pat[pi..pi + 1u64] == "*" {
+            star = pi
+            mark = si
+            pi += 1u64
+        } else if pi < pat.len() && pat[pi..pi + 1u64] == s[si..si + 1u64] {
+            pi += 1u64
+            si += 1u64
+        } else if star != std.u64.MAX {
+            pi = star + 1u64
+            mark += 1u64
+            si = mark
+        } else {
+            return false
+        }
+    }
+    while pi < pat.len() && pat[pi..pi + 1u64] == "*" {
+        pi += 1u64
+    }
+    return pi == pat.len()
+}
+
+/// grep_files {pattern, path?} -> {matches:[{file,line,text}...]}. Literal
+/// substring match (shortcut for M2; regex lands in M4). Binary and oversized
+/// files are skipped.
+fn grep_files(args: std.json.Value) -> str needs { std.sys.Fs } fails { ToolError, std.sys.IoError } {
+    let pattern = arg_str(args, "pattern")?
+    if pattern.is_empty() {
+        fail ToolError { msg: "grep_files: pattern must not be empty" }
+    }
+    let base = arg_str_opt(args, "path")? ?? "."
+    let all = Vec.new<str>()
+    walk_files(base, "", mut all)?
+    all.sort()
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"matches\":[")
+    let first = true
+    for f in all {
+        let bytes = try { std.sys.Fs.read_regular_bounded(std.path.join(base, f), MAX_BYTES)? } catch { std.sys.IoError { .. } => continue }
+        let text = try { bytes.to_str()? } catch { std.Malformed { .. } => continue }
+        let lineno: u64 = 0
+        for line in std.text.lines(text) {
+            lineno += 1u64
+            if line.contains(pattern) {
+                if !first { out.push_str(",") }
+                first = false
+                out.push_str("{\"file\":${std.json.encode(f)},\"line\":${lineno},\"text\":${std.json.encode(line)}}")
+            }
+        }
+    }
+    out.push_str("]}")
+    return try { out.to_str()? } catch { std.Malformed { .. } => "{\"matches\":[]}" }
+}
+
+/// run_command {command, timeout_ms?} -> {output, exit_code}; /bin/zsh -c,
+/// default timeout 30 s, combined stdout+stderr capped at 1 MiB.
+fn run_command(args: std.json.Value) -> str needs { std.sys.Process } fails { ToolError, std.sys.IoError } {
+    let command = arg_str(args, "command")?
+    let timeout_ms = arg_u64_opt(args, "timeout_ms")? ?? 30_000u64
+    let cmd = std.sys.command("/bin/zsh")
+    std.sys.arg(mut cmd, "-c")
+    std.sys.arg(mut cmd, command)
+    cmd.timeout_ns = timeout_ms * 1_000_000u64
+    let out = std.sys.Process.run_status(cmd)?
+    let code: u64 = match out.status {
+        .Code { code } => code.to_u64(),
+        .Signal { number } => 128u64 + number.to_u64(),
+        .Unknown => 255u64,
+    }
+    let output = out.stdout.clone()
+    output.push(out.stderr)
+    if output.len() > MAX_BYTES {
+        let cut = std.text.floor_char_boundary(output, MAX_BYTES)
+        output = output[0u64..cut].clone()
+    }
+    return "{\"output\":${std.json.encode(output)},\"exit_code\":${code}}"
+}
+
+/// web_fetch {url} -> {status, body}; GET via pkg/http, body capped at 1 MiB.
+fn web_fetch(args: std.json.Value) -> str
+    needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup }
+    fails { ToolError }
+{
+    let url = arg_str(args, "url")?
+    let req = http.ClientRequest.get(url).with_max_response_bytes(MAX_BYTES)
+    let config = http.StreamConfig { allow_http: true }
+    let s = try { http.HttpStream.open(req, config)? } catch {
+        http.ClientError.Response { status, body, .. } => {
+            let text = std.text.from_utf8_slice(body.view_of()) ?? "<non-UTF-8 body>"
+            return "{\"status\":${status.to_u64()},\"body\":${std.json.encode(text)}}"
+        }
+        http.ClientError.Request { kind, .. } => fail ToolError { msg: "web_fetch: ${kind}" },
+    }
+    defer http.HttpStream.close(move s)
+    let status = s.status().to_u64()
+    let body = try { s.read_all_text()? } catch {
+        http.ClientError.Response { kind, .. } => fail ToolError { msg: "web_fetch: ${kind}" },
+        http.ClientError.Request { kind, .. } => fail ToolError { msg: "web_fetch: ${kind}" },
+    }
+    return "{\"status\":${status},\"body\":${std.json.encode(body)}}"
+}
+
+/// One-shot smoke: `blood run bridge.main` dispatches a real echo.
+pub fn main() -> u8 fails { std.sys.IoError } {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live } {
+        let out = dispatch("run_command", "{\"command\":\"echo bridge ok\"}")
+        std.sys.Stdio.write_out(out)?
+        std.sys.Stdio.write_out("\n")?
+    }
+    return 0u8
+}
