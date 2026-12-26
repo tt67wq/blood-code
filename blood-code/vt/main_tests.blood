@@ -140,3 +140,18 @@ test "vt: redraw_seq stays on one row (CR, clear-to-EOL, cursor back)" {
     assert mid.starts_with("\r> hello")
     assert mid.contains("\u{1b}[3D")
 }
+
+test "vt: busy Enter is swallowed (text stays), Ctrl+D quits idle / defers busy" {
+    let s = LineState.new(80)
+    let _ = LineState.feed(mut s, terminal.Event.Key { code: 'x', mods: 0, kind: terminal.KEY_PRESS }, true)
+    let swallowed = LineState.feed(mut s, terminal.Event.Key { code: terminal.KEY_ENTER, mods: 0, kind: terminal.KEY_PRESS }, true)
+    assert swallowed == Edit.Continue
+    assert s.input.text() == "x"
+    // 空闲 Ctrl+D（EOF 字节 4）退出
+    let d = LineState.new(80)
+    assert LineState.feed(mut d, terminal.Event.Key { code: 4, mods: 0, kind: terminal.KEY_PRESS }, false) == Edit.Quit
+    // busy Ctrl+D 同样延迟
+    let b = LineState.new(80)
+    assert LineState.feed(mut b, terminal.Event.Key { code: 4, mods: 0, kind: terminal.KEY_PRESS }, true) == Edit.Continue
+    assert b.quit_pending
+}

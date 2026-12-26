@@ -99,3 +99,69 @@ test "vt wiring: hist_of converts gateway messages for prefill" {
     assert hist[0].role == "user" && hist[0].content == "问"
     assert hist[1].role == "assistant" && hist[1].content == "答"
 }
+
+// ---- 真引擎 → VT 输出面 e2e（进程内假网关，engine_tests 同款基建）----
+// cooked_loop 的提交回调换成真 vt_turn：Delta/⚙ 行/状态行全走 Stdio.Capture。
+
+test "vt wiring: real engine turn streams append-only lines + status into Stdio" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc } {
+    provide { std.sys.Stdio.Capture } {
+        let port: u16 = 39851
+        let script_args = "{\"script\": \"text(\\\"vt-e2e-ok\\\")\"}"
+        let replies = [
+            sse_reply([tool_chunk("call_v1", script_args), finish_chunk()], true),
+            sse_reply([delta_chunk("最终"), delta_chunk("回答")], true),
+        ]
+        let td = std.r#test.TempDir.with_prefix("t16v1")?
+        defer td.close()?
+        let dir = td.join("v1")?
+        let t0 = turn_with_log(dir, "v1")?
+        let t = Turn { msg: "", settings: settings_for(port), home: t0.home, id: t0.id, dir: t0.dir, log: t0.log }
+        let messages = Vec.new<gateway.ChatMessage>()
+        messages.push(gateway.ChatMessage { role: "system", content: "sys" })
+        let src = std.tasks.CancelSource.new()
+        defer src.close()
+        scope {
+            let server = fork { fake_gateway(port, replies, src.token())? }
+            try {
+                vt_turn(mut t, mut messages, 128_000, "跑个工具", mut BusyKeys.cooked())
+                src.cancel()
+                let served = server.join()?
+                assert served == 2
+                let out = std.sys.Stdio.Capture.stdout_text()?
+                // user 行普通打印（进 scrollback），⚙ 两行，流式正文，收尾状态行
+                assert out.contains("you: 跑个工具\n")
+                assert out.contains("⚙ codemode …\n")
+                assert out.contains("⚙ codemode ✓ vt-e2e-ok\n")
+                assert out.contains("最终回答\n")
+                assert out.contains("[blood-code] context ")
+                assert out.contains("compact at 128,000\n")
+                // Warning 面为空（正常回合无警告）
+                let err = std.sys.Stdio.Capture.stderr_text()?
+                assert err.is_empty()
+                // 帧落盘齐全
+                let frames = session.replay("${dir}/log.jsonl")?
+                assert frames.len() == 6
+            } catch { e => { src.cancel(); fail e } }
+        }
+    }
+    }
+}
+
+test "vt wiring: busy scan_quit strips Ctrl+C/Ctrl+D, keeps type-ahead, CR->LF" {
+    let ahead = std.bytes.Bytes.new()
+    ahead.push_bytes(b"ab\x03cd\r")
+    let quit = scan_quit(mut ahead)
+    assert quit
+    assert ahead.to_str()? == "abcd\n"
+    // 无退出字节：只归一 \r
+    let plain = std.bytes.Bytes.new()
+    plain.push_bytes(b"hi\r")
+    assert !scan_quit(mut plain)
+    assert plain.to_str()? == "hi\n"
+    // Ctrl+D 同样触发延迟退出
+    let d = std.bytes.Bytes.new()
+    d.push_bytes(b"x\x04")
+    assert scan_quit(mut d)
+    assert d.to_str()? == "x"
+}

@@ -99,7 +99,8 @@ pub enum Edit {
 pub fn LineState.feed(mut s: LineState, ev: view terminal.Event, busy: bool) -> Edit {
     let terminal.Event.Key { code, mods, kind } = ev else { return .Continue }
     if kind == terminal.KEY_RELEASE { return .Continue }
-    if code == 3 || (mods & terminal.MOD_CTRL != 0 && (code == 'c' || code == 'C')) {
+    // Ctrl+C（legacy 3 / kitty c+CTRL）与 Ctrl+D（4）：busy 延迟，空闲退出
+    if code == 3 || code == 4 || (mods & terminal.MOD_CTRL != 0 && (code == 'c' || code == 'C' || code == 'd' || code == 'D')) {
         if busy {
             s.quit_pending = true
             return .Continue
@@ -111,6 +112,8 @@ pub fn LineState.feed(mut s: LineState, ev: view terminal.Event, busy: bool) -> 
         return .Clear
     }
     if mods == 0 && code == terminal.KEY_ENTER {
+        // busy 中 Enter 吞掉不排队（T-15 语义）：文本留在编辑器，回合结束再提交
+        if busy { return .Continue }
         let text = s.input.text()
         s.input.clear()
         return .Submit { text: text }
