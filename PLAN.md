@@ -163,4 +163,4 @@ M2 实现时按桥面实际能力裁剪，不引入未实现的工具名。
 - [ ] 双版本同任务集对照 → 转正（M5 收官门，10 任务集 conductor 拟）
 - [ ] 超长 JSONL 治理（SSD 紧缺，撞到体积痛点再启动）：首选闲置 N 天 zstd 归档（resume 透明解压）；次选换代截断（风险高需回放护住）；红线=log.jsonl 权威只追加、派生物可重建；动手前先 du 找大头
 - [ ] minor 挂账汇总：raw type-ahead 二次消费只一层（连续两 busy 回合打字丢第二层）；raw_loop/vt_run_raw 双循环体需同步；硬路径 Warning 归因保守超集；safe_cover_before 冗余防线可留可删；lint 既有 5 条 T-16/T-17 遗留 advice
-- [ ] tui 帧率压测（--full-tui 后路，优先级低）；Zig auto_classifier 裁剪影响（M2 已按无 permissions 实现，未再撞，视为已消）
+- [x] tui 帧率压测：T-12 已做且评审数字复核（400 行折行 transcript × 1000 tick+redraw ≈ 2.4–2.9ms/帧，无 panic）；VT 默认后仅 --full-tui 后路相关，关闭。Zig auto_classifier 裁剪影响同关闭（M2 按无 permissions 实现未再撞）
