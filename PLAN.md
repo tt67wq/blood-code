@@ -83,7 +83,7 @@ blood-code/
 | M5 wave-1 | T-14 covers 收紧+硬路径 / T-15 busy 键盘泵 | 118 |
 | T-16..T-30 | VT 纯终端（弃全屏）、中文退格、状态行真窗口、轮数上限、防失控、T-22..T-26 中断（头/工具期/全程/ESC/退出语义）、T-27 slash、T-28 补全、T-29/T-30 skill | 195 |
 
-T-31..T-38（全绿，当前 240）：
+T-31..T-40（全绿，当前 242）：
 - T-31/32 `/skills` 参数 Tab 补全 + `<name>` 启用（注入 `<skill_content>` user 消息）
 - T-33 codemode PI 风格显示：脚本预览、嵌套调用 ✓/✗+耗时、输出预览、Took
 - T-34 codemode 左侧竖线卡片（40 列 `╭─`/`╰─`、绿✓红✗、粗体名、dim 耗时/输出）
@@ -91,6 +91,7 @@ T-31..T-38（全绿，当前 240）：
 - T-36 `/skills` 注入消息落盘（修 `covered_seq=0`：先 `append_user` 再 push messages）
 - T-37 压缩预算读 settings（`auto_compact_tokens/percent`、`compact_at_tokens`、`budget_for_settings`）
 - T-38 SSE usage 实测：`usage.prompt_tokens`→`ChunkAcc/Reply/TurnOutcome`→状态行+/status 优先实测，回退估算（不改压缩阈值）
+- T-40 退出打印 resume 提示：`exit_notice(id)` = `Continue session with: blood-code --resume <id>`，raw（leave_seq 后）与 cooked 退出都打；242 测试绿
 
 收官门（未过）：双版本跑同一任务集，行为一致后 Blood 版转正。
 wave-2 候选（自用撞到再做）：blobs 外置、二进制回放缓存、JSONL 治理、
