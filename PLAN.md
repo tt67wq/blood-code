@@ -33,31 +33,13 @@ Blood 版按 Blood 的习惯重新设计，模块划分、类型、行数都不�
 9. **配置根 `~/.blood-code`**：settings/sessions/logs 都在这，不共用 ~/.fx。settings 沿用 fx schema，首次从 ~/.fx/settings.json 拷贝；夹具仍从 ~/.fx 取样本。
 10. **不兼容 fx 的 session 历史**（2026-12-26 确认）：resume 只读 blood-code 自家会话；不做 ~/.fx 存量导入/只读兼容。封帧格式沿用 fx v2 设计（已实现、够用），但字段可随 blood-code 需要演进，不受 fx 格式牵制。~/.fx 仍只作行为夹具来源。
 
-## 3. Blood 版目标形态
+## 3. 形态与包选型
 
-```
-CLI 入口 ──> agent 循环 ──> 网关客户端（pkg/http + SSE）
-                │──────> codemode（唯一模型工具，Lua 沙箱）
-                │             └─ tools.* 桥 ──> Fs / shell / web（宿主侧执行入口）
-                │──────> 会话存储（session.json 兼容）
-                │──────> TUI（pkg/tui）
-配置（~/.blood-code/settings.json）──> agent 循环
-codemode ──> vendor/lua（FFI）
-```
-
-现成包直接吃掉 fx 手写基建，不再造：
-
-| 能力 | Blood 方案 |
-|---|---|
-| HTTPS + SSE + 连接池 | pkg/http + http.tls |
-| 终端 UI、输入解码 | pkg/tui + terminal + ansi |
-| 目录遍历（.gitignore） | pkg/walk |
-| 模糊匹配 / diff / 正则 / 高亮 | pkg/fuzzy、diff、regex、syntax |
-| Markdown 渲染 | pkg/md |
-| 子进程、伪终端 | std.sys.Process + pkg/pty |
-| Lua 引擎 | vendor/lua + Ffi.c_sources |
-
-Zig 版的 compactor、profiles、recovery 按需并入相邻模块，不单独建包。
+CLI 入口 → agent 循环（cli/engine.blood，TurnEvent 五形态+Thinking）→ gateway（pkg/http+SSE）；
+codemode 唯一模型工具（vendor/lua FFI）→ tools.* 桥 7 工具；session v2 JSONL crc32c 封帧；
+VT 纯终端交互（默认，无参/make tui；旧全屏 --full-tui 留后路）。配置 ~/.blood-code/settings.json（fx schema）。
+现成包：http+http.tls（HTTPS/SSE）、tui+terminal+ansi（输入解码/编辑器）、std.sys.Process、
+walk/fuzzy/diff/regex/syntax/md 按需。compactor/profiles/recovery 并入相邻模块不单独建包。
 
 ## 4. 风险与红线
 
@@ -77,80 +59,43 @@ Zig 版的 compactor、profiles、recovery 按需并入相邻模块，不单独�
 - FFI 依赖要 `Dep { allow_ffi: true }`；回调列入 `allow_callbacks`。
 - 卡住看 `blood guide effects`（needs/fails/provide）和 `blood guide ffi`。
 
-## 6. 仓库结构（实际，随里程碑生长）
+## 6. 仓库结构
 
 ```
 blood-code/
-  PLAN.md  fixtures/            # 本文档 + 行为夹具（网关报文含工具轮、session 样本）
-  blood-code/                   # workspace（workspace.blood 锁 toolchain + grants）
-    lua/        # vendor Lua 5.4 C 源码 + FFI 绑定（M2 扩宿主面）
-    config/     # 读 ~/.blood-code/settings.json
-    gateway/    # chat SSE 客户端（M2 加 tool_call 协议）
-    session/    # log.jsonl crc32c 封帧、追加、回放
-    cli/        # 入口：一句话 → 流式回复 → 落盘
-    bridge/     # M2 进行中：7 工具统一 dispatch
-    spike_http/ spike_tui/      # M0 探路存档
+  PLAN.md  fixtures/  Makefile  bin/(gitignore)
+  blood-code/            # workspace（workspace.blood 锁 toolchain + grants）
+    lua/ config/ gateway/ session/ compactor/ bridge/
+    cli/                 # main/engine/vt/tui/resume/prompt/loop
+    vt/                  # VT 纯终端面（LineState grapheme 编辑器/status_line/事件渲染）
+    ui/                  # 旧全屏壳（--full-tui 后路）
+    spike_http/ spike_tui/   # M0 探路存档
 ```
 
-## 7. 里程碑施工步骤
+## 7. 里程碑台账（全部完成，详情见 git log 与 .agents/tasks/）
 
-### M0 摸底 — 完成
-三 spike 全过：vendor Lua FFI 可编译调用；http.tls 真握手 + 真网关 SSE；pkg/tui 无头 + 真 pty 上屏。技术要点见第 8 节速查。
+| 里程碑 | 交付 | 收官测试数 |
+|---|---|---|
+| M0 摸底 | 三 spike：Lua FFI / http.tls+SSE / tui 真 pty | 3 |
+| M1 能对话 | 一句话→流式→落盘（v2 封帧） | 20 |
+| M2 能干活 | codemode 全链路：SSE tool_call fold→Lua 沙箱→role:tool→≤16 轮；7 工具桥 | 51 |
+| M3 能续命 | resume/--list、compaction、checkpoint 尾部回放；16 轮 exit 1 | 78 |
+| M4 能看 | T-11 引擎抽取+T-12 TUI 壳+T-13 接线（inline 单线程泵，LuaC 不可跨 worker） | 110 |
+| M5 wave-1 | T-14 covers 收紧+硬路径 / T-15 busy 键盘泵 | 118 |
+| T-16 VT | 弃全屏改 VT 纯终端（用户指示）：scrollback、无 1049、状态行对齐 fx、9 退出路径 termios 恢复 | 137 |
+| T-17 中文退格 | 空闲输入 raw 自绘（grapheme 一下一簇），busy 路径零改动 | 152 |
+| T-19 状态行真窗口 | 分母=settings context_window（1M），compact at 恒显真实触发 budget；window 0 回退 | 157 |
 
-### M1 能对话 — 完成
-`blood run cli.main -- "一句话"` → config → gateway 流式 → session 落盘（与 Zig 封帧逐字节同构）。20 测试绿。
+**M6 wave-1 进行中**：T-18 thinking 展示最小版（fx1，评审中）——reasoning/reasoning_content 双字段折叠、
+--effort 旗标（settings reasoning_efforts 映射校验）、TurnEvent.Thinking **只展示不落盘不喂回**（用户确认；
+ProviderReplay 签名块回传不做，撞到再做）、VT 暗色流式行、空回复 Warning 只看 content。168 测试绿（待合 T-19 合流）。
+合并冲突预案：config/main.blood 2 hunk union 机械可解（T-19-review 预演实证）。
 
-### M2 能干活（codemode + 工具桥，原 M2/M4 合并）
+收官门（未过）：双版本跑同一任务集，行为一致后 Blood 版转正。
+wave-2 候选（自用撞到再做）：blobs 外置、二进制回放缓存、JSONL 治理（见活页）、优雅中断、
+fx 31% 比例压缩策略对齐（现固定预算 128k，compact at 显示差异是策略不同非 bug）、网关 /models 能力查询（现读 settings metadata）。
 
-- lua 包从 spike 1 的 7 个符号扩到宿主所需符号面（对照 Zig 版
-  src/tools/codemode/lua_host.zig 按需查，不逐行译）。
-- 宿主：tools.call 桥、@options 头解析、超时预算、输出截断、store/load。
-- 桥面 7 个工具：read_file、write_file、edit_file、glob_files、grep_files、
-  run_command、web_fetch。不含 ask_user_question（决策 6）。
-  语义对照 Zig 版 src/tools/ 同名工具；全部经同一宿主侧执行入口（未来权限门插入点）。
-- 协议：请求 tools 数组只有 codemode 一项；解析其 tool_call（script 参数），
-  沙箱执行，结果作为 tool 消息回传，循环到最终文本。
-- system prompt 说明 tools.* 用法（对照 Zig 版 codemode 的提示词，按需裁剪）。
-
-验收：夹具工具调用轮回放通过；真实任务"读文件并改一行"由模型写 Lua 脚本完成；
-本规划对话用过的 Lua 用法（tools.call、text、store/load）全部可跑。
-
-### M3 能续命（会话完整语义）— 完成（resume/compaction/checkpoint；blobs 与二进制缓存留 M5 按需）
-
-- resume：`--resume <id>` 读自家 ~/.blood-code 会话继续对话（决策 10：不碰 ~/.fx 存量）。CLI 加会话列表（最近 N 个）供挑选。
-- compaction：超长历史压缩，语义对照 Zig 版 compactor 行为。
-- 长日志三件套（Zig 版实测规格作参考，按 blood-code 需要裁剪实现）：
-  - recovery.json 检查点：**事件驱动，非定时**——每次发网关请求前 + 中断/最终回复时写（orchestrator persistRecoveryCheckpoint）；恢复时日志只回放边界之后的尾部。
-  - history-cache.bin 二进制回放缓存：**可写 open 时扫描全日志重建**，commit 时不追加；逐帧 CRC + 水位绑定日志字节范围，缓存坏了/对不上就弃用回退原始 JSONL（日志永远是权威）。
-  - blobs/：大 payload（图片、大工具输出）按 sha256 存文件，日志只留名字（真实样本：80MB 日志旁 2.6 万个 blob）。
-- 写路径回放测试先行：自家样本读→写→再读语义一致；每种帧形态（平铺+嵌套）全覆盖。
-
-验收：自家真实会话 resume 后继续对话成功（模型记得上文）；compaction 夹具通过；检查点/缓存损坏时回退原始日志不丢数据。
-
-### M4 能看（TUI 完整体验，原 M5）— 进行中
-
-M4 完成 ✅：T-11 引擎抽取 + T-12 TUI 壳 + T-13 接线全部三签合并（110 测试绿）。--tui / --tui --resume 真 pty 验证（真流式 21+ 采样点、busy-quit 等落盘、winsize 同步、CLI/TUI 双路帧序逐字段一致）。make tui 可用。线程模型：inline 单线程泵（LuaC extern 不可跨 worker）。非阻塞挂账 M5：busy 回合中键盘不回显（缓存不丢）。
-T-13 接线注意（T-12 评审留）：宿主 winsize 要同步进 shell State（现在固定 80 列折行，宽屏不利用新增宽度）。
-wave-2：T-13 接线（真引擎喂 TUI、--tui 入口、session 落盘复用）等前两路交付。
-
-- pkg/tui 重搭：transcript 滚动区、输入框、footer 菜单、流式渲染。
-- 不做审批屏。主题/快捷键对齐使用习惯即可，不追像素级复刻。
-- 典型任务逐屏对照 Zig 版输出（fixtures 第三类）。
-
-验收：三个典型任务全程在 TUI 里完成，无渲染错乱。
-
-### M5 收尾（自用切换，原 M6）— 进行中
-
-wave-1 完成 ✅（T-14 covers/硬路径 + T-15 busy 键盘泵，118 测试绿）。
-**方向变更（用户指示）：弃全屏 TUI，对齐 Zig fx 的 VT 纯终端方案**——正常滚屏进 scrollback、
-无 alternate screen、底部状态行 `[blood-code] context … tokens (…%), compact at …`（Zig orchestrator.zig:6715 格式）。
-T-16 VT 模式三签已合并 ✅（137 测试绿）：无参/make tui 进 VT（scrollback 流式、无 1049、状态行格式对齐 fx；
-busy raw 键盘泵 Ctrl+C/D 延迟落盘退出、type-ahead 不丢、9 条退出路径 termios 恢复实测含 SIGTERM/ABRT 兜底）。
-旧全屏 --full-tui 留后路。minor 挂账：run_turn_raw 冗余 fails、状态行 window 分母暂显预算同值（真 window 需网关能力查询）。
-wave-2 候选（按需，自用撞到再做）：blobs 外置、二进制回放缓存、JSONL 治理（见活页）、优雅中断。
-收官门：双版本跑同一任务集，行为一致后 Blood 版转正。
-
-### M2 提示词骨架（codemode 一等公民的 system prompt）
+### 提示词骨架（已实现于 cli/prompt.blood，对照参考）
 
 模型只见一个工具，提示词就是全部的"工具说明书"。骨架五段，按需填肉：
 
@@ -206,23 +151,16 @@ M2 实现时按桥面实际能力裁剪，不引入未实现的工具名。
 - 教训（ISSUE-1）：磁盘格式测试必须覆盖每种帧形态（平铺+嵌套 JSON）；seal 入参=不含顶层闭括号的前缀，别用 ends_with 猜；worker 自报校验不可信，conductor 用标准解析器独立复核
 - **CRC 复核口径（conductor 三次踩坑，钉死）**：源码 session/main.blood:4 `payload_crc`（std.hash.crc32c Castagnoli）、:13 `seal`。整行 = `<payload>,"crc":"<8位小写hex>"}\n`，其中 **payload 是不含顶层闭括号的 JSON 前缀**（seal 负责补唯一的 `}`，嵌套括号不动）。独立复核正确做法：`i = line.rfind(b',"crc"')` → `crc32c(line[:i])`（**不加 b'}'**）与 `int(j['crc'], 16)` 比较（**hex 字符串非整数**）。禁止 json.dumps 重序列化后算 CRC（键序/空白会变）；帧类型字段是顶层 `type` 非 `item_type`。三次踩坑形态：①重序列化 ②误加闭括号 ③按 int 比 hex 字符串
 
+测量教训（conductor/评审反复踩，钉死）：
+- 汉字/宽字符行比对以 **raw 字节**为权威（pyte 续格渲染空格、屏宽截断都会假报）
+- termios 恢复以**子进程内 stty** 为权威（pty master 端 tcgetattr 假阴性）
+- 流式判定用内容 hash 采样 + 长任务 ≥1.5s 窗（固定屏长恒定、短任务采不到增长）
+- codemode 预算头注释是 Lua `-- @options:`（`//` 语法错）；macOS 无 timeout 命令（python subprocess 包超时）
+- `rex window ls --json` 名字字段是 `label` 非 `title`
+
 活页：
-- [x] T-19 状态行真实窗口合并（红 d3b8284→绿 f6830e2，157 测试绿）：分母=settings context_window（1M），pct 封顶 100，compact at 恒显真实触发 budget；window 0 回退与旧公式 17 组对拍逐字一致；坏 metadata 9 形态全 0 不报错；压缩判据零改动。评审预演 T-18 合并：仅 config/main.blood 2 hunk 同插入点冲突，union 机械可解（vt/cli/vt 自动干净）
-- [ ] T-18 thinking 展示最小版（fx1）仍在跑。T-18：reasoning/reasoning_content 双字段折叠+--effort 旗标+TurnEvent.Thinking 只展示不落盘不喂回（用户确认设计；ProviderReplay 不做撞到再说）；T-19：分母=settings model_metadata.context_window（1M），compact at 仍显示真实触发点 budget（不引入 fx 31% 比例压缩，策略不同非 bug），无 metadata 回退现行为。共享文件 config/main.blood、cli/vt.blood、vt/main.blood 已划分领地（T-18=Ev/Thinking 路径，T-19=status_line 路径），冲突 conductor 合并时处理
-- [x] T-17 中文退格修复合并（红 e06dce2→绿 1bc7c2e，152 测试绿）：空闲输入 raw 自绘（LineState grapheme 退格+redraw_seq 宽度光标），一次 enter_raw 覆盖全程，T-16 五函数逐字节 IDENTICAL；评审 8 信号路径 termios 恢复实证、ESC 分读探针、宽字符光标插入实测。测量教训：汉字行比对以 raw 字节为权威（pyte 宽字符续格渲染空格）、termios 以子进程内 stty 为权威（master 端 tcgetattr 假阴性）
-  - minor 挂账：raw 路径 type-ahead 二次消费只一层（连续两回合 busy 打字极端场景丢第二层）；raw_loop 与 vt_run_raw 双循环体需同步维护
-- [x] M0/M1/M2 完成，已推 GitHub；**M2 收官：blood-code 能干活**（51 测试绿，模型写 Lua 经 tools.* 桥读写文件/跑命令）
-- [x] M2 wave-1：T-5 Lua 宿主（prelude+coroutine 桥，无 C 回调过 FFI）+ T-6 工具桥（7 工具）双评审 pass 已合并
-- [x] T-7 协议接线评审 pass 已合并：codemode 全链路（SSE tool_call fold→lua 沙箱→role:tool 回传→循环≤16 轮）；conductor+评审双独立真网关 e2e
-- [ ] 超长 JSONL 磁盘治理（用户提出，SSD 紧缺；**先不做**，自用撞到体积痛点再启动）：
-  1. 首选**归档压缩**：会话闲置 N 天后 log.jsonl → zstd 压成 log.jsonl.zst（文本压缩比通常 10x+），resume 时透明解压；blobs 已是内容寻址，跨会话去重天然可做
-  2. 次选**换代截断**：把最近 checkpoint 之后的状态写成新 generation 日志，旧代归档压缩（Zig 版有 log_generation 机制可对照）；风险高于归档，需回放测试护住
-  3. 红线：log.jsonl 是权威、只追加不涂改的契约不破；任何治理都是"派生物可重建"（同 history-cache 思路）；动手前先量 du 找大头（大概率是 blobs 不是日志）
-- [x] fx/ workspace 目录已改名 blood-code/（51 测试绿；顺手修掉 gateway 测试写死已删 worktree 夹具路径的隐患）
-- [x] T-8 工具轮帧+resume+--list 评审 pass 已合并（63 测试绿；conductor 独立 e2e：resume 正确复述上文、7 帧 JSON+CRC 全过）
-- [x] T-9 compactor 评审 pass 已合并（70 测试绿；切割不劈工具轮经对抗性用例实测；view [T]→[T] 借用系 0.0.23 工具链缺陷已声明）
-- [x] T-10 评审 pass 已合并；**M3 完成**：多轮 resume + compaction + checkpoint 尾部回放（78 测试绿；conductor 独立 e2e：压缩后凭摘要答对早期事实、checkpoint 后再 resume 仍记得）
-- [x] **M5 wave-1 完成**：T-15 busy 键盘泵 + T-14 covers 收紧/硬路径双评审 pass 已合并（118 测试绿）。covers=被摘要前缀末帧 seq（不吞 pending user、不劈工具轮，防御层拒绝 tool_calls 帧）；摘要失败+400 硬收尾 exit 1 恰 2 次请求；busy 中实时回显/滚动/Esc（残留窗口=引擎事件间隔，流式 <100ms）。minor 挂账：硬路径 Warning 归因文案是保守超集
-- [x] M3 顺手项已清（T-10）：16 轮 stderr+exit 1（真实触发验证）、string.dump nil、resume 单次 replay
-- [ ] Zig 版 chat_completions.zig:11 的 auto_classifier 引用裁剪影响：M2 动协议时确认
-- [ ] tui 帧率压测：M4 上真实流式渲染时做
+- [ ] T-18 thinking 展示：impl 验收过（conductor 真 pty：14 段暗色思考流、零 thinking 落盘、CRC 全过、--effort turbo exit 2），评审在跑（含 merge main 解 T-19 冲突前置）
+- [ ] 双版本同任务集对照 → 转正（M5 收官门，10 任务集 conductor 拟）
+- [ ] 超长 JSONL 治理（SSD 紧缺，撞到体积痛点再启动）：首选闲置 N 天 zstd 归档（resume 透明解压）；次选换代截断（风险高需回放护住）；红线=log.jsonl 权威只追加、派生物可重建；动手前先 du 找大头
+- [ ] minor 挂账汇总：raw type-ahead 二次消费只一层（连续两 busy 回合打字丢第二层）；raw_loop/vt_run_raw 双循环体需同步；硬路径 Warning 归因保守超集；safe_cover_before 冗余防线可留可删；lint 既有 5 条 T-16/T-17 遗留 advice
+- [ ] tui 帧率压测（--full-tui 后路，优先级低）；Zig auto_classifier 裁剪影响（M2 已按无 permissions 实现，未再撞，视为已消）
