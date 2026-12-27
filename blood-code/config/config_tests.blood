@@ -9,6 +9,8 @@ test "config parses fx-schema settings.json" {
         assert c.provider == "magpie"
         assert c.base_url == "http://127.0.0.1:3425/v1"
         assert c.model == "dewu/qwen4-max"
+        // 无 model_metadata：context_window 缺省 0（未知，兼容旧格式）
+        assert c.context_window == 0
     }
 }
 
@@ -93,3 +95,36 @@ test "config.load resolves --effort argv through the mapping into settings.effor
     }
 }
 
+test "config t19: context_window read from providers.model_metadata[model]" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home")])?) } {
+        std.sys.Fs.make_dir_all("/home/.blood-code")?
+        std.sys.write_text("/home/.blood-code/settings.json",
+            "{\"provider\":\"magpie\",\"providers\":{\"magpie\":{\"base_url\":\"http://127.0.0.1:3425/v1\",\"model_metadata\":{\"dewu/qwen4-max\":{\"context_window\":1000000,\"max_output_tokens\":128000}}}},\"models\":{\"magpie\":\"dewu/qwen4-max\"}}")?
+        let c = config.load()?
+        assert c.context_window == 1_000_000
+        // 既有三字段不受影响
+        assert c.provider == "magpie" && c.model == "dewu/qwen4-max"
+    }
+}
+
+test "config t19: context_window missing/bad values fall back to 0 without error" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home")])?) } {
+        std.sys.Fs.make_dir_all("/home/.blood-code")?
+        // 每种坏形态：metadata 缺失 / 模型条目缺失 / 负数 / 字符串 / 0 → 一律 0，不报错
+        let metas = [
+            "",
+            ",\"model_metadata\":{}",
+            ",\"model_metadata\":{\"dewu/qwen4-max\":{}}",
+            ",\"model_metadata\":{\"dewu/qwen4-max\":{\"context_window\":-1}}",
+            ",\"model_metadata\":{\"dewu/qwen4-max\":{\"context_window\":\"1000000\"}}",
+            ",\"model_metadata\":{\"dewu/qwen4-max\":{\"context_window\":0}}",
+        ]
+        for meta in metas {
+            std.sys.write_text("/home/.blood-code/settings.json",
+                "{\"provider\":\"magpie\",\"providers\":{\"magpie\":{\"base_url\":\"http://x/v1\"${meta}}},\"models\":{\"magpie\":\"dewu/qwen4-max\"}}")?
+            let c = config.load()?
+            assert c.context_window == 0
+            assert c.base_url == "http://x/v1"
+        }
+    }
+}

@@ -10,6 +10,9 @@ pub struct Settings {
     pub efforts: Map<str, str> = Map.new(),
     /// T-18: the wire value selected by --effort ("" = field stays off the wire).
     pub effort: str = "",
+    /// T-19: 模型真实 context window（settings model_metadata[model].context_window）。
+    /// 0 = 未知（metadata 缺失/坏值），状态行回退旧形态（分母=budget）。
+    pub context_window: u64 = 0,
 }
 
 /// The raw --effort level from the process argument table (None when absent
@@ -78,5 +81,10 @@ pub fn load() -> Settings needs { std.sys.Fs, std.sys.Env } fails { MissingSetti
         .Some(level) => effort_wire(efforts, level) ?? "",
         .None => "",
     }
-    return Settings { provider: provider, base_url: base_url, model: model, efforts: efforts, effort: effort }
+    // T-19: providers.<provider>.model_metadata.<model>.context_window。
+    // 路径不存在/非正整数/类型不对 → 0（settings 兼容旧格式，不报错）。
+    let context_window = try { cur.field("providers")?.field(provider)?.field("model_metadata")?.field(model)?.field("context_window")?.as_u64()? } catch {
+        std.json.Bad { .. } => 0,
+    }
+    return Settings { provider: provider, base_url: base_url, model: model, efforts: efforts, effort: effort, context_window: context_window }
 }

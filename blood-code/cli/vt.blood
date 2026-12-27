@@ -400,7 +400,7 @@ fn vt_turn(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, tex
             }
             t.turn += 1
             let used = compactor.estimate_tokens(messages.view_of())
-            emit_lines_raw([vt.Line { text: "${vt.status_line(used, budget)}\n", err: false }], raw) ?? ()
+            emit_lines_raw([vt.Line { text: "${vt.status_line(used, budget, t.settings.context_window)}\n", err: false }], raw) ?? ()
         },
         .None => {
             std.sys.Stdio.eprintln("warning: turn failed (gateway or session log); partial frames stay on disk")

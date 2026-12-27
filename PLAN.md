@@ -206,6 +206,8 @@ M2 实现时按桥面实际能力裁剪，不引入未实现的工具名。
 - 教训（ISSUE-1）：磁盘格式测试必须覆盖每种帧形态（平铺+嵌套 JSON）；seal 入参=不含顶层闭括号的前缀，别用 ends_with 猜；worker 自报校验不可信，conductor 用标准解析器独立复核
 
 活页：
+- [x] T-19 状态行真实窗口合并（红 d3b8284→绿 f6830e2，157 测试绿）：分母=settings context_window（1M），pct 封顶 100，compact at 恒显真实触发 budget；window 0 回退与旧公式 17 组对拍逐字一致；坏 metadata 9 形态全 0 不报错；压缩判据零改动。评审预演 T-18 合并：仅 config/main.blood 2 hunk 同插入点冲突，union 机械可解（vt/cli/vt 自动干净）
+- [ ] T-18 thinking 展示最小版（fx1）仍在跑。T-18：reasoning/reasoning_content 双字段折叠+--effort 旗标+TurnEvent.Thinking 只展示不落盘不喂回（用户确认设计；ProviderReplay 不做撞到再说）；T-19：分母=settings model_metadata.context_window（1M），compact at 仍显示真实触发点 budget（不引入 fx 31% 比例压缩，策略不同非 bug），无 metadata 回退现行为。共享文件 config/main.blood、cli/vt.blood、vt/main.blood 已划分领地（T-18=Ev/Thinking 路径，T-19=status_line 路径），冲突 conductor 合并时处理
 - [x] T-17 中文退格修复合并（红 e06dce2→绿 1bc7c2e，152 测试绿）：空闲输入 raw 自绘（LineState grapheme 退格+redraw_seq 宽度光标），一次 enter_raw 覆盖全程，T-16 五函数逐字节 IDENTICAL；评审 8 信号路径 termios 恢复实证、ESC 分读探针、宽字符光标插入实测。测量教训：汉字行比对以 raw 字节为权威（pyte 宽字符续格渲染空格）、termios 以子进程内 stty 为权威（master 端 tcgetattr 假阴性）
   - minor 挂账：raw 路径 type-ahead 二次消费只一层（连续两回合 busy 打字极端场景丢第二层）；raw_loop 与 vt_run_raw 双循环体需同步维护
 - [x] M0/M1/M2 完成，已推 GitHub；**M2 收官：blood-code 能干活**（51 测试绿，模型写 Lua 经 tools.* 桥读写文件/跑命令）

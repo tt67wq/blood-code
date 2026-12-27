@@ -135,6 +135,8 @@ test "vt wiring: real engine turn streams append-only lines + status into Stdio"
                 assert out.contains("⚙ codemode ✓ vt-e2e-ok\n")
                 assert out.contains("最终回答\n")
                 assert out.contains("[blood-code] context ")
+                // settings_for 无 context_window（0）→ 回退分母=budget（现行为）
+                assert out.contains(" / 128,000 tokens (")
                 assert out.contains("compact at 128,000\n")
                 // Warning 面为空（正常回合无警告）
                 let err = std.sys.Stdio.Capture.stderr_text()?
@@ -304,3 +306,38 @@ test "vt wiring: ev_of mirrors Thinking to vt.Ev" {
     assert k is vt.Ev.Thinking { text } && text == "思考流"
 }
 
+// ---- T-19 状态行真实窗口接线：settings.context_window → 分母 1M ----
+
+test "vt t19 wiring: settings context_window feeds status denominator (Capture face)" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc } {
+    provide { std.sys.Stdio.Capture } {
+        let port: u16 = 39852
+        let replies = [sse_reply([delta_chunk("窗口")], true)]
+        let td = std.r#test.TempDir.with_prefix("t19w1")?
+        defer td.close()?
+        let dir = td.join("w1")?
+        let t0 = turn_with_log(dir, "w1")?
+        let settings = config.Settings { provider: "fake", base_url: "http://127.0.0.1:${port}/v1", model: "fake-model", context_window: 1_000_000 }
+        let t = Turn { msg: "", settings: settings, home: t0.home, id: t0.id, dir: t0.dir, log: t0.log }
+        let messages = Vec.new<gateway.ChatMessage>()
+        messages.push(gateway.ChatMessage { role: "system", content: "sys" })
+        let src = std.tasks.CancelSource.new()
+        defer src.close()
+        scope {
+            let server = fork { fake_gateway(port, replies, src.token())? }
+            try {
+                vt_turn(mut t, mut messages, 128_000, "窗口多大", mut BusyKeys.cooked())
+                src.cancel()
+                let served = server.join()?
+                assert served == 1
+                let out = std.sys.Stdio.Capture.stdout_text()?
+                // 分母 = 真实窗口 1M；compact at = 真实触发预算 128,000（诚实显示）
+                assert out.contains(" / 1,000,000 tokens (")
+                assert out.contains("compact at 128,000\n")
+                let err = std.sys.Stdio.Capture.stderr_text()?
+                assert err.is_empty()
+            } catch { e => { src.cancel(); fail e } }
+        }
+    }
+    }
+}
