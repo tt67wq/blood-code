@@ -205,14 +205,14 @@ test "vt t17: byte wiring — hanzi + one 0x7f redraws exactly the surviving tex
     buf.push_str("你好")
     buf.push_byte(127)
     let evs = Editor.feed_bytes(mut ed, buf.view_of(), 1_000_000)
-    assert evs >= 3
+    // 决策数只计 Submit/Quit/Clear（Continue 不入队）；退格效果看文本
+    assert evs == 0
     let seq = Editor.redraw(ed).to_str()?
     assert seq.starts_with("\r> 你")
     assert seq.contains("\u{1b}[K")
     assert ed.line.input.text() == "你"
     // 再按一下删空
-    let evs2 = Editor.feed_bytes(mut ed, b"\x7f", 2_000_000)
-    assert evs2 >= 1
+    let _ = Editor.feed_bytes(mut ed, b"\x7f", 2_000_000)
     assert ed.line.input.text() == ""
 }
 
