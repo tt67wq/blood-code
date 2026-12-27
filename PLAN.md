@@ -37,7 +37,7 @@ Blood 版按 Blood 的习惯重新设计，模块划分、类型、行数都不�
 
 CLI 入口 → agent 循环（cli/engine.blood，TurnEvent 五形态+Thinking）→ gateway（pkg/http+SSE）；
 codemode 唯一模型工具（vendor/lua FFI）→ tools.* 桥 7 工具；session v2 JSONL crc32c 封帧；
-VT 纯终端交互（无参/make tui；全屏 TUI 方案已弃，代码不再演进）。配置 ~/.blood-code/settings.json（fx schema）。
+VT 纯终端交互（无参/make tui；全屏 TUI 代码已物理删除 @1cd1012）。配置 ~/.blood-code/settings.json（fx schema）。
 现成包：http+http.tls（HTTPS/SSE）、tui+terminal+ansi（输入解码/编辑器）、std.sys.Process、
 walk/fuzzy/diff/regex/syntax/md 按需。compactor/profiles/recovery 并入相邻模块不单独建包。
 
@@ -66,9 +66,8 @@ blood-code/
   PLAN.md  fixtures/  Makefile  bin/(gitignore)
   blood-code/            # workspace（workspace.blood 锁 toolchain + grants）
     lua/ config/ gateway/ session/ compactor/ bridge/
-    cli/                 # main/engine/vt/tui/resume/prompt/loop
+    cli/                 # main/engine/vt/resume/prompt/loop
     vt/                  # VT 纯终端面（LineState grapheme 编辑器/status_line/事件渲染）
-    ui/                  # 已弃全屏壳（仅存档，不再演进）
     spike_http/ spike_tui/   # M0 探路存档
 ```
 
@@ -86,10 +85,11 @@ blood-code/
 | T-17 中文退格 | 空闲输入 raw 自绘（grapheme 一下一簇），busy 路径零改动 | 152 |
 | T-19 状态行真窗口 | 分母=settings context_window（1M），compact at 恒显真实触发 budget；window 0 回退 | 157 |
 
-**M6 wave-1 进行中**：T-18 thinking 展示最小版（fx1，评审中）——reasoning/reasoning_content 双字段折叠、
---effort 旗标（settings reasoning_efforts 映射校验）、TurnEvent.Thinking **只展示不落盘不喂回**（用户确认；
-ProviderReplay 签名块回传不做，撞到再做）、VT 暗色流式行、空回复 Warning 只看 content。168 测试绿（待合 T-19 合流）。
-合并冲突预案：config/main.blood 2 hunk union 机械可解（T-19-review 预演实证）。
+**M6 wave-1 完成 ✅**（T-18 thinking 展示 + T-19 真实窗口，评审双 pass 合并；合流 173 测试绿）。
+T-18：reasoning/reasoning_content 双字段折叠、--effort 旗标（settings 映射校验）、TurnEvent.Thinking
+只展示不落盘不喂回（评审 adversarial：8400 字思考流+工具轮+压缩+resume 全零落盘零喂回、
+effort "" 请求体与 OLD 逐字节一致、只思考无正文仍空回复 Warning）。
+随后全屏后路物理删除（ui/ 包、cli/tui.blood、--full-tui、make full-tui/demo；144 测试绿，VT/汉字退格实测无回归）。
 
 收官门（未过）：双版本跑同一任务集，行为一致后 Blood 版转正。
 wave-2 候选（自用撞到再做）：blobs 外置、二进制回放缓存、JSONL 治理（见活页）、优雅中断、
@@ -159,7 +159,6 @@ M2 实现时按桥面实际能力裁剪，不引入未实现的工具名。
 - `rex window ls --json` 名字字段是 `label` 非 `title`
 
 活页：
-- [ ] T-18 thinking 展示：impl 验收过（conductor 真 pty：14 段暗色思考流、零 thinking 落盘、CRC 全过、--effort turbo exit 2），评审在跑（含 merge main 解 T-19 冲突前置）
 - [ ] 双版本同任务集对照 → 转正（M5 收官门，10 任务集 conductor 拟）
 - [ ] 超长 JSONL 治理（SSD 紧缺，撞到体积痛点再启动）：首选闲置 N 天 zstd 归档（resume 透明解压）；次选换代截断（风险高需回放护住）；红线=log.jsonl 权威只追加、派生物可重建；动手前先 du 找大头
-- [ ] minor 挂账汇总：raw type-ahead 二次消费只一层（连续两 busy 回合打字丢第二层）；raw_loop/vt_run_raw 双循环体需同步；硬路径 Warning 归因保守超集；safe_cover_before 冗余防线可留可删；lint 既有 5 条 T-16/T-17 遗留 advice
+- [ ] minor 挂账汇总：raw type-ahead 二次消费只一层（连续两 busy 回合打字丢第二层）；raw_loop/vt_run_raw 双循环体需同步；硬路径 Warning 归因保守超集；safe_cover_before 冗余防线可留可删
