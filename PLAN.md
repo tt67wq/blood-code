@@ -110,6 +110,9 @@ NestedCall{name,args,ok,ms} 与 ms（std.perf.now_ns），vt.Ev 镜像同步扩�
 T-34 codemode 左侧竖线卡片（方案 A，201 测试绿）：ToolStart 出 ╭─ 头部 + │ 脚本预览（10 行），
 ToolDone 出 │ 嵌套调用行（绿✓/红✗、粗体名、暗色耗时）+ │ 输出预览（5 行）+ ╰─ Took 尾部；
 头尾 visible 宽 40 列、加 dim 色；同名 ANSI 常量 DIM/RESET/BOLD/GREEN/RED 在 vt/main.blood。
+T-35 流式 Markdown 渲染（方案 A 最小版，213 测试绿）：vt/markdown.blood 新 MarkdownStream
+（按行缓冲、跨 chunk 保持 ``` 围栏）；标题加粗、**粗**/*斜*、`code` cyan、[text](url)→text (url)；
+围栏内原样 dim；cli/vt.blood 的 vt_turn 事件回调接 md.feed，非 Delta 事件前与回合收尾 flush。
 wave-2 候选（自用撞到再做）：blobs 外置、二进制回放缓存、JSONL 治理、
 fx 31% 比例压缩策略对齐、网关 /models 能力查询。
 
