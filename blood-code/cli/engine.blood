@@ -29,6 +29,34 @@ pub struct TurnOutcome {
     pub cancelled: bool = false,
 }
 
+/// T-23: one byte into the watch pipe = interrupt the running Lua script.
+/// Idempotent per turn; a broken pipe (hook already gone) is silently fine.
+fn fire_interrupt(fd: i32, mut fired: bool) needs { std.os.Libc } {
+    if fired || fd < 0 { return }
+    fired = true
+    let _ = try { std.os.Libc.write(fd, b"x")? } catch { std.os.Errno { .. } => 0i64 }
+}
+
+/// T-23 bridge task body: while the turn runs, poll the cancel token every
+/// 20ms; on cancel write one byte into the watch pipe so the Lua count hook
+/// unwinds a running script (no events fire during tool execution — this
+/// task is the only thing awake). Exits on stop, on fire, or with no face.
+fn token_pipe_bridge(cancel: Option<std.tasks.CancelToken>, stop: std.tasks.CancelToken, fd: i32)
+    needs { std.tasks.Tasks, std.os.Libc }
+{
+    if fd < 0 { return }
+    loop {
+        if stop.is_cancelled() { return }
+        if cancel is .Some(tok) {
+            if tok.is_cancelled() {
+                let _ = try { std.os.Libc.write(fd, b"x")? } catch { std.os.Errno { .. } => 0i64 }
+                return
+            }
+        } else { return }
+        let _ = try { std.tasks.sleep(std.time.millis(20))? } catch { std.tasks.Cancelled { .. } => return }
+    }
+}
+
 /// maybe_compact 的收尾形态（T-14）：summary_failed 表示本轮触发过压缩但摘要失败
 /// （已按第一层语义警告继续）；此后主请求若真溢出（400/空回复）走硬失败收尾。
 @derive(Copy)
@@ -46,7 +74,7 @@ struct CompactOutcome {
 /// T-14 硬路径：摘要失败后主请求真溢出 → Warning 说明原因 + done=false/hit_limit=false
 /// （round_status=1）收尾，不重试；fails 集不变，前端无需感知新错误形态。
 pub fn run_turn(settings: config.Settings, mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, cancel: Option<std.tasks.CancelToken>, on_event: TurnEvent -> ()) -> TurnOutcome
-    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, lua.LuaC, std.Unsafe, std.mem.Arena, GatewayConsole, std.tasks.Tasks }
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, lua.LuaC, std.Unsafe, std.mem.Arena, GatewayConsole, std.tasks.Tasks, std.sys.ProcSys, std.os.Libc }
     fails { std.sys.IoError, std.Malformed, http.ClientError }
 {
     let final_text = ""
@@ -64,12 +92,38 @@ pub fn run_turn(settings: config.Settings, mut t: Turn, mut messages: Vec<gatewa
     let failure_keys = Vec.new<str>()
     let failure_counts = Vec.new<u64>()
     let malformed_streak: u64 = 0
+    // T-23: tool-execution interrupt. A pipe bridges the cancel token to the
+    // Lua count hook (fx_hook.c): pumping cancel writes one byte, the hook
+    // reads it and unwinds the script. -1 = no cancel face, old path exact.
+    let watch = std.sys.PipePair { read: -1, write: -1 }
+    if cancel is .Some(_) {
+        let _ = try { std.sys.ProcSys.pipe(mut watch)? } catch { std.os.Errno { .. } => -1i32 }
+    }
+    let watch_r = std.os.from_raw(watch.read)
+    defer std.sys.close_quiet(move watch_r)
+    let watch_w = std.os.from_raw(watch.write)
+    defer std.sys.close_quiet(move watch_w)
+    let interrupt_fired = false
+    // Bridge task: token cancel -> pipe byte while a script blocks the fiber.
+    // defer order (LIFO): stop cancel -> join -> stop close -> pipe close.
+    let stop_src = std.tasks.CancelSource.new()
+    defer stop_src.close()
+    scope {
+    let bridge = fork { token_pipe_bridge(cancel, stop_src.token(), watch.write) }
+    defer bridge.join_ok()
+    defer stop_src.cancel()
     loop {
         if guard_n != 0 || guard_malformed != 0 { break }
         if cap != 0 && round >= cap { break }
         // T-22: Ctrl+C/Ctrl+D between rounds stops before the next request.
         if cancel is .Some(tok) {
-            if tok.is_cancelled() { cancelled = true; done = true; hit_limit = false; break }
+            if tok.is_cancelled() {
+                fire_interrupt(watch.write, mut interrupt_fired)
+                cancelled = true
+                done = true
+                hit_limit = false
+                break
+            }
         }
         round = round + 1
         let c = maybe_compact(mut t, mut messages, settings, budget, on_event)?
@@ -125,11 +179,21 @@ pub fn run_turn(settings: config.Settings, mut t: Turn, mut messages: Vec<gatewa
             // T-22: interrupt between tool calls stops the batch; frames already
             // written stay on disk, the turn ends clean below.
             if cancel is .Some(tok) {
-                if tok.is_cancelled() { cancelled = true; break }
+                if tok.is_cancelled() {
+                    fire_interrupt(watch.write, mut interrupt_fired)
+                    cancelled = true
+                    break
+                }
             }
             round_calls = round_calls + 1
             on_event(.ToolStart { name: call.name.clone(), id: call.id.clone() })
-            let run = run_tool_call(call)
+            let run = run_tool_call(call, watch.read)
+            // T-23: the script died on the watch fd: record the interrupt as a
+            // tool result (frames stay complete), then end the turn clean.
+            if run.interrupted {
+                fire_interrupt(watch.write, mut interrupt_fired)
+                cancelled = true
+            }
             if run.malformed { round_malformed = round_malformed + 1 }
             let result = run.result.clone()
             let guided = result.clone()
@@ -162,6 +226,7 @@ pub fn run_turn(settings: config.Settings, mut t: Turn, mut messages: Vec<gatewa
             on_event(.ToolDone { id: call.id.clone(), result: guided.clone() })
             messages.push(gateway.ChatMessage { role: "tool", content: guided.clone(), tool_call_id: call.id.clone() })
             t.log.append_tool_result(t.turn, call.id, guided)?
+            if cancelled { break }
         }
         if cancelled {
             done = true
@@ -198,6 +263,7 @@ pub fn run_turn(settings: config.Settings, mut t: Turn, mut messages: Vec<gatewa
     }
     // mut 形参不能 move-out（T-9 [T] 教训）：outcome 拿 clone，调用方原 messages 保持可用
     return TurnOutcome { final_text: final_text, done: done, hit_limit: hit_limit, messages: messages.clone(), cancelled: cancelled }
+    }
 }
 
 /// Compaction before a request: plan -> Chinese summary via gateway.chat
@@ -389,15 +455,15 @@ fn covers_ok(frames: [session.Frame], at: u64) -> bool {
 /// Execute one codemode tool_call: parse the script, run the sandbox with the
 /// real bridge, and shape the tool result. Every failure becomes result text
 /// (never a loop abort), so the model sees it and can retry.
-fn run_tool_call(call: view gateway.ToolCall) -> ToolRun
+fn run_tool_call(call: view gateway.ToolCall, watch_fd: i32) -> ToolRun
     needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Poll, http.Tls, http.HostLookup, lua.LuaC, std.Unsafe, std.mem.Arena }
 {
     if call.name != "codemode" {
         return ToolRun { result: "unknown tool: ${call.name} (only codemode exists)", failed: true, malformed: true }
     }
     let script = try { script_of(call.arguments)? } catch { BadScript { why } => return ToolRun { result: "bad tool_call: ${why}", failed: true, malformed: true } }
-    let r = lua.run_with(script, { name, args => bridge.dispatch(name, args) })
-    return ToolRun { result: sandbox_result(r), failed: !r.ok, malformed: false }
+    let r = lua.run_with_watch(script, watch_fd, { name, args => bridge.dispatch(name, args) })
+    return ToolRun { result: sandbox_result(r), failed: !r.ok, malformed: false, interrupted: r.interrupted }
 }
 
 /// One tool execution: model-visible result plus failure classification for
@@ -407,6 +473,8 @@ struct ToolRun {
     failed: bool,
     /// arguments were not valid codemode JSON (BadScript / unknown tool)
     malformed: bool,
+    /// T-23: user interrupt killed the script mid-run (not a script bug).
+    interrupted: bool = false,
 }
 
 /// fx IdenticalFailureEscalationState: same call (name+arguments) failing

@@ -103,7 +103,17 @@ T-22 优雅中断 ✅（153 测试绿，真网关 pty 实测 Ctrl-C/Ctrl-D 流�
 optional CancelToken 贯穿 gateway→engine→VT；vt_turn 每回合一个 CancelSource，busy 泵读到
 Ctrl-C/Ctrl-D 即 cancel()，平台 next_sse_with_cancel 把沉默流的 poll 切成 50ms 片每片查 cancel，
 故流沉默期也能醒。中断=干净收尾（done=true/exit 0 + 专属 Warning），区别于网关失败；部分帧照落盘。
-对齐 fx requestTurnCancel。工具执行期（Lua sandbox）中断未做（lua_sethook 现成但沙箱无 interrupt 面，shortcut 已注）。
+对齐 fx requestTurnCancel。
+
+T-23 工具执行期中断 ✅（158 测试绿，真网关 pty 实测死循环脚本中 Ctrl-C/Ctrl-D 即停、exit 0、
+tool_result 帧记 "script interrupted"、CRC 全过）：lua/c/fx_hook.c 一个 C count hook
+（lua_sethook 每 65536 条 VM 指令非阻塞 read watch fd，可读即 luaL_error 解栈；Blood 存储闭包
+不能捕获故 hook 落 C）；engine run_turn 开 pipe + fork token_pipe_bridge 任务（20ms 轮询
+cancel token，取消即写一字节——脚本执行期没有事件回调，桥任务是唯一醒着的泵）；
+lua.run_with_watch(script, watch_fd, call) 为沙箱中断面，fd<0 = 旧路径逐字节不变。
+RunResult.interrupted 区分用户中断与脚本 bug；中断帧照落盘后干净收尾。
+已知限制（shortcut 已注）：tools.call 阻塞在桥内（如 run_command 等子进程）时 hook 不触发——
+中断在脚本回到 Lua VM 后才生效；桥内 kill 需给 7 工具各自铺 cancel 面，自用撞到再做。
 wave-2 候选（自用撞到再做）：blobs 外置、二进制回放缓存、JSONL 治理（见活页）、
 fx 31% 比例压缩策略对齐（现固定预算 128k，compact at 显示差异是策略不同非 bug）、网关 /models 能力查询（现读 settings metadata）。
 

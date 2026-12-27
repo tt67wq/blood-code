@@ -9,6 +9,9 @@ pub struct Bridge {
 
 pub struct RunResult {
     pub ok: bool,
+    /// T-23: watch fd fired mid-script (user Ctrl+C/Ctrl+D); error carries
+    /// "script interrupted". Distinct from a script bug.
+    pub interrupted: bool = false,
     /// Lines accumulated by text(s) inside the script, joined by newlines.
     pub text_output: str,
     /// Lua error message when ok=false.
@@ -24,7 +27,6 @@ pub struct RunResult {
 /// coroutine and the Blood driver resumes it with bridge.call's JSON result.
 /// The prelude compiles the user chunk (mode "t" refuses bytecode) before
 /// nil-ing the loaders, and mirrors output through __fx_text/__fx_stored.
-/// shortcut: 无硬超时, M4 上 interrupt (Zig host uses a lua_sethook deadline).
 /// shortcut: store/load 是每次 run 新建的内存 map, 跨 run 持久化 M4 再做.
 /// shortcut: searchTools/describeTool 不做, M2 工具面只有固定名, M4 再上发现.
 priv const PRELUDE: str = r#"local builtin_load = load
@@ -313,7 +315,7 @@ priv fn read_mirror(l: std.ffi.Ptr<u8>, name: std.ffi.CStr, fallback: str) -> st
 /// never leak between runs (Zig host parity).
 pub fn run(script: str, bridge: Bridge) -> RunResult needs { LuaC, std.Unsafe, std.mem.Arena } {
     let call = bridge.call
-    run_with(script, { name, args => call(name, args) })
+    run_with_watch(script, -1, { name, args => call(name, args) })
 }
 
 /// Same as run, but the bridge call arrives as a second-class callback: an
@@ -324,12 +326,28 @@ pub fn run(script: str, bridge: Bridge) -> RunResult needs { LuaC, std.Unsafe, s
 pub fn run_with(script: str, call: (str, str) -> str) -> RunResult
     needs { LuaC, std.Unsafe, std.mem.Arena }
 {
+    run_with_watch(script, -1, { name, args => call(name, args) })
+}
+
+/// T-23: run_with plus a watch fd. A C count hook (fx_hook.c, lua_sethook
+/// every 65536 VM instructions) polls the fd nonblocking; a readable fd
+/// (interrupt byte, or EOF when the writer closes) raises "script
+/// interrupted" inside Lua and unwinds the script. fd < 0 = hook off,
+/// byte-identical to the old path. The fd is borrowed for the whole run.
+/// shortcut: hook 只在 Lua VM 跑时触发, tools.call 阻塞在桥内(子进程等)时
+/// 中断要等回到 VM 才生效; 桥内 kill 需给 7 工具铺 cancel 面, 撞到再做.
+@inline
+pub fn run_with_watch(script: str, watch_fd: i32, call: (str, str) -> str) -> RunResult
+    needs { LuaC, std.Unsafe, std.mem.Arena }
+{
     let state = LuaC.newstate()
     let .Some(l) = state else {
         return RunResult { ok: false, text_output: "", error: "lua state allocation failed", stored: "{}" }
     }
     defer LuaC.close(l)
     open_safe_libs(l)
+    LuaC.hook_install(l, watch_fd)
+    defer LuaC.hook_install(l, -1)
     // The script source travels as a global so the prelude stays a
     // compile-time constant (no interpolation into Lua source).
     LuaC.pushlstring(l, script)
@@ -365,7 +383,7 @@ pub fn run_with(script: str, call: (str, str) -> str) -> RunResult
     let stored = read_mirror(l, c"__fx_stored", "{}")
     if status != 0 {
         let msg = error_message(co)
-        return RunResult { ok: false, text_output: text_output, error: msg, stored: stored }
+        return RunResult { ok: false, text_output: text_output, error: msg, stored: stored, interrupted: msg.contains("script interrupted") }
     }
     return RunResult { ok: true, text_output: text_output, error: "", stored: stored }
 }

@@ -2,7 +2,7 @@ Package {
     name: "lua"
     version: "0.1.0"
     ffi: Ffi {
-        symbols: ["lua_*", "luaL_*", "luaopen_*", "@indirect", "@c_symbol"]
+        symbols: ["lua_*", "luaL_*", "luaopen_*", "fx_hook_*", "@indirect", "@c_symbol"]
         common: Link {
             c_sources: [
                 "c/lapi.c", "c/lauxlib.c", "c/lbaselib.c", "c/lcode.c", "c/lcorolib.c",
@@ -11,7 +11,7 @@ Package {
                 "c/lmathlib.c", "c/lmem.c", "c/loadlib.c", "c/lobject.c", "c/lopcodes.c",
                 "c/loslib.c", "c/lparser.c", "c/lstate.c", "c/lstring.c", "c/lstrlib.c",
                 "c/ltable.c", "c/ltablib.c", "c/ltm.c", "c/lundump.c", "c/lutf8lib.c",
-                "c/lvm.c", "c/lzio.c",
+                "c/lvm.c", "c/lzio.c", "c/fx_hook.c",
             ]
             include_dirs: ["c"]
             c_flags: ["-DLUA_USE_POSIX"]

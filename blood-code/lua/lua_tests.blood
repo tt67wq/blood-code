@@ -153,3 +153,78 @@ text("dump nil")
     }
 }
 
+/// T-23 test face: stored Bridge + watch fd (no capturing closure needed).
+fn run_watch(script: str, bridge: Bridge, watch_fd: i32) -> RunResult needs { LuaC, std.Unsafe, std.mem.Arena } {
+    let call = bridge.call
+    run_with_watch(script, watch_fd, { name, args => call(name, args) })
+}
+
+/// pipe pair for watch-fd tests; both ends returned raw (caller closes).
+fn watch_pipe() -> std.sys.PipePair needs { std.sys.ProcSys } fails { std.os.Errno } {
+    let fds = std.sys.PipePair { read: -1, write: -1 }
+    let _ = std.sys.ProcSys.pipe(mut fds)?
+    return fds
+}
+
+// ---- T-23: 工具执行期中断（watch fd + lua_sethook count hook）----
+
+test "t23: pre-set watch fd aborts a cpu-bound script with interrupted flag" {
+    provide { LuaC, std.Unsafe, std.mem.Arena, std.os.Libc, std.sys.ProcSys } {
+        let fds = watch_pipe()?
+        let rfd = std.os.from_raw(fds.read)
+        defer std.os.close(move rfd)?
+        let wfd = std.os.from_raw(fds.write)
+        defer std.os.close(move wfd)?
+        // 先写一个字节：hook 第一次触发即读到 → 立即中断
+        assert std.os.Libc.write(fds.write, b"x")? == 1
+        let r = run_watch("while true do end", Bridge { call: fake_bridge }, fds.read)
+        assert !r.ok
+        assert r.interrupted
+        assert r.error.contains("interrupted")
+    }
+}
+
+test "t23: quiet watch fd lets a normal script finish untouched" {
+    provide { LuaC, std.Unsafe, std.mem.Arena, std.os.Libc, std.sys.ProcSys } {
+        let fds = watch_pipe()?
+        let rfd = std.os.from_raw(fds.read)
+        defer std.os.close(move rfd)?
+        let wfd = std.os.from_raw(fds.write)
+        defer std.os.close(move wfd)?
+        let r = run_watch("text('calm') return 1", Bridge { call: fake_bridge }, fds.read)
+        assert r.ok
+        assert !r.interrupted
+        assert r.text_output == "calm"
+    }
+}
+
+test "t23: byte arriving mid-loop interrupts; partial text survives" {
+    provide { LuaC, std.Unsafe, std.mem.Arena, std.os.Libc, std.sys.ProcSys, std.tasks.PoolTasks } {
+        let fds = watch_pipe()?
+        let rfd = std.os.from_raw(fds.read)
+        defer std.os.close(move rfd)?
+        let wfd = std.os.from_raw(fds.write)
+        defer std.os.close(move wfd)?
+        scope {
+            // 兄弟任务 60ms 后写字节 = 用户此刻按下 Ctrl+C
+            let poker = fork {
+                let _ = try { std.tasks.sleep(std.time.millis(60))? } catch { std.tasks.Cancelled { .. } => () }
+                let _ = std.os.Libc.write(fds.write, b"x") ?? 0
+            }
+            let r = run_watch("text('before') while true do end", Bridge { call: fake_bridge }, fds.read)
+            poker.join_ok()
+            assert !r.ok
+            assert r.interrupted
+            assert r.text_output == "before"
+        }
+    }
+}
+
+test "t23: -1 watch fd keeps the exact old behavior" {
+    provide { LuaC, std.Unsafe, std.mem.Arena, std.os.Libc } {
+        let r = run_watch("text('old') return 7", Bridge { call: fake_bridge }, -1)
+        assert r.ok
+        assert !r.interrupted
+        assert r.text_output == "old"
+    }
+}

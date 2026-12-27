@@ -35,4 +35,6 @@ pub extern service LuaC {
     @c_symbol("luaopen_math") fn open_math() -> std.ffi.CFn<fn(std.ffi.Ptr<u8>) -> i32>;
     @c_symbol("luaopen_utf8") fn open_utf8() -> std.ffi.CFn<fn(std.ffi.Ptr<u8>) -> i32>;
     @c_symbol("luaopen_coroutine") fn open_coroutine() -> std.ffi.CFn<fn(std.ffi.Ptr<u8>) -> i32>;
+    /// T-23: install (fd>=0) / remove (fd<0) the watch-fd interrupt hook.
+    fn hook_install(l: std.ffi.Ptr<u8>, fd: i32) = "fx_hook_install";
 }

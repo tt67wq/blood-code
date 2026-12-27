@@ -100,7 +100,7 @@ test "vt wiring: hist_of converts gateway messages for prefill" {
 // cooked_loop 的提交回调换成真 vt_turn：Delta/⚙ 行/状态行全走 Stdio.Capture。
 
 test "vt wiring: real engine turn streams append-only lines + status into Stdio" {
-    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc } {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
     provide { std.sys.Stdio.Capture } {
         let port: u16 = 39851
         let script_args = "{\"script\": \"text(\\\"vt-e2e-ok\\\")\"}"
@@ -303,7 +303,7 @@ test "vt wiring: ev_of mirrors Thinking to vt.Ev" {
 // ---- T-19 状态行真实窗口接线：settings.context_window → 分母 1M ----
 
 test "vt t19 wiring: settings context_window feeds status denominator (Capture face)" {
-    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc } {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
     provide { std.sys.Stdio.Capture } {
         let port: u16 = 39852
         let replies = [sse_reply([delta_chunk("窗口")], true)]

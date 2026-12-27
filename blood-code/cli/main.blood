@@ -80,7 +80,7 @@ pub fn prepare_turn(args: [str]) -> Turn
 /// Every round is persisted: assistant tool_calls frames, tool_result frames,
 /// and the final assistant text frame (T-8; the M2 two-frame shortcut is gone).
 pub fn ask(args: [str]) -> u8
-    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, std.sys.Random, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.Tasks }
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, std.sys.Random, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.Tasks, std.sys.ProcSys, std.os.Libc }
     fails { NoMessage, config.MissingSettings, config.BadSettings, std.sys.IoError, std.Malformed, std.json.Bad, http.ClientError }
 {
     let t = prepare_turn(args)?
@@ -93,7 +93,7 @@ pub fn ask(args: [str]) -> u8
 /// Resume: crc-verified reopen, prior history ahead of the new user message,
 /// turn number continued; this turn's user/tool/assistant frames all persist.
 pub fn ask_resume(id: str, args: [str]) -> u8
-    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, std.sys.Random, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.Tasks }
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, std.sys.Random, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.Tasks, std.sys.ProcSys, std.os.Libc }
     fails { NoMessage, BadArgs, config.MissingSettings, config.BadSettings, std.sys.IoError, std.Malformed, std.json.Bad, http.ClientError, session.BadLine }
 {
     let t = prepare_resume(id, args)?
@@ -110,7 +110,7 @@ pub fn ask_resume(id: str, args: [str]) -> u8
 /// Delta→write_out（逐字节保留 M3 流式形态），Warning→eprintln；收尾换行在返回后补。
 /// ToolStart/ToolDone/Compacted 在 stdout 前端不打印（M3 就不打印），T-12 TUI 才消费。
 fn stdout_turn(mut t: Turn, mut messages: Vec<gateway.ChatMessage>) -> u8
-    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, std.sys.Random, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.Tasks }
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, std.sys.Random, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.Tasks, std.sys.ProcSys, std.os.Libc }
     fails { std.sys.IoError, std.Malformed, http.ClientError }
 {
     // Test-only budget injection for e2e (T-10); the constant stays untouched.
@@ -205,7 +205,7 @@ fn os_name() -> str {
 
 /// argv -> mode: plain message asks fresh, --resume continues, --list lists.
 fn dispatch(args: [str]) -> u8
-    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, std.sys.Random, lua.LuaC, std.Unsafe, std.mem.Arena, std.os.Libc, std.os.ExitCleanup, std.tasks.Tasks }
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, std.sys.Random, lua.LuaC, std.Unsafe, std.mem.Arena, std.os.Libc, std.os.ExitCleanup, std.tasks.Tasks, std.sys.ProcSys }
     fails { NoMessage, BadArgs, config.MissingSettings, config.BadSettings, std.sys.IoError, std.Malformed, std.json.Bad, http.ClientError, session.BadLine }
 {
     let a = parse_args(args)?
@@ -228,7 +228,7 @@ fn dispatch(args: [str]) -> u8
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.os.Libc, std.os.ExitCleanup, std.tasks.PoolTasks } {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.os.Libc, std.os.ExitCleanup, std.tasks.PoolTasks, std.sys.ProcSys } {
         try { dispatch(std.os.args())? } catch {
             NoMessage {} => {
                 std.sys.Stdio.eprintln("usage: blood-code [\"一句话\" | --resume <id> [\"一句话\"] | --list | --tui [--resume <id>]] [--effort <level>] (interactive needs a terminal)")
