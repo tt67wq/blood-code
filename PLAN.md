@@ -122,6 +122,13 @@ quit/type-ahead，主纤维阻塞也能醒）；② bridge.dispatch_cancel 给 r
 ③ ESC 加入中断键（busy ESC=quit_pending 同 Ctrl+C；scan_quit 末尾孤立 ESC=中断，转义序列不误伤）。
 线性契约坑（§8 已钉）：Sink 进 fork 要在 job 内 ch.sink()；收尾用 release 非 close（close 后
 into_vec 拿不到尾字节）；try_send 的 Result 必须 match 消费。
+
+T-25 ESC 真机补洞 ✅（164 测试绿）：T-24 的 ESC 只认「末尾孤立 0x1b」，但 enter_seq 开了 kitty
+键盘协议（CSI >1u），Ghostty 按 ESC 实际发 `ESC[27u`——被当转义序列整段放行，永远不触发中断。
+修复：vt.esc_interrupt 识别孤立 ESC、ESC+普通字节（Alt 组合）、kitty `27u`/`27;…u`/`27:…u` 三形态；
+真序列（方向键/鼠标/paste）不误伤；未完成 CSI 等下一片补全；scan_quit 触发后 strip_esc 剥 ESC 键
+本体保留 type-ahead。真网关 pty（TERM=xterm-ghostty）：kitty 形态 ESC 流中 0.63s 停、孤立 ESC
+0.62s 停，均 exit 0。教训：**测中断键要用真终端的编码形态，pty 直写裸字节测不出协议差异**。
 wave-2 候选（自用撞到再做）：blobs 外置、二进制回放缓存、JSONL 治理（见活页）、
 fx 31% 比例压缩策略对齐（现固定预算 128k，compact at 显示差异是策略不同非 bug）、网关 /models 能力查询（现读 settings metadata）。
 

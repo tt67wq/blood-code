@@ -336,6 +336,34 @@ test "vt t19 wiring: settings context_window feeds status denominator (Capture f
     }
 }
 
+test "vt t25 wiring: esc_interrupt recognizes lone ESC, kitty CSI-u ESC, spares real sequences" {
+    assert esc_interrupt([27u8])
+    assert esc_interrupt([97u8, 27u8])
+    // kitty 协议编码的 ESC 键（Ghostty 开 CSI u 后的真实形态 ESC[27u）
+    assert esc_interrupt([27u8, 91u8, 50u8, 55u8, 117u8])
+    assert esc_interrupt([27u8, 91u8, 50u8, 55u8, 59u8, 49u8, 117u8])
+    assert esc_interrupt([27u8, 91u8, 50u8, 55u8, 58u8, 49u8, 117u8])
+    // 真转义序列不算
+    assert !esc_interrupt([27u8, 91u8, 65u8])
+    assert !esc_interrupt([27u8, 79u8, 65u8])
+    assert !esc_interrupt([27u8, 91u8, 50u8, 48u8, 48u8, 126u8])
+    assert !esc_interrupt([27u8, 91u8, 77u8, 32u8, 40u8, 50u8])
+    // 未完成 CSI 先不算（等下一片补全）
+    assert !esc_interrupt([27u8, 91u8, 50u8])
+}
+
+test "vt t25 wiring: scan_quit fires on kitty-encoded ESC and strips it from type-ahead" {
+    let bs = std.bytes.Bytes.new()
+    bs.push_bytes(b"hi\x1b[27u")
+    assert scan_quit(mut bs)
+    assert bs.to_str()? == "hi"
+    // 方向键序列不触发也不被剥
+    let seq = std.bytes.Bytes.new()
+    seq.push_bytes(b"\x1b[A")
+    assert !scan_quit(mut seq)
+    assert seq.to_str()? == "\x1b[A"
+}
+
 test "vt t24 wiring: scan_quit treats a lone ESC byte as interrupt, keeps ESC sequences" {
     let esc = std.bytes.Bytes.new()
     esc.push_bytes(b"ab\x1b")
