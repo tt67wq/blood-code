@@ -146,6 +146,12 @@ resolve_effort/effort_levels），cli/vt.blood dispatch_slash 提交点拦截（
 （maybe_compact 加 force 参数，唯一 engine 授权改动）；/effort 改 t.settings.effort 仅会话内；/reset 只留 system；
 /new 新 id 新日志。pty 实测 /help /status /effort /effort bogus /nope /quit 全过 exit 0。
 教训：conductor 写 manifest ownership 必须纯路径，带括号注释会让 jev precheck 前缀匹配失败（T-27b 卡过一轮）。
+T-28 slash 自动补全 ✅（188 测试绿）：提示符里 Tab 补全命令名——前缀匹配（大小写不敏感）、
+唯一匹配直填、多匹配连续 Tab 在原前缀上轮换、带参命令（/effort）尾加空格；命令后已有参数
+（"/effort "）不再补。cli/slash.blood 新增 complete_prefix/complete_count/complete_command/
+completable_commands；vt Edit 加 Complete（空闲 Tab → Complete，busy 吞掉）；vt_run_raw 用
+complete_origin 记住首按前的前缀实现轮换，新键入/提交/清行重置。pty 实测 /he→/help、/ef→
+"/effort "、/q→/quit exit 0、/c 两按轮换 clear/compact。
 wave-2 候选（自用撞到再做）：blobs 外置、二进制回放缓存、JSONL 治理（见活页）、
 fx 31% 比例压缩策略对齐（现固定预算 128k，compact at 显示差异是策略不同非 bug）、网关 /models 能力查询（现读 settings metadata）。
 
