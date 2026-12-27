@@ -97,6 +97,9 @@ bug（closed）：ISSUE-2 resume 回放历史时 Markdown 渲染丢失（T-45 �
 - codemode 预算头是 Lua `-- @options:`；macOS 无 timeout 命令（python subprocess 包超时）
 - `rex window ls --json` 字段是 `label`；skill 发现只认 4 根（.claude/.agents skills）
 
+功能 plan（待排期）：
+- T-46 rex 状态上报（OSC 7501）：对齐 fx `src/ui/terminal/program_status.zig`。`\x1b]7501;state=working:app=blood-code\x1b\\` / `state=done` / `state=error` / `state=idle`；退出或挂起写 `state=clear`。每回合开始 working、成功 done、失败 error、中断 idle；去重只写变化；base64 msg 仅 blocked（blood-code 无阻塞态，暂不发）。越过非支持终端无副作用。
+
 活页（未做）：
 - [ ] 双版本同任务集对照 → 转正（M5 收官门）
 - [ ] 超长 JSONL 治理（SSD 紧张时再做）：闲置 N 天 zstd 归档（resume 透明解压）；红线=log.jsonl 只追加、派生物可重建
