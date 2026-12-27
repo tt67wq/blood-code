@@ -253,6 +253,59 @@ test "vt t17 wiring: mode choice — tty picks raw self-drawn, non-tty/piped kee
 }
 
 
+// ---- T-18: --effort 解析 + Thinking 镜像 ----
+
+test "vt wiring: parse_args accepts --effort in ask/resume/vt/tui modes" {
+    let a = parse_args(["--effort", "high", "一句话"])?
+    assert a.mode == "ask" && a.message == "一句话" && a.effort == "high"
+    let b = parse_args(["--effort", "high", "--resume", "abc", "一句话"])?
+    assert b.mode == "resume" && b.id == "abc" && b.message == "一句话" && b.effort == "high"
+    let c = parse_args(["--tui", "--effort", "xhigh"])?
+    assert c.mode == "vt" && c.effort == "xhigh"
+    let d = parse_args(["--tui", "--resume", "abc", "--effort", "high"])?
+    assert d.mode == "vt" && d.id == "abc" && d.effort == "high"
+    let e = parse_args(["--full-tui", "--effort", "low"])?
+    assert e.mode == "tui" && e.effort == "low"
+    let f = parse_args(["--resume", "abc", "--effort", "high"])?
+    assert f.mode == "vt" && f.id == "abc" && f.effort == "high"
+    let g = parse_args(["--effort", "high"])?
+    assert g.mode == "vt" && g.effort == "high"
+    // 无旗标：effort 默认 ""
+    assert parse_args(["一句话"])? .effort == ""
+    // 悬空 --effort / 重复旗标 BadArgs
+    let bad = try { let _ = parse_args(["--effort"])?
+        ""
+    } catch { BadArgs { why } => why }
+    assert !bad.is_empty()
+    let bad2 = try { let _ = parse_args(["--effort", "high", "--effort", "low", "q"])?
+        ""
+    } catch { BadArgs { why } => why }
+    assert !bad2.is_empty()
+}
+
+test "vt wiring: check_effort validates levels against the settings mapping" {
+    let m = Map.new<str, str>()
+    m.insert("high", "high")
+    // "" 直通（不上 wire）
+    assert check_effort("", m)? == ""
+    assert check_effort("high", m)? == "high"
+    // 映射里没有的 level BadArgs
+    let why = try { let _ = check_effort("turbo", m)?
+        ""
+    } catch { BadArgs { why } => why }
+    assert why.contains("turbo")
+    // settings 无映射时任何 --effort BadArgs
+    let why2 = try { let _ = check_effort("high", Map.new<str, str>())?
+        ""
+    } catch { BadArgs { why } => why }
+    assert !why2.is_empty()
+}
+
+test "vt wiring: ev_of mirrors Thinking to vt.Ev" {
+    let k = ev_of(TurnEvent.Thinking { text: "思考流" })
+    assert k is vt.Ev.Thinking { text } && text == "思考流"
+}
+
 // ---- T-19 状态行真实窗口接线：settings.context_window → 分母 1M ----
 
 test "vt t19 wiring: settings context_window feeds status denominator (Capture face)" {

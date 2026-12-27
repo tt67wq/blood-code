@@ -19,6 +19,7 @@ pub fn interactive_ok() -> bool needs { std.sys.Stdio } {
 pub fn ev_of(ev: view TurnEvent) -> vt.Ev {
     return match ev {
         .Delta { text } => vt.Ev.Delta { text: text.clone() },
+        .Thinking { text } => vt.Ev.Thinking { text: text.clone() },
         .ToolStart { name, id } => vt.Ev.ToolStart { name: name.clone(), id: id.clone() },
         .ToolDone { id, result } => vt.Ev.ToolDone { id: id.clone(), result: result.clone() },
         .Compacted { summary } => vt.Ev.Compacted { summary: summary.clone() },

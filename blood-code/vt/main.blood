@@ -67,6 +67,8 @@ pub fn classify_line(raw: str) -> InputLine {
 /// 引擎事件镜像（与 cli.TurnEvent 一一对应；vt 不依赖 cli）。
 pub enum Ev {
     Delta { text: str },
+    /// T-18 思考增量（暗色展示，不落盘）
+    Thinking { text: str },
     ToolStart { name: str, id: str },
     ToolDone { id: str, result: str },
     Compacted { summary: str },
@@ -174,6 +176,13 @@ pub fn event_lines(ev: view Ev) -> Vec<Line> {
     let out = Vec.new<Line>()
     match ev {
         .Delta { text } => out.push(Line { text: text.clone(), err: false }),
+        // T-18: 思考增量暗色直出（每段独立包 \x1b[2m…\x1b[0m，流式追加不攒整段；
+        // 正文 Delta 无包裹，天然恢复正常色）。空增量不出行。
+        .Thinking { text } => {
+            if !text.is_empty() {
+                out.push(Line { text: "\u{1b}[2m${text}\u{1b}[0m", err: false })
+            }
+        },
         .ToolStart { name, .. } => out.push(Line { text: "⚙ ${name} …\n", err: false }),
         .ToolDone { result, .. } => {
             let first = first_line(result)

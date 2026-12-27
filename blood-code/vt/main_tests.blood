@@ -278,3 +278,24 @@ test "vt t17: byte wiring — arrow keys move caret, redraw jumps by width" {
     assert ed.line.input.text() == "好"
 }
 
+
+// ---- T-18: Thinking 暗色行渲染 ----
+
+test "vt: Thinking renders dim-wrapped streaming increments, Delta stays plain" {
+    let lines = event_lines(Ev.Thinking { text: "先比较" })
+    assert lines.len() == 1
+    assert !lines[0].err
+    assert lines[0].text == "\u{1b}[2m先比较\u{1b}[0m"
+    // 流式增量直接追加（与 Delta 同构不攒整段）：每段独立包暗色
+    let more = event_lines(Ev.Thinking { text: "整数部分" })
+    assert more.len() == 1
+    assert more[0].text == "\u{1b}[2m整数部分\u{1b}[0m"
+    // 正文恢复正常色（Delta 无任何 ANSI 包裹）
+    let body = event_lines(Ev.Delta { text: "9.9" })
+    assert body.len() == 1
+    assert body[0].text == "9.9"
+    // 空 thinking 增量不出行
+    let none = event_lines(Ev.Thinking { text: "" })
+    assert none.len() == 0
+}
+

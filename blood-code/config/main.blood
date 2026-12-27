@@ -5,9 +5,52 @@ pub struct Settings {
     pub provider: str,
     pub base_url: str,
     pub model: str,
+    /// T-18: model_metadata[model].reasoning_efforts, level -> wire reasoning_effort value.
+    /// Empty when the settings carry no mapping (then any --effort is a bad argument).
+    pub efforts: Map<str, str> = Map.new(),
+    /// T-18: the wire value selected by --effort ("" = field stays off the wire).
+    pub effort: str = "",
     /// T-19: 模型真实 context window（settings model_metadata[model].context_window）。
     /// 0 = 未知（metadata 缺失/坏值），状态行回退旧形态（分母=budget）。
     pub context_window: u64 = 0,
+}
+
+/// The raw --effort level from the process argument table (None when absent
+/// or dangling). Read here so every mode — including the full-screen tui —
+/// gets the selection through Settings without new parameters (T-18).
+pub fn effort_flag() -> Option<str> needs { std.sys.Env } {
+    return loop (i: u64 = 0) {
+        let .Some(a) = std.sys.Env.arg(i) else { break .None }
+        if a == "--effort" { break std.sys.Env.arg(i + 1) }
+        continue(i + 1)
+    }
+}
+
+/// level -> wire reasoning_effort value through the settings mapping.
+/// None when the level is absent from the mapping (or the mapping is empty).
+pub fn effort_wire(efforts: Map<str, str>, level: str) -> Option<str> {
+    if level.is_empty() { return .None }
+    return efforts.lookup(level)
+}
+
+/// providers.<provider>.model_metadata.<model>.reasoning_efforts as
+/// level -> wire value. Missing/malformed metadata yields an empty map
+/// (settings without effort support stay loadable).
+fn load_efforts(cur: std.json.Cursor, provider: str, model: str) -> Map<str, str> fails { std.Malformed } {
+    let efforts = Map.new<str, str>()
+    let ec = try { cur.field("providers")?.field(provider)?.field("model_metadata")?.field(model)?.field("reasoning_efforts")? } catch {
+        std.json.Bad { .. } => return efforts,
+    }
+    loop {
+        let f = try { ec.next_field()? } catch { std.json.Bad { .. } => break }
+        let .Some(field) = f else { break }
+        let key = std.text.from_utf8_slice(field.key_raw)?
+        let wire = try { field.value.field("reasoning_effort")?.as_str()? } catch {
+            std.json.Bad { .. } => continue,
+        }
+        efforts.insert(key, wire)
+    }
+    return efforts
 }
 
 pub struct MissingSettings { pub path: str }
@@ -30,10 +73,18 @@ pub fn load() -> Settings needs { std.sys.Fs, std.sys.Env } fails { MissingSetti
     let provider = cur.field("provider")?.as_str()?
     let base_url = cur.field("providers")?.field(provider)?.field("base_url")?.as_str()?
     let model = cur.field("models")?.field(provider)?.as_str()?
+    let efforts = load_efforts(cur, provider, model)?
+    // --effort resolves through the mapping here so every mode shares it via
+    // Settings; an unmapped level stays "" here and is rejected by the CLI
+    // argument validation (check_effort) before any mode starts.
+    let effort = match effort_flag() {
+        .Some(level) => effort_wire(efforts, level) ?? "",
+        .None => "",
+    }
     // T-19: providers.<provider>.model_metadata.<model>.context_window。
     // 路径不存在/非正整数/类型不对 → 0（settings 兼容旧格式，不报错）。
     let context_window = try { cur.field("providers")?.field(provider)?.field("model_metadata")?.field(model)?.field("context_window")?.as_u64()? } catch {
         std.json.Bad { .. } => 0,
     }
-    return Settings { provider: provider, base_url: base_url, model: model, context_window: context_window }
+    return Settings { provider: provider, base_url: base_url, model: model, efforts: efforts, effort: effort, context_window: context_window }
 }
