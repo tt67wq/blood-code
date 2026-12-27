@@ -191,9 +191,10 @@ pub struct Line {
 }
 
 /// 事件 → 追加式输出行（无光标回跳）。Delta 原文透传（收尾换行由前端补）；
-/// T-33: codemode 工具调用按 PI 风格出卡片——ToolStart 出头部 + 脚本源码预览
-/// （至多 10 行），ToolDone 出嵌套调用行（✓/✗ 名称 参数 耗时）+ 输出预览
-/// （至多 5 行）+ Took 耗时；Compacted 一行提示；Warning 一行 stderr。
+/// T-34: codemode 工具调用出左侧竖线卡片（方案 A）——ToolStart 出 ╭─ 头部 +
+/// │ 脚本源码预览（至多 10 行），ToolDone 出 │ 嵌套调用行（绿✓/红✗ 粗体名
+/// 参数 暗色耗时）+ │ 输出预览（至多 5 行）+ ╰─ Took 尾部；头尾 visible 宽
+/// 40 列；Compacted 一行提示；Warning 一行 stderr。
 pub fn event_lines(ev: view Ev) -> Vec<Line> {
     let out = Vec.new<Line>()
     match ev {
@@ -206,35 +207,37 @@ pub fn event_lines(ev: view Ev) -> Vec<Line> {
             }
         },
         .ToolStart { name, script, .. } => {
-            out.push(Line { text: "${name}\n", err: false })
+            let head = "╭─ ${name} "
+            out.push(Line { text: "${DIM}╭─${RESET} ${name} ${DIM}${std.text.repeat("─", CARD_WIDTH - std.text.str_width(head))}${RESET}\n", err: false })
             if !script.is_empty() {
                 let lines = script.lines()
                 let shown = if lines.len() > CODE_PREVIEW_LINES { CODE_PREVIEW_LINES } else { lines.len() }
                 for i in 0..shown {
-                    out.push(Line { text: "  ${lines[i]}\n", err: false })
+                    out.push(Line { text: "${DIM}│${RESET} ${lines[i]}\n", err: false })
                 }
                 if lines.len() > shown {
-                    out.push(Line { text: "  … (${lines.len() - shown} more lines)\n", err: false })
+                    out.push(Line { text: "${DIM}│ … (${lines.len() - shown} more lines)${RESET}\n", err: false })
                 }
             }
         },
         .ToolDone { result, calls, ms, .. } => {
             for c in calls {
-                let mark = if c.ok { "✓" } else { "✗" }
-                out.push(Line { text: "  ${mark} ${c.name} ${preview(c.args, 60)} ${format_ms(c.ms)}\n", err: false })
+                let mark = if c.ok { "${GREEN}✓${RESET}" } else { "${RED}✗${RESET}" }
+                out.push(Line { text: "${DIM}│${RESET} ${mark} ${BOLD}${c.name}${RESET} ${preview(c.args, 60)} ${DIM}${format_ms(c.ms)}${RESET}\n", err: false })
             }
             let body = if result == "(script ran ok; no text() output)" { "" } else { result }
             if !body.is_empty() {
                 let lines = body.lines()
                 let shown = if lines.len() > OUTPUT_PREVIEW_LINES { OUTPUT_PREVIEW_LINES } else { lines.len() }
                 for i in 0..shown {
-                    out.push(Line { text: "  ${lines[i]}\n", err: false })
+                    out.push(Line { text: "${DIM}│${RESET} ${lines[i]}\n", err: false })
                 }
                 if lines.len() > shown {
-                    out.push(Line { text: "  … (${lines.len() - shown} more lines)\n", err: false })
+                    out.push(Line { text: "${DIM}│ … (${lines.len() - shown} more lines)${RESET}\n", err: false })
                 }
             }
-            out.push(Line { text: "  Took ${format_ms(ms)}\n", err: false })
+            let foot = "╰─ Took ${format_ms(ms)} "
+            out.push(Line { text: "${DIM}${foot}${std.text.repeat("─", CARD_WIDTH - std.text.str_width(foot))}${RESET}\n", err: false })
         },
         .Compacted { .. } => out.push(Line { text: "· context compacted (history summarized)\n", err: false }),
         .Warning { text } => out.push(Line { text: "${text}\n", err: true }),
@@ -245,6 +248,14 @@ pub fn event_lines(ev: view Ev) -> Vec<Line> {
 /// T-33 预览行数上限（PI 参考同值）。
 const CODE_PREVIEW_LINES: u64 = 10
 const OUTPUT_PREVIEW_LINES: u64 = 5
+
+/// T-34 卡片 ANSI（字面量，与 Thinking 暗色风格一致）+ 头尾行 visible 宽 40 列。
+const DIM: str = "\u{1b}[2m"
+const RESET: str = "\u{1b}[0m"
+const BOLD: str = "\u{1b}[1m"
+const GREEN: str = "\u{1b}[32m"
+const RED: str = "\u{1b}[31m"
+const CARD_WIDTH: u64 = 40
 
 /// T-33: 毫秒 → "12ms" / "0.1s"（PI formatDuration 同口径）。
 fn format_ms(ms: u64) -> str {
