@@ -89,10 +89,14 @@ blood-code/
 T-18：reasoning/reasoning_content 双字段折叠、--effort 旗标（settings 映射校验）、TurnEvent.Thinking
 只展示不落盘不喂回（评审 adversarial：8400 字思考流+工具轮+压缩+resume 全零落盘零喂回、
 effort "" 请求体与 OLD 逐字节一致、只思考无正文仍空回复 Warning）。
+T-20 轮数上限对齐 fx ✅（红→绿 @23a8c82，147 测试绿）：原 16 轮硬帽是自设的，Zig fx 默认不限轮
+（agent_steps.zig default=0，防失控靠"重复相同失败"检测非轮数）。现默认不限轮，
+BLOOD_CODE_MAX_ROUNDS 可设有限帽（0/junk=不限），Warning 显示真实帽值。
 随后全屏后路物理删除（ui/ 包、cli/tui.blood、--full-tui、make full-tui/demo；144 测试绿，VT/汉字退格实测无回归）。
 
 收官门（未过）：双版本跑同一任务集，行为一致后 Blood 版转正。
-wave-2 候选（自用撞到再做）：blobs 外置、二进制回放缓存、JSONL 治理（见活页）、优雅中断、
+wave-2 候选（自用撞到再做）：防失控检测（fx 的重复相同 shell 失败/重复畸形参数即停，T-20 实测
+resume 模糊指令模型 95 轮漫游不收尾——不限轮后这是唯一护栏缺口）、blobs 外置、二进制回放缓存、JSONL 治理（见活页）、优雅中断、
 fx 31% 比例压缩策略对齐（现固定预算 128k，compact at 显示差异是策略不同非 bug）、网关 /models 能力查询（现读 settings metadata）。
 
 ### 提示词骨架（已实现于 cli/prompt.blood，对照参考）
