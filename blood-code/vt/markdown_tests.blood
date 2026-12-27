@@ -11,7 +11,7 @@ fn feed_text(mut s: MarkdownStream, delta: str) -> str {
     for l in lines {
         assert !l.err
         assert l.text.ends_with("\n")
-        out.push(l.text.clone())
+        out.push(l.text)
     }
     return out
 }
@@ -22,7 +22,7 @@ fn flush_text(mut s: MarkdownStream) -> str {
     for l in lines {
         assert !l.err
         assert l.text.ends_with("\n")
-        out.push(l.text.clone())
+        out.push(l.text)
     }
     return out
 }
@@ -133,10 +133,11 @@ test "markdown: full streamed document renders each construct in order" {
     out.push(feed_text(mut s, "const x = **1**;\n"))
     out.push(feed_text(mut s, "```\n"))
     out.push(feed_text(mut s, "收尾 **残"))
+    assert feed_text(mut s, "**") == ""
     out.push(flush_text(mut s))
     let want = "\u{1b}[1m标题\u{1b}[0m\n\n"
-        + "正文 \u{1b}[1m粗\u{1b}[0m 与 \u{1b}[36mc\u{1b}[0m 和 \u{1b}[3m斜\u{1b}[0m 与 链接 (http://x/y)\n"
-        + "\u{1b}[2mconst x = **1**;\u{1b}[0m\n"
-        + "收尾 \u{1b}[1m残\u{1b}[0m\n"
+    want.push("正文 \u{1b}[1m粗\u{1b}[0m 与 \u{1b}[36mc\u{1b}[0m 和 \u{1b}[3m斜\u{1b}[0m 与 链接 (http://x/y)\n")
+    want.push("\u{1b}[2mconst x = **1**;\u{1b}[0m\n")
+    want.push("收尾 \u{1b}[1m残\u{1b}[0m\n")
     assert out == want
 }
