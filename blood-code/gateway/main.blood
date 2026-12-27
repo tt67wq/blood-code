@@ -157,30 +157,52 @@ pub fn request_body_tools(model: str, messages: [ChatMessage], tool_description:
     body.to_str()?
 }
 
-/// T-18 red stub: fold one chunk, returning (text delta, thinking delta).
-/// Stub: thinking always "" (reasoning fields still silently dropped).
+/// Fold one SSE chunk, returning (text delta, thinking delta) so the caller
+/// can stream both live. Thinking folds `reasoning` and `reasoning_content`
+/// (Zig chat_completions_protocol.zig:305): two independent streams that may
+/// coexist in one delta; null/non-string/missing are no-ops. Thinking is
+/// display-only: accumulated on acc for inspection, never on Reply (T-18).
 pub fn acc_apply_stream(mut acc: ChunkAcc, data: str) -> (str, str) {
     let d = acc_apply(mut acc, data)
-    return (d, "")
+    let v = try { std.json.decode<std.json.Value>(data)? } catch { std.json.Bad { .. } => return (d, "") }
+    let delta = try { v.get("choices")?.at(0)?.get("delta")? } catch { std.NotFound { .. } => return (d, "") }
+    let k = ""
+    if delta.get_view("reasoning") is .Some(rv) {
+        k.push(rv.as_str() ?? "")
+    }
+    if delta.get_view("reasoning_content") is .Some(rv) {
+        k.push(rv.as_str() ?? "")
+    }
+    if !k.is_empty() {
+        acc.thinking.push(k)
+    }
+    return (d, k)
 }
 
-/// T-18 red stub: plain request body with reasoning_effort. Stub: effort ignored.
+/// Plain request body plus the OpenAI-compatible reasoning_effort field
+/// (Zig chat_completions_protocol.zig:593: default effort stays off the wire).
+/// effort "" returns request_body byte-for-byte (regression hard gate).
 pub fn request_body_effort(model: str, messages: [ChatMessage], effort: str) -> str fails { std.Malformed } {
-    return request_body(model, messages)?
+    return splice_effort(request_body(model, messages)?, effort)?
 }
 
-/// T-18 red stub: tools request body with reasoning_effort. Stub: effort ignored.
+/// Tools request body plus reasoning_effort; effort "" is byte-identical to
+/// request_body_tools (regression hard gate).
 pub fn request_body_tools_effort(model: str, messages: [ChatMessage], tool_description: str, effort: str) -> str fails { std.Malformed } {
-    return request_body_tools(model, messages, tool_description)?
+    return splice_effort(request_body_tools(model, messages, tool_description)?, effort)?
 }
 
-/// T-18 red stub: chat_tools with effort + thinking callback. Stub: delegates, drops thinking.
-pub fn chat_tools_effort(base_url: str, model: str, messages: [ChatMessage], tool_description: str, effort: str, on_delta: |str| -> (), on_thinking: |str| -> ()) -> Reply
-    needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Stdio }
-    fails { http.ClientError, std.sys.IoError, std.Malformed }
-{
-    return chat_tools(base_url, model, messages, tool_description, on_delta)?
+/// Append ,"reasoning_effort":"<value>" before the closing brace; "" is a no-op.
+fn splice_effort(plain: str, effort: str) -> str fails { std.Malformed } {
+    if effort.is_empty() { return plain.clone() }
+    let body = std.bytes.Bytes.new()
+    body.push_str(plain[0u64..plain.len() - 1u64])
+    body.push_str(",\"reasoning_effort\":")
+    std.json.push_str_with(mut body, effort, std.json.PutStrOptions {})
+    body.push_str("}")
+    return body.to_str()?
 }
+
 
 /// Parse one SSE data JSON chunk and return its text delta ("" when there is none).
 /// "[DONE]" is the caller's sentinel, not JSON; role-only or malformed chunks give "".
@@ -208,10 +230,25 @@ pub fn chat_tools(base_url: str, model: str, messages: [ChatMessage], tool_descr
     needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Stdio }
     fails { http.ClientError, std.sys.IoError, std.Malformed }
 {
+    // T-18: existing callers (compactor summary) keep the exact old behavior:
+    // no effort on the wire, thinking silently dropped.
+    return chat_tools_effort(base_url, model, messages, tool_description, "", { d, _k => if !d.is_empty() { on_delta(d) } })?
+}
+
+/// chat_tools with a reasoning_effort wire value ("" = field off the wire,
+/// request byte-identical to chat_tools). on_stream fires once per folded
+/// chunk with (text delta, thinking delta); either may be "". Thinking folds
+/// reasoning/reasoning_content and is display-only: Reply carries no thinking,
+/// nothing is persisted or fed back (T-18). One callback, not two: two
+/// closures capturing the same engine sink alias (Blood access law).
+pub fn chat_tools_effort(base_url: str, model: str, messages: [ChatMessage], tool_description: str, effort: str, on_stream: (str, str) -> ()) -> Reply
+    needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Stdio }
+    fails { http.ClientError, std.sys.IoError, std.Malformed }
+{
     let body = if tool_description.is_empty() {
-        request_body(model, messages)?
+        request_body_effort(model, messages, effort)?
     } else {
-        request_body_tools(model, messages, tool_description)?
+        request_body_tools_effort(model, messages, tool_description, effort)?
     }
     let req = http.ClientRequest.post("${base_url}/chat/completions").with_json_body(body)
     // Local cleartext gateway (M1): plain http on a private address.
@@ -229,10 +266,8 @@ pub fn chat_tools(base_url: str, model: str, messages: [ChatMessage], tool_descr
             done = true
             break ()
         }
-        let d = acc_apply(mut acc, ev.data)
-        if !d.is_empty() {
-            on_delta(d)
-        }
+        let (d, k) = acc_apply_stream(mut acc, ev.data)
+        on_stream(d, k)
     }
     Reply { text: acc.text, events: events, done: done, tool_calls: acc_calls(acc) }
 }

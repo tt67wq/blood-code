@@ -12,14 +12,42 @@ pub struct Settings {
     pub effort: str = "",
 }
 
-/// T-18 red stub: the raw --effort level from the process argument table. Stub: always None.
+/// The raw --effort level from the process argument table (None when absent
+/// or dangling). Read here so every mode — including the full-screen tui —
+/// gets the selection through Settings without new parameters (T-18).
 pub fn effort_flag() -> Option<str> needs { std.sys.Env } {
-    return .None
+    return loop (i: u64 = 0) {
+        let .Some(a) = std.sys.Env.arg(i) else { break .None }
+        if a == "--effort" { break std.sys.Env.arg(i + 1) }
+        continue(i + 1)
+    }
 }
 
-/// T-18 red stub: level -> wire value through the settings mapping. Stub: always None.
+/// level -> wire reasoning_effort value through the settings mapping.
+/// None when the level is absent from the mapping (or the mapping is empty).
 pub fn effort_wire(efforts: Map<str, str>, level: str) -> Option<str> {
-    return .None
+    if level.is_empty() { return .None }
+    return efforts.lookup(level)
+}
+
+/// providers.<provider>.model_metadata.<model>.reasoning_efforts as
+/// level -> wire value. Missing/malformed metadata yields an empty map
+/// (settings without effort support stay loadable).
+fn load_efforts(cur: std.json.Cursor, provider: str, model: str) -> Map<str, str> fails { std.Malformed } {
+    let efforts = Map.new<str, str>()
+    let ec = try { cur.field("providers")?.field(provider)?.field("model_metadata")?.field(model)?.field("reasoning_efforts")? } catch {
+        std.json.Bad { .. } => return efforts,
+    }
+    loop {
+        let f = try { ec.next_field()? } catch { std.json.Bad { .. } => break }
+        let .Some(field) = f else { break }
+        let key = std.text.from_utf8_slice(field.key_raw)?
+        let wire = try { field.value.field("reasoning_effort")?.as_str()? } catch {
+            std.json.Bad { .. } => continue,
+        }
+        efforts.insert(key, wire)
+    }
+    return efforts
 }
 
 pub struct MissingSettings { pub path: str }
@@ -42,5 +70,13 @@ pub fn load() -> Settings needs { std.sys.Fs, std.sys.Env } fails { MissingSetti
     let provider = cur.field("provider")?.as_str()?
     let base_url = cur.field("providers")?.field(provider)?.field("base_url")?.as_str()?
     let model = cur.field("models")?.field(provider)?.as_str()?
-    return Settings { provider: provider, base_url: base_url, model: model }
+    let efforts = load_efforts(cur, provider, model)?
+    // --effort resolves through the mapping here so every mode shares it via
+    // Settings; an unmapped level stays "" here and is rejected by the CLI
+    // argument validation (check_effort) before any mode starts.
+    let effort = match effort_flag() {
+        .Some(level) => effort_wire(efforts, level) ?? "",
+        .None => "",
+    }
+    return Settings { provider: provider, base_url: base_url, model: model, efforts: efforts, effort: effort }
 }

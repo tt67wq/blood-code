@@ -14,35 +14,67 @@ pub struct Args {
     pub effort: str = "",
 }
 
-/// T-18 red stub: validate a level against the settings mapping. Stub: always BadArgs.
+/// Validate a --effort level against the settings reasoning_efforts mapping.
+/// "" (flag absent) passes through; a level missing from the mapping — or any
+/// level when settings carry no mapping — is BadArgs (exit 2 at the CLI face).
 pub fn check_effort(level: str, efforts: Map<str, str>) -> str fails { BadArgs } {
-    fail BadArgs { why: "stub" }
+    if level.is_empty() { return "" }
+    if efforts.len() == 0u64 {
+        fail BadArgs { why: "--effort ${level}: settings.json has no reasoning_efforts mapping for this model" }
+    }
+    if efforts.lookup(level) is .None {
+        fail BadArgs { why: "unknown --effort level: ${level} (not in the model's reasoning_efforts mapping)" }
+    }
+    return level.clone()
 }
 
 pub fn parse_args(args: [str]) -> Args fails { BadArgs } {
+    // T-18: --effort <level> 可出现在任意位置（ask/resume/vt/tui 都接受）；
+    // 剥掉旗标对后按原形态解析。悬空/重复 BadArgs；level 合法性由
+    // check_effort 对 settings 映射校验（dispatch 在进模式前做）。
+    let effort = ""
+    let rest = Vec.new<str>()
+    loop (i: u64 = 0) {
+        if i >= args.len() { break }
+        let a = args[i]
+        if a == "--effort" {
+            if !effort.is_empty() { fail BadArgs { why: "--effort given more than once" } }
+            if i + 1 >= args.len() { fail BadArgs { why: "--effort needs <level>" } }
+            effort = args[i + 1].clone()
+            if effort.is_empty() { fail BadArgs { why: "--effort needs <level>" } }
+            continue(i + 2)
+        }
+        rest.push(a.clone())
+        continue(i + 1)
+    }
+    return parse_mode(rest.view_of(), effort)?
+}
+
+/// The pre-T-18 argv shapes, with the extracted effort carried through.
+fn parse_mode(args: [str], effort: str) -> Args fails { BadArgs } {
     // T-16: 无参进 VT 交互（非 TTY 由入口拒进，报 usage）
-    if args.len() == 0u64 { return Args { mode: "vt" } }
+    if args.len() == 0u64 { return Args { mode: "vt", effort: effort.clone() } }
     let first = args[0]
     // T-16: --tui 改指 VT 纯终端；旧全屏保留为 --full-tui
     if first == "--tui" || first == "--full-tui" {
         let mode = if first == "--tui" { "vt" } else { "tui" }
-        if args.len() == 1u64 { return Args { mode: mode } }
+        if args.len() == 1u64 { return Args { mode: mode, effort: effort.clone() } }
         if args.len() == 3u64 && args[1] == "--resume" {
-            return Args { mode: mode, id: args[2].clone() }
+            return Args { mode: mode, id: args[2].clone(), effort: effort.clone() }
         }
-        fail BadArgs { why: "${first} takes no message; use ${first} [--resume <id>]" }
+        fail BadArgs { why: "${first} takes no message; use ${first} [--resume <id>] [--effort <level>]" }
     }
     if first == "--list" {
-        return Args { mode: "list" }
+        return Args { mode: "list", effort: effort.clone() }
     }
     if first == "--resume" {
         // T-16: --resume <id> 无一句话 → VT 交互预填历史
-        if args.len() == 2u64 { return Args { mode: "vt", id: args[1].clone() } }
+        if args.len() == 2u64 { return Args { mode: "vt", id: args[1].clone(), effort: effort.clone() } }
         if args.len() < 3u64 { fail BadArgs { why: "--resume needs <id> [and a message]" } }
-        return Args { mode: "resume", id: args[1].clone(), message: args[2].clone() }
+        return Args { mode: "resume", id: args[1].clone(), message: args[2].clone(), effort: effort.clone() }
     }
     if first.starts_with("--") { fail BadArgs { why: "unknown flag: ${first}" } }
-    return Args { mode: "ask", message: first.clone() }
+    return Args { mode: "ask", message: first.clone(), effort: effort.clone() }
 }
 
 /// Session directory for an id under the v2 root.

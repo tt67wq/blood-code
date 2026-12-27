@@ -53,7 +53,12 @@ pub fn run_turn(settings: config.Settings, mut t: Turn, mut messages: Vec<gatewa
     for round in 0..MAX_ROUNDS {
         let c = maybe_compact(mut t, mut messages, settings, budget, on_event)?
         if c.summary_failed { summary_failed = true }
-        let reply: Option<gateway.Reply> = try { .Some(gateway.chat_tools(settings.base_url, settings.model, messages.view_of(), TOOL_DESCRIPTION, { delta => on_event(.Delta { text: delta.clone() }) })?) } catch {
+        // T-18: effort rides Settings (no new parameter); thinking flows out as
+        // display-only events — never appended to messages, never logged.
+        let reply: Option<gateway.Reply> = try { .Some(gateway.chat_tools_effort(settings.base_url, settings.model, messages.view_of(), TOOL_DESCRIPTION, settings.effort, { delta, k => {
+            if !k.is_empty() { on_event(.Thinking { text: k.clone() }) }
+            if !delta.is_empty() { on_event(.Delta { text: delta.clone() }) }
+        } })?) } catch {
             // 第一层（警告继续）之后网关仍真溢出：清晰错误收尾，本轮失败，不许重试
             http.ClientError.Response { status, .. } if summary_failed && status == 400u16 => {
                 on_event(.Warning { text: "warning: gateway rejected the request with HTTP 400 (context overflow) after compaction summary failed; aborting this turn without retry" })
