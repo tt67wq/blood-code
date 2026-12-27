@@ -4,7 +4,7 @@ namespace cli
 // argv 新形态、非 TTY 判定、TurnEvent→vt.Ev 镜像、cooked 交互循环
 // （Stdio.Capture 假 stdin/stdout 驱动，无真终端）、resume 预填。
 
-test "vt wiring: parse_args empty argv enters vt, --full-tui keeps old shell" {
+test "vt wiring: parse_args empty argv enters vt" {
     let a = parse_args([])?
     assert a.mode == "vt" && a.id == ""
     let r = parse_args(["--resume", "abc123"])?
@@ -13,10 +13,6 @@ test "vt wiring: parse_args empty argv enters vt, --full-tui keeps old shell" {
     assert t.mode == "vt"
     let tr = parse_args(["--tui", "--resume", "abc123"])?
     assert tr.mode == "vt" && tr.id == "abc123"
-    let f = parse_args(["--full-tui"])?
-    assert f.mode == "tui"
-    let fr = parse_args(["--full-tui", "--resume", "abc123"])?
-    assert fr.mode == "tui" && fr.id == "abc123"
     // 既有形态原样
     assert parse_args(["--list"])? .mode == "list"
     let ask = parse_args(["一句话"])?
@@ -255,7 +251,7 @@ test "vt t17 wiring: mode choice — tty picks raw self-drawn, non-tty/piped kee
 
 // ---- T-18: --effort 解析 + Thinking 镜像 ----
 
-test "vt wiring: parse_args accepts --effort in ask/resume/vt/tui modes" {
+test "vt wiring: parse_args accepts --effort in ask/resume/vt modes" {
     let a = parse_args(["--effort", "high", "一句话"])?
     assert a.mode == "ask" && a.message == "一句话" && a.effort == "high"
     let b = parse_args(["--effort", "high", "--resume", "abc", "一句话"])?
@@ -264,8 +260,6 @@ test "vt wiring: parse_args accepts --effort in ask/resume/vt/tui modes" {
     assert c.mode == "vt" && c.effort == "xhigh"
     let d = parse_args(["--tui", "--resume", "abc", "--effort", "high"])?
     assert d.mode == "vt" && d.id == "abc" && d.effort == "high"
-    let e = parse_args(["--full-tui", "--effort", "low"])?
-    assert e.mode == "tui" && e.effort == "low"
     let f = parse_args(["--resume", "abc", "--effort", "high"])?
     assert f.mode == "vt" && f.id == "abc" && f.effort == "high"
     let g = parse_args(["--effort", "high"])?
