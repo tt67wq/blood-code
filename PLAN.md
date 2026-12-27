@@ -97,6 +97,10 @@ blood-code/
 | T-30 /skills slash | 列出发现的 skill（name: description） | 195 |
 
 收官门（未过）：双版本跑同一任务集，行为一致后 Blood 版转正。
+T-31 /skills 参数补全 ✅（197 测试绿）：/skills 标记 has_args（补全后带空格），/skills <prefix> + Tab
+按发现的 skill 名补全 /skills <name>（大小写不敏感，多匹配连续 Tab 轮换）；payload 已有空格（第二词）不补。
+cli/slash.blood 新增 skill_arg_prefix / complete_skill_arg；vt_run_raw Complete 先试 skill 名再回退命令名。
+pty 实测 /skills con<Tab> → /skills conductor。
 wave-2 候选（自用撞到再做）：blobs 外置、二进制回放缓存、JSONL 治理、
 fx 31% 比例压缩策略对齐、网关 /models 能力查询。
 
