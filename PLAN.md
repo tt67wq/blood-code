@@ -158,6 +158,9 @@ frontmatter 取 name（缺省用目录名）/description（单行、引号、>/|
 cli/skills.blood 新增 discover_skills / parse_skill_frontmatter / skills_prompt_section；
 system_prompt() 追加 fx 风格 <available_skills> 目录（只 name+description，正文不预加载，
 模型想读用 read_file 桥），无 skill 时为空串，任何 IoError 兜底为空段。
+T-30 /skills slash 命令 ✅（195 测试绿）：/skills 列出 4 个根发现的 skill（name: description），
+无则一行提示；不进引擎、不动 messages。slash 表/help/Tab 补全都加上 skills。
+pty 实测 /ski→Tab→/skills 列出 ~/.claude/skills 16 个。
 wave-2 候选（自用撞到再做）：blobs 外置、二进制回放缓存、JSONL 治理（见活页）、
 fx 31% 比例压缩策略对齐（现固定预算 128k，compact at 显示差异是策略不同非 bug）、网关 /models 能力查询（现读 settings metadata）。
 
