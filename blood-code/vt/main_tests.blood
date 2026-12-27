@@ -375,3 +375,124 @@ test "vt t28: idle Tab requests Complete, busy Tab is swallowed" {
     let tb = LineState.feed(mut b, terminal.Event.Key { code: terminal.KEY_TAB, mods: 0, kind: terminal.KEY_PRESS }, true)
     assert tb == Edit.Continue
 }
+// ---- T-41: Up/Down 输入历史（红阶段先行）----
+// 历史库在 LineState（Editor 内嵌同一份）：本进程内存、按提交顺序、
+// 相邻去重、空提交不入库；游标 -1 = 不在历史，进入时存草稿、回底恢复。
+
+test "vt t41: Up with empty history keeps input unchanged" {
+    let s = LineState.new(80)
+    let up = LineState.feed(mut s, terminal.Event.Key { code: terminal.KEY_UP, mods: 0, kind: terminal.KEY_PRESS }, false)
+    assert up == Edit.Continue
+    assert s.input.is_empty()
+    // 正在打字时 Up 也不动文本（无历史）
+    let _ = s.input.insert("草稿")
+    let up2 = LineState.feed(mut s, terminal.Event.Key { code: terminal.KEY_UP, mods: 0, kind: terminal.KEY_PRESS }, false)
+    assert up2 == Edit.Continue
+    assert s.input.text() == "草稿"
+}
+
+test "vt t41: record_history dedups adjacent and skips blanks; no preload" {
+    let s = LineState.new(80)
+    assert s.history.len() == 0
+    s.record_history("a")
+    s.record_history("b")
+    s.record_history("b")
+    s.record_history("c")
+    assert s.history.len() == 3
+    assert s.history[0] == "a" && s.history[1] == "b" && s.history[2] == "c"
+    // 非相邻重复保留
+    s.record_history("a")
+    assert s.history.len() == 4 && s.history[3] == "a"
+    // 空/空白不入库
+    s.record_history("")
+    s.record_history("   ")
+    assert s.history.len() == 4
+}
+
+test "vt t41: Up walks newest-first, Down returns to draft then stays empty" {
+    let s = LineState.new(80)
+    s.record_history("one")
+    s.record_history("two")
+    let _ = s.input.insert("draft")
+    assert LineState.feed(mut s, terminal.Event.Key { code: terminal.KEY_UP, mods: 0, kind: terminal.KEY_PRESS }, false) == Edit.HistPrev
+    assert s.input.text() == "two"
+    assert LineState.feed(mut s, terminal.Event.Key { code: terminal.KEY_UP, mods: 0, kind: terminal.KEY_PRESS }, false) == Edit.HistPrev
+    assert s.input.text() == "one"
+    // 最旧再 Up：不变
+    assert LineState.feed(mut s, terminal.Event.Key { code: terminal.KEY_UP, mods: 0, kind: terminal.KEY_PRESS }, false) == Edit.HistPrev
+    assert s.input.text() == "one"
+    // Down 前进回最新
+    assert LineState.feed(mut s, terminal.Event.Key { code: terminal.KEY_DOWN, mods: 0, kind: terminal.KEY_PRESS }, false) == Edit.HistNext
+    assert s.input.text() == "two"
+    // 比最新再下一条：恢复草稿
+    assert LineState.feed(mut s, terminal.Event.Key { code: terminal.KEY_DOWN, mods: 0, kind: terminal.KEY_PRESS }, false) == Edit.HistNext
+    assert s.input.text() == "draft"
+    // 空草稿场景：回底后再 Down 无效果（保持空行）
+    let e = LineState.new(80)
+    e.record_history("x")
+    let _ = LineState.feed(mut e, terminal.Event.Key { code: terminal.KEY_UP, mods: 0, kind: terminal.KEY_PRESS }, false)
+    assert e.input.text() == "x"
+    let _ = LineState.feed(mut e, terminal.Event.Key { code: terminal.KEY_DOWN, mods: 0, kind: terminal.KEY_PRESS }, false)
+    assert e.input.is_empty()
+    let again = LineState.feed(mut e, terminal.Event.Key { code: terminal.KEY_DOWN, mods: 0, kind: terminal.KEY_PRESS }, false)
+    assert again == Edit.Continue
+    assert e.input.is_empty()
+}
+
+test "vt t41: editing exits history browse; caret moves do not" {
+    let s = LineState.new(80)
+    s.record_history("old")
+    s.record_history("new")
+    let _ = LineState.feed(mut s, terminal.Event.Key { code: terminal.KEY_UP, mods: 0, kind: terminal.KEY_PRESS }, false)
+    assert s.input.text() == "new"
+    // Left/Right 不退出 history：继续 Up 走到更旧
+    let _ = LineState.feed(mut s, terminal.Event.Key { code: terminal.KEY_LEFT, mods: 0, kind: terminal.KEY_PRESS }, false)
+    let _ = LineState.feed(mut s, terminal.Event.Key { code: terminal.KEY_RIGHT, mods: 0, kind: terminal.KEY_PRESS }, false)
+    let _ = LineState.feed(mut s, terminal.Event.Key { code: terminal.KEY_UP, mods: 0, kind: terminal.KEY_PRESS }, false)
+    assert s.input.text() == "old"
+    // 普通字符键入退出 history（再 Up 从最新开始，草稿=编辑后的文本）
+    let _ = LineState.feed(mut s, terminal.Event.Key { code: 'x', mods: 0, kind: terminal.KEY_PRESS }, false)
+    assert s.hist_idx == -1
+    let _ = LineState.feed(mut s, terminal.Event.Key { code: terminal.KEY_UP, mods: 0, kind: terminal.KEY_PRESS }, false)
+    assert s.input.text() == "new"
+    // 退格同样退出 history
+    let _ = LineState.feed(mut s, terminal.Event.Key { code: terminal.KEY_BACKSPACE, mods: 0, kind: terminal.KEY_PRESS }, false)
+    assert s.hist_idx == -1
+}
+
+test "vt t41: busy swallows Up/Down; modifiers and key release do not browse" {
+    let s = LineState.new(80)
+    s.record_history("h")
+    let busy_up = LineState.feed(mut s, terminal.Event.Key { code: terminal.KEY_UP, mods: 0, kind: terminal.KEY_PRESS }, true)
+    assert busy_up == Edit.Continue
+    let busy_down = LineState.feed(mut s, terminal.Event.Key { code: terminal.KEY_DOWN, mods: 0, kind: terminal.KEY_PRESS }, true)
+    assert busy_down == Edit.Continue
+    assert s.input.is_empty()
+    // mods != 0（Ctrl+Up 等）与 KEY_RELEASE 不进历史
+    let idle = LineState.new(80)
+    idle.record_history("h")
+    let modded = LineState.feed(mut idle, terminal.Event.Key { code: terminal.KEY_UP, mods: terminal.MOD_CTRL, kind: terminal.KEY_PRESS }, false)
+    assert modded != Edit.HistPrev
+    let released = LineState.feed(mut idle, terminal.Event.Key { code: terminal.KEY_UP, mods: 0, kind: terminal.KEY_RELEASE }, false)
+    assert released == Edit.Continue
+    assert idle.input.is_empty()
+}
+
+test "vt t41: history_prev/history_next pure cursor methods" {
+    let s = LineState.new(80)
+    s.record_history("a")
+    s.record_history("b")
+    // 直接方法面：草稿保存/恢复、边界不动
+    assert s.history_prev()
+    assert s.input.text() == "b"
+    assert s.history_prev()
+    assert s.input.text() == "a"
+    assert !s.history_prev() // 最旧处再 prev：false，文本不变
+    assert s.input.text() == "a"
+    assert s.history_next()
+    assert s.input.text() == "b"
+    assert s.history_next() // 回底：恢复草稿（空）
+    assert s.input.is_empty()
+    assert !s.history_next() // 已不在历史：无效果
+}
+
