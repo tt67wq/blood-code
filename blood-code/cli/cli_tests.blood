@@ -277,3 +277,12 @@ test "budget_from_env overrides only with a valid number" {
     assert cli.budget_from_env(.Some("junk")) == compactor.DEFAULT_BUDGET
     assert cli.budget_from_env(.Some("")) == compactor.DEFAULT_BUDGET
 }
+
+
+test "max_rounds_from_env: unset/0/junk unbounded, positive caps" {
+    assert cli.max_rounds_from_env(.None) == 0
+    assert cli.max_rounds_from_env(.Some("0")) == 0
+    assert cli.max_rounds_from_env(.Some("24")) == 24
+    assert cli.max_rounds_from_env(.Some("junk")) == 0
+    assert cli.max_rounds_from_env(.Some("")) == 0
+}

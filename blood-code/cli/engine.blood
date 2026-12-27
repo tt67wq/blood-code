@@ -50,7 +50,12 @@ pub fn run_turn(settings: config.Settings, mut t: Turn, mut messages: Vec<gatewa
     let done = false
     let hit_limit = true
     let summary_failed = false
-    for round in 0..MAX_ROUNDS {
+    // 0 = unbounded (fx default); env override sets a finite anti-runaway cap.
+    let cap = max_rounds_from_env(std.sys.Env.var("BLOOD_CODE_MAX_ROUNDS"))
+    let round: u64 = 0
+    loop {
+        if cap != 0 && round >= cap { break }
+        round = round + 1
         let c = maybe_compact(mut t, mut messages, settings, budget, on_event)?
         if c.summary_failed { summary_failed = true }
         // T-18: effort rides Settings (no new parameter); thinking flows out as
@@ -102,7 +107,7 @@ pub fn run_turn(settings: config.Settings, mut t: Turn, mut messages: Vec<gatewa
     }
     t.log.append_assistant(t.turn, final_text)?
     if hit_limit {
-        on_event(.Warning { text: "warning: reached round limit (${MAX_ROUNDS}); partial reply saved to ${t.dir}/log.jsonl" })
+        on_event(.Warning { text: "warning: reached round limit (${cap}); partial reply saved to ${t.dir}/log.jsonl" })
     } else if !done && !summary_failed {
         on_event(.Warning { text: "warning: stream ended without [DONE]; partial reply saved to ${t.dir}/log.jsonl" })
     }

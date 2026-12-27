@@ -1,7 +1,9 @@
 namespace cli
 
-/// Hard cap on model<->sandbox rounds per task (anti-runaway).
-pub const MAX_ROUNDS: u64 = 16
+/// Default round cap: 0 = unbounded, matching Zig fx (agent_steps.zig
+/// default_max_agent_steps = 0; anti-runaway there is repeated-failure
+/// detection, not a round count). BLOOD_CODE_MAX_ROUNDS sets a finite cap.
+pub const MAX_ROUNDS: u64 = 0
 
 /// Extract the Lua script from a codemode tool_call arguments JSON string.
 /// Malformed JSON or a missing/non-string script fails BadScript so the loop

@@ -295,7 +295,7 @@ test "engine: 16-round cap emits round-limit warning and persists every tool fra
         let port: u16 = 39815
         let script_args = "{\"script\": \"text(\\\"again\\\")\"}"
         let replies = Vec.new<str>()
-        for _ in 0..MAX_ROUNDS {
+        for _ in 0..16 {
             replies.push(sse_reply([tool_chunk("call_loop", script_args), finish_chunk()], true))
         }
         let td = std.r#test.TempDir.with_prefix("t11e5")?

@@ -144,6 +144,15 @@ pub fn budget_from_env(v: Option<str>) -> u64 {
     }
 }
 
+/// Round cap from env: unset/0/junk -> 0 (unbounded, fx default); positive -> exact cap.
+pub fn max_rounds_from_env(v: Option<str>) -> u64 {
+    let .Some(s) = v else { return MAX_ROUNDS }
+    return try { std.num.parse_u64(s)? } catch {
+        std.Malformed { .. } => MAX_ROUNDS,
+        std.Overflow { .. } => MAX_ROUNDS,
+    }
+}
+
 /// Exit status for the round loop: hit the cap with no final text -> 1
 /// (content so far is still persisted); stream without [DONE] -> 1; else 0.
 pub fn round_status(hit_limit: bool, done: bool) -> u8 {
