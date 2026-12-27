@@ -437,6 +437,11 @@ pub fn dispatch_slash(s: Slash, mut t: Turn, mut messages: Vec<gateway.ChatMessa
                     }
                     let body = std.sys.Fs.read_text(sk.path)?
                     let msg = skill_content_message(sk, body)
+                    // T-36: skill 消息与真实 user 帧同口径落盘（t.turn），否则 covered_seq
+                    // 首条即失配返回 0，checkpoint covers=0 → resume 全量重放（压缩失效）。
+                    // 写帧失败走 ? 上报（dispatch_slash 已 fails IoError）：不注入 messages、
+                    // 不打印 skill enabled，内存/磁盘不留半截状态（vt_turn 同款语义）。
+                    t.log.append_user(t.turn, msg)?
                     messages.push(gateway.ChatMessage { role: "user", content: msg })
                     out.line("skill enabled: ${sk.name} (${sk.path})")
                     return out
