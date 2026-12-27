@@ -153,3 +153,45 @@ test "from_frames continues seq without re-reading the file" {
     }
 }
 
+
+// ---- T-43: user 帧图片附件（相对文件名）----
+
+test "t43: append_user_images round-trips filenames through replay" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sim.SimClockStore(), std.sim.SimClock } {
+        std.sys.Fs.make_dir_all("/s/v2/img1")?
+        let log = session.Log.create("/s/v2/img1", "img1", "/ws")?
+        let imgs = Vec.new<str>()
+        imgs.push("images/1.png")
+        imgs.push("images/2.png")
+        log.append_user_images(1, "看看这个", imgs)?
+        let frames = session.replay("/s/v2/img1/log.jsonl")?
+        assert frames.len() == 2
+        assert frames[1].item_type == "user"
+        assert frames[1].text == "看看这个"
+        assert frames[1].images.len() == 2
+        assert frames[1].images[0] == "images/1.png"
+        assert frames[1].images[1] == "images/2.png"
+        // ISSUE-1 iron rule: 整行合法 JSON + crc，images 是嵌套数组
+        let raw = std.sys.Fs.read_text("/s/v2/img1/log.jsonl")?
+        let lines = std.text.lines(raw)
+        let cur = std.json.Cursor.new(lines[1])
+        assert cur.field("data")?.field("images")?.index(0)?.as_str()? == "images/1.png"
+        assert cur.field("crc")?.as_str()?.len() == 8
+    }
+}
+
+test "t43: plain append_user stays byte-identical (empty images array)" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sim.SimClockStore(), std.sim.SimClock } {
+        std.sys.Fs.make_dir_all("/s/v2/img2")?
+        let log = session.Log.create("/s/v2/img2", "img2", "/ws")?
+        log.append_user(1, "hello")?
+        let raw = std.sys.Fs.read_text("/s/v2/img2/log.jsonl")?
+        assert raw.contains("\"images\":[]")
+        let frames = session.replay("/s/v2/img2/log.jsonl")?
+        assert frames[1].images.len() == 0
+        // assistant 帧没有 images 字段 → 回放为空
+        log.append_assistant(1, "hi")?
+        let f2 = session.replay("/s/v2/img2/log.jsonl")?
+        assert f2[2].images.len() == 0
+    }
+}

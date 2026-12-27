@@ -1392,3 +1392,123 @@ test "vt t41 wiring: Editor bytes — adjacent dedup, draft restore, edit exits 
     assert vt.Editor.text(ed) == "dupx" // 恢复编辑后的草稿
 }
 
+
+// ---- T-43: 剪贴板图片粘贴（/paste + Cmd+V kitty CSI-u）----
+// paste_clipboard_image 走 Process.Test（Denied → 无图，不碰真剪贴板）。
+
+test "vt t43 paste: paste_clipboard_image maps clipboard failure to None" {
+    provide { std.sys.Host } {
+        provide { std.sys.Process.Test } {
+            let td = std.r#test.TempDir.with_prefix("t43p")?
+            defer td.close()?
+            let dir = td.join("s1")?
+            std.sys.Fs.make_dir_all(dir)?
+            // Process.Test 禁真 spawn → osascript 失败 → None（不 fail）
+            assert paste_clipboard_image(dir, 1) is .None
+        }
+    }
+}
+
+test "vt t43 paste: /paste with no clipboard image prints the no-image line" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+        provide { std.sys.Stdio.Capture, std.sys.Process.Test } {
+            let td = std.r#test.TempDir.with_prefix("t43a")?
+            defer td.close()?
+            let dir = td.join("a1")?
+            let t = slash_turn_for(dir, "sid-paste-a", "fake-model")?
+            let messages = slash_messages()
+            let ctx = VtContext {}
+            let out = dispatch_slash(slash_req("/paste"), mut t, mut messages, 128_000, mut ctx)?
+            assert slash_text(out) == "no image in clipboard\n"
+            assert ctx.pending_images.len() == 0
+            // 不进引擎、不写日志帧
+            assert messages.len() == 1
+            let frames = session.replay("${t.dir}/log.jsonl")?
+            assert frames.len() == 1
+        }
+    }
+}
+
+test "vt t43 paste: pending images attach to the user frame and message, then clear" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+        provide { std.sys.Stdio.Capture } {
+            let td = std.r#test.TempDir.with_prefix("t43b")?
+            defer td.close()?
+            let dir = td.join("b1")?
+            let t = slash_turn_for(dir, "sid-paste-b", "fake-model")?
+            // 预置待发图（等价一次成功的 /paste 取图）
+            std.sys.Fs.make_dir_all("${dir}/images")?
+            std.sys.Fs.write("${dir}/images/1.png", [137, 80, 78, 71])?
+            let messages = slash_messages()
+            let ctx = VtContext {}
+            ctx.pending_images.push("images/1.png")
+            // 网关是假地址：回合必然失败，但 user 帧与 messages 注入在请求前完成
+            vt_turn(mut t, mut messages, 128_000, "看看图", mut BusyKeys.cooked(), mut ctx)
+            assert ctx.pending_images.len() == 0
+            let frames = session.replay("${dir}/log.jsonl")?
+            let user = frames[1]
+            assert user.item_type == "user"
+            assert user.images.len() == 1
+            assert user.images[0] == "images/1.png"
+            // resume 重建把相对名还原为会话目录下绝对路径
+            let hist = history_from(frames.view_of())
+            assert hist.len() == 1
+            assert hist[0].images.len() == 1
+            assert hist[0].images[0] == "${dir}/images/1.png"
+        }
+    }
+}
+
+test "vt t43 paste: reset and new clear pending images" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+        provide { std.sys.Stdio.Capture, std.sys.Process.Test } {
+            let td = std.r#test.TempDir.with_prefix("t43c")?
+            defer td.close()?
+            let dir = td.join("c1")?
+            let t0 = slash_turn_for(dir, "sid-paste-c", "fake-model")?
+            let home = td.join("home")?
+            let t = Turn { msg: "", settings: t0.settings.clone(), home: home.clone(), id: t0.id, dir: t0.dir, log: t0.log }
+            let messages = slash_messages()
+            let ctx = VtContext {}
+            ctx.pending_images.push("images/1.png")
+            let out = dispatch_slash(slash_req("/reset"), mut t, mut messages, 128_000, mut ctx)?
+            assert slash_text(out).contains("context reset")
+            assert ctx.pending_images.len() == 0
+            ctx.pending_images.push("images/2.png")
+            let out2 = dispatch_slash(slash_req("/new"), mut t, mut messages, 128_000, mut ctx)?
+            assert slash_text(out2).contains("new session ")
+            assert ctx.pending_images.len() == 0
+        }
+    }
+}
+
+test "vt t43 paste: Cmd+V decodes as kitty CSI-u super+v and is detected in raw chunks" {
+    // 解码实测：\x1b[118;9u → Key code 'v'(118), mods MOD_SUPER(8)
+    let stream = terminal.input_stream()
+    let buf = std.bytes.of_str("\x1b[118;9u")
+    let ev = terminal.decode(mut stream, buf.view_of(), 1_000_000)
+    let terminal.Event.Key { code, mods, .. } = ev else {
+        assert false
+        return
+    }
+    assert code == 118
+    assert mods & terminal.MOD_SUPER != 0
+    // 纯字节面检测（raw 主循环在喂编辑器前扫描）
+    assert has_super_v(b"\x1b[118;9u")
+    assert has_super_v(b"ab\x1b[118;13u") // super+shift 组合也认
+    assert !has_super_v(b"v")
+    assert !has_super_v(b"\x1b[118u") // 无修饰的 v 不是粘贴
+    assert !has_super_v(b"\x1b[118;5u") // ctrl+v 不是 Cmd+V
+    assert !has_super_v(b"\x1b[99;9u") // super+c 不是
+    // 剥掉 Cmd+V 序列，其余 type-ahead 保留
+    let stripped = strip_super_v(b"a\x1b[118;9ub")
+    assert (stripped.to_str() ?? "") == "ab"
+}
+
+test "vt t43 paste: prompt placeholder shows pending image numbers" {
+    assert image_placeholder([]) == ""
+    let one = ["images/1.png"]
+    assert image_placeholder(one) == "[image #1] "
+    let two = ["images/1.png", "images/2.png"]
+    assert image_placeholder(two) == "[image #1] [image #2] "
+}

@@ -166,3 +166,75 @@ test "t38: acc_apply_stream folds the usage tail too" {
     assert d2 == "" && k2 == ""
     assert acc.prompt_tokens == 307
 }
+
+// ---- T-43: 图片附件上 wire（OpenAI 多段 content）----
+
+test "t43: request_body with images emits a multipart content array with data-url base64" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("t43gw")?
+        defer td.close()?
+        let png = td.join("1.png")?
+        std.sys.Fs.write(png, [137, 80, 78, 71, 13, 10, 26, 10])?
+        let imgs = Vec.new<str>()
+        imgs.push(png.clone())
+        let messages = [
+            gateway.ChatMessage { role: "system", content: "sys" },
+            gateway.ChatMessage { role: "user", content: "看图", images: imgs },
+        ]
+        let body = gateway.request_body("m", messages)?
+        assert body.contains("\"type\":\"image_url\"")
+        assert body.contains("data:image/png;base64,")
+        let v = std.json.decode<std.json.Value>(body)?
+        let m1 = v.get("messages")?.at(1)?
+        let content = m1.get("content")?
+        assert content.len() == 2
+        assert (content.at(0)?.get("type")?.as_str() ?? "") == "text"
+        assert (content.at(0)?.get("text")?.as_str() ?? "") == "看图"
+        assert (content.at(1)?.get("type")?.as_str() ?? "") == "image_url"
+        // [137,80,78,71,13,10,26,10] 的标准 base64
+        assert (content.at(1)?.get("image_url")?.get("url")?.as_str() ?? "") == "data:image/png;base64,iVBORw0KGgo="
+        // system 消息保持纯字符串 content
+        assert (v.get("messages")?.at(0)?.get("content")?.as_str() ?? "") == "sys"
+    }
+}
+
+test "t43: request_body without images is byte-identical to the plain string form" {
+    provide { std.sys.Host } {
+        let messages = [gateway.ChatMessage { role: "user", content: "plain" }]
+        let plain = gateway.request_body("m", messages)?
+        // images 默认空 → 输出与显式空列表逐字节一致（golden 形态）
+        let empty = [gateway.ChatMessage { role: "user", content: "plain", images: Vec.new<str>() }]
+        assert gateway.request_body("m", empty)? == plain
+        assert plain.contains("\"content\":\"plain\"")
+        assert !plain.contains("image_url")
+        // 空 content + images → 仍走纯字符串（契约：content 非空才多段）
+        let td = std.r#test.TempDir.with_prefix("t43gw2")?
+        defer td.close()?
+        let png = td.join("1.png")?
+        std.sys.Fs.write(png, [1, 2, 3])?
+        let imgs = Vec.new<str>()
+        imgs.push(png)
+        let blank = [gateway.ChatMessage { role: "user", content: "", images: imgs }]
+        let b = gateway.request_body("m", blank)?
+        assert b.contains("\"content\":\"\"")
+        assert !b.contains("image_url")
+    }
+}
+
+test "t43: unreadable image path falls back to plain string content, never fails" {
+    let imgs = Vec.new<str>()
+    imgs.push("/nonexistent/t43-no-such-image.png")
+    let messages = [gateway.ChatMessage { role: "user", content: "图在哪", images: imgs }]
+    let body = gateway.request_body("m", messages)?
+    assert body.contains("\"content\":\"图在哪\"")
+    assert !body.contains("image_url")
+}
+
+test "t43: ChatMessage clone carries images (engine round-trip copies stay lossless)" {
+    let imgs = Vec.new<str>()
+    imgs.push("/s/images/1.png")
+    let m = gateway.ChatMessage { role: "user", content: "x", images: imgs }
+    let c = m.clone()
+    assert c.images.len() == 1
+    assert c.images[0] == "/s/images/1.png"
+}

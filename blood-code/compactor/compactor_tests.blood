@@ -221,3 +221,25 @@ test "compact_at_tokens: result never drops below 50_000" {
     assert compact_at_tokens(60_000, 10, 0) == 50_000
 }
 
+
+// ---- T-43: 带图消息按固定 1000 tokens/图 估算 ----
+
+test "t43: image messages estimate a flat 1000 tokens per image on top of text" {
+    let imgs = Vec.new<str>()
+    imgs.push("/s/images/1.png")
+    let with_img = [gateway.ChatMessage { role: "user", content: "hi", images: imgs }]
+    let text_only = [msg("user", "hi")]
+    // 纯文本 "hi" → 0 tokens；带图 → 1000（常数下限，避免 0 估算）
+    assert estimate_tokens(text_only[..]) == 0
+    assert estimate_tokens(with_img[..]) == 1000
+    assert estimate_tokens(with_img[..]) > estimate_tokens(text_only[..])
+    // 多图按张数累加
+    let two = Vec.new<str>()
+    two.push("/s/images/1.png")
+    two.push("/s/images/2.png")
+    let with_two = [gateway.ChatMessage { role: "user", content: "hi", images: two }]
+    assert estimate_tokens(with_two[..]) == 2000
+    // 长文本仍按 chars/4 计，图片是加项不是替换
+    let long = [gateway.ChatMessage { role: "user", content: repeat_a(4000), images: imgs }]
+    assert estimate_tokens(long[..]) == 2000
+}
