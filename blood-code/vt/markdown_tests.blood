@@ -1,0 +1,143 @@
+namespace vt
+
+// ---- T-35 流式 Markdown → ANSI 行测试（红阶段先行）----
+// 契约：MarkdownStream 按行缓冲，feed() 只吐已确认安全（遇到 \n）的行，
+// flush() 吐残余；围栏跨 feed 保持且围栏内原样 dim；标题整行加粗；
+// 行内 **粗** / `code` cyan / [text](url) / *斜体*；其余行原样。
+
+fn feed_text(mut s: MarkdownStream, delta: str) -> str {
+    let lines = s.feed(delta)
+    let out = ""
+    for l in lines {
+        assert !l.err
+        assert l.text.ends_with("\n")
+        out.push(l.text)
+    }
+    return out
+}
+
+fn flush_text(mut s: MarkdownStream) -> str {
+    let lines = s.flush()
+    let out = ""
+    for l in lines {
+        assert !l.err
+        assert l.text.ends_with("\n")
+        out.push(l.text)
+    }
+    return out
+}
+
+test "markdown: splits **bold** across chunks and commits only on newline" {
+    let s = MarkdownStream.new()
+    assert feed_text(mut s, "**bo") == ""
+    assert feed_text(mut s, "ld**") == ""
+    let got = s.feed("\n")
+    assert got.len() == 1
+    assert got[0].text == "\u{1b}[1mbold\u{1b}[0m\n"
+    // 同一 chunk 多行逐个提交（空行也原样出 \n）
+    assert feed_text(mut s, "plain\n\n**x**\n") == "plain\n\n\u{1b}[1mx\u{1b}[0m\n"
+}
+
+test "markdown: headings strip # prefix and bold the whole line" {
+    let s = MarkdownStream.new()
+    assert feed_text(mut s, "# 一级标题\n") == "\u{1b}[1m一级标题\u{1b}[0m\n"
+    assert feed_text(mut s, "## 二级\n") == "\u{1b}[1m二级\u{1b}[0m\n"
+    assert feed_text(mut s, "### 三级\n") == "\u{1b}[1m三级\u{1b}[0m\n"
+    // 4 个及以上 # 统一按标题处理
+    assert feed_text(mut s, "#### 四级\n") == "\u{1b}[1m四级\u{1b}[0m\n"
+    // # 后无空格不是标题，原样输出
+    assert feed_text(mut s, "#hashtag\n") == "#hashtag\n"
+}
+
+test "markdown: inline code renders cyan" {
+    let s = MarkdownStream.new()
+    assert feed_text(mut s, "用 `codemode` 跑\n") == "用 \u{1b}[36mcodemode\u{1b}[0m 跑\n"
+    // 未闭合反引号原样保留
+    assert feed_text(mut s, "a `b\n") == "a `b\n"
+    // code 内的 ** 不再转粗体（先匹配到反引号）
+    assert feed_text(mut s, "`**x**`\n") == "\u{1b}[36m**x**\u{1b}[0m\n"
+}
+
+test "markdown: links render as text (url)" {
+    let s = MarkdownStream.new()
+    assert feed_text(mut s, "见 [文档](https://example.com/a) 完\n") == "见 文档 (https://example.com/a) 完\n"
+    // 非链接方括号原样
+    assert feed_text(mut s, "数组 [0] 不变\n") == "数组 [0] 不变\n"
+    // 半截链接原样
+    assert feed_text(mut s, "[text](no-close\n") == "[text](no-close\n"
+}
+
+test "markdown: italic single star and ** precedence" {
+    let s = MarkdownStream.new()
+    assert feed_text(mut s, "这是 *斜体* 字\n") == "这是 \u{1b}[3m斜体\u{1b}[0m 字\n"
+    assert feed_text(mut s, "**粗** 和 *斜*\n") == "\u{1b}[1m粗\u{1b}[0m 和 \u{1b}[3m斜\u{1b}[0m\n"
+    // 落单星号原样
+    assert feed_text(mut s, "2 * 3 = 6\n") == "2 * 3 = 6\n"
+    assert feed_text(mut s, "**未闭合\n") == "**未闭合\n"
+}
+
+test "markdown: code fence spans chunks, dim verbatim, no inline parsing" {
+    let s = MarkdownStream.new()
+    // 围栏定界符被 chunk 切开：行未结束前不出任何输出
+    assert feed_text(mut s, "``") == ""
+    assert feed_text(mut s, "`lua\n") == ""
+    // 围栏内整行 dim，**、` 等行内标记不解析
+    assert feed_text(mut s, "local x = **not bold** `raw`\n") == "\u{1b}[2mlocal x = **not bold** `raw`\u{1b}[0m\n"
+    // 围栏关行不输出
+    assert feed_text(mut s, "```\n") == ""
+    // 退出围栏后恢复正常渲染
+    assert feed_text(mut s, "**恢复正常**\n") == "\u{1b}[1m恢复正常\u{1b}[0m\n"
+}
+
+test "markdown: unclosed fence flush emits residual dim and resets fence" {
+    let s = MarkdownStream.new()
+    assert feed_text(mut s, "```\n") == ""
+    assert feed_text(mut s, "line one\nline two") == "\u{1b}[2mline one\u{1b}[0m\n"
+    // 残余无换行行在 flush 时按围栏内 dim 提交
+    assert flush_text(mut s) == "\u{1b}[2mline two\u{1b}[0m\n"
+    // flush 复位围栏状态：后续行正常渲染（不再 dim、不残留围栏）
+    assert feed_text(mut s, "**ok**\n") == "\u{1b}[1mok\u{1b}[0m\n"
+    // 无残余时 flush 不出行
+    assert flush_text(mut s) == ""
+}
+
+test "markdown: non-markdown lines pass through verbatim" {
+    let s = MarkdownStream.new()
+    assert feed_text(mut s, "- 列表项\n") == "- 列表项\n"
+    assert feed_text(mut s, "| a | b |\n") == "| a | b |\n"
+    assert feed_text(mut s, "> 引用\n") == "> 引用\n"
+    assert feed_text(mut s, "---\n") == "---\n"
+}
+
+test "markdown: flush commits leftover line without trailing newline" {
+    let s = MarkdownStream.new()
+    assert feed_text(mut s, "最终回答") == ""
+    assert flush_text(mut s) == "最终回答\n"
+    assert flush_text(mut s) == ""
+}
+
+test "markdown: accumulates partial lines across feeds and emits on newline" {
+    let s = MarkdownStream.new()
+    assert feed_text(mut s, "你") == ""
+    assert feed_text(mut s, "好\n世界") == "你好\n"
+    assert feed_text(mut s, "\n") == "世界\n"
+    assert flush_text(mut s) == ""
+}
+
+test "markdown: full streamed document renders each construct in order" {
+    let s = MarkdownStream.new()
+    let out = ""
+    out.push(feed_text(mut s, "# 标题\n\n"))
+    out.push(feed_text(mut s, "正文 **粗** 与 `c` 和 *斜* 与 [链接](http://x/y)\n"))
+    out.push(feed_text(mut s, "```zig\n"))
+    out.push(feed_text(mut s, "const x = **1**;\n"))
+    out.push(feed_text(mut s, "```\n"))
+    out.push(feed_text(mut s, "收尾 **残"))
+    assert feed_text(mut s, "**") == ""
+    out.push(flush_text(mut s))
+    let want = "\u{1b}[1m标题\u{1b}[0m\n\n"
+    want.push("正文 \u{1b}[1m粗\u{1b}[0m 与 \u{1b}[36mc\u{1b}[0m 和 \u{1b}[3m斜\u{1b}[0m 与 链接 (http://x/y)\n")
+    want.push("\u{1b}[2mconst x = **1**;\u{1b}[0m\n")
+    want.push("收尾 \u{1b}[1m残\u{1b}[0m\n")
+    assert out == want
+}

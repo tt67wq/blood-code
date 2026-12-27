@@ -1,0 +1,189 @@
+namespace vt
+
+// T-35 流式 Markdown → 终端 ANSI 行（方案 A 最小版）。
+// 显示层状态机：按行缓冲、跨 chunk 保持代码围栏；不触碰 session/messages
+// （喂模型的 final_text 原文不变）。所有输出行以 \n 结尾、err=false。
+
+/// 流式 Markdown 渲染状态：未完成行缓冲 + 代码围栏状态。
+pub struct MarkdownStream {
+    /// 尚未遇到 \n 的残行（跨 feed 累积）
+    pending: str,
+    /// 当前处于 ``` 代码围栏内
+    in_fence: bool,
+}
+
+pub fn MarkdownStream.new() -> MarkdownStream {
+    return MarkdownStream { pending: "", in_fence: false }
+}
+
+/// 把 Delta 增量喂进状态机，返回可立即输出的行（只含已完整结束的行：
+/// 遇到 \n 才提交该行；未结束的行留在内部缓冲，直到换行/围栏结束或 flush()）。
+pub fn MarkdownStream.feed(mut s: MarkdownStream, delta: str) -> Vec<Line> {
+    let out = Vec.new<Line>()
+    s.pending.push(delta)
+    let scanning = true
+    while scanning {
+        let n = s.pending.len()
+        let at = n
+        let i = 0
+        while i < n && at == n {
+            if s.pending.byte(i) == 10 { at = i }
+            i += 1
+        }
+        if at == n { break }
+        let line = s.pending[0..at].clone()
+        let rest = s.pending[at + 1 .. n].clone()
+        s.pending = rest
+        render_line(mut s, line, mut out)
+    }
+    return out
+}
+
+/// 回合结束/非 Delta 事件前调用：吐出未换行的残余行，并复位围栏状态
+/// （围栏未闭合不影响后续渲染）。
+pub fn MarkdownStream.flush(mut s: MarkdownStream) -> Vec<Line> {
+    let out = Vec.new<Line>()
+    if !s.pending.is_empty() {
+        let line = s.pending.clone()
+        s.pending = ""
+        render_line(mut s, line, mut out)
+    }
+    s.in_fence = false
+    return out
+}
+
+/// 渲染一条完整行（不含 \n）到 out；围栏开/关行自身不输出。
+fn render_line(mut s: MarkdownStream, line: str, mut out: Vec<Line>) {
+    if line.starts_with("```") {
+        s.in_fence = !s.in_fence
+        return
+    }
+    if s.in_fence {
+        // 围栏内原样输出，整行 dim，不做行内解析
+        out.push(Line { text: "\u{1b}[2m${line}\u{1b}[0m\n", err: false })
+        return
+    }
+    let heading = render_heading(line)
+    match heading {
+        .Some(text) => {
+            out.push(Line { text: text, err: false })
+            return
+        },
+        .None => (),
+    }
+    let rendered = render_inline(line)
+    out.push(Line { text: "${rendered}\n", err: false })
+}
+
+/// 标题行：行首 1 个及以上 # 后跟空格 → 去掉 # 前缀，整行加粗（4+ 统一处理）。
+fn render_heading(line: str) -> Option<str> {
+    let n = line.len()
+    let k = 0
+    while k < n && line.byte(k) == 35 {
+        k += 1
+    }
+    if k == 0 { return .None }
+    if k >= n { return .None }
+    if line.byte(k) != 32 { return .None }
+    return .Some("\u{1b}[1m${line[k + 1 .. n]}\u{1b}[0m\n")
+}
+
+/// 行内最小子集：**粗**、`code` cyan、[text](url) → text (url)、*斜体*。
+/// 只对完整行解析；未闭合标记原样保留。
+fn render_inline(line: str) -> str {
+    let out = ""
+    let n = line.len()
+    loop (i: u64 = 0, run: u64 = 0) {
+        if i >= n {
+            if run < n { out.push(line[run..n]) }
+            break
+        }
+        let b = line.byte(i)
+        if b == 42 && i + 1 < n && line.byte(i + 1) == 42 {
+            // **粗体**（** 优先匹配）
+            let close = find_pair(line, i + 2, 42, 42)
+            match close {
+                .Some(at) => {
+                    if run < i { out.push(line[run..i]) }
+                    out.push("\u{1b}[1m")
+                    out.push(line[i + 2 .. at])
+                    out.push("\u{1b}[0m")
+                    continue(at + 2, at + 2)
+                },
+                .None => (),
+            }
+        } else if b == 42 {
+            // *斜体*（单个 *）
+            let close = find_byte(line, i + 1, 42)
+            match close {
+                .Some(at) => {
+                    if run < i { out.push(line[run..i]) }
+                    out.push("\u{1b}[3m")
+                    out.push(line[i + 1 .. at])
+                    out.push("\u{1b}[0m")
+                    continue(at + 1, at + 1)
+                },
+                .None => (),
+            }
+        } else if b == 96 {
+            // `code` cyan
+            let close = find_byte(line, i + 1, 96)
+            match close {
+                .Some(at) => {
+                    if run < i { out.push(line[run..i]) }
+                    out.push("\u{1b}[36m")
+                    out.push(line[i + 1 .. at])
+                    out.push("\u{1b}[0m")
+                    continue(at + 1, at + 1)
+                },
+                .None => (),
+            }
+        } else if b == 91 {
+            // [text](url) → text (url)
+            let rb = find_byte(line, i + 1, 93)
+            match rb {
+                .Some(r) => {
+                    if r + 1 < n && line.byte(r + 1) == 40 {
+                        let rp = find_byte(line, r + 2, 41)
+                        match rp {
+                            .Some(p) => {
+                                if run < i { out.push(line[run..i]) }
+                                out.push(line[i + 1 .. r])
+                                out.push(" (")
+                                out.push(line[r + 2 .. p])
+                                out.push(")")
+                                continue(p + 1, p + 1)
+                            },
+                            .None => (),
+                        }
+                    }
+                },
+                .None => (),
+            }
+        }
+        continue(i + 1, run)
+    }
+    return out
+}
+
+/// 从 from 起找字节 target，返回其下标。
+fn find_byte(s: str, from: u64, target: u8) -> Option<u64> {
+    let n = s.len()
+    let i = from
+    while i < n {
+        if s.byte(i) == target { return .Some(i) }
+        i += 1
+    }
+    return .None
+}
+
+/// 从 from 起找相邻字节对 (a, b)，返回首字节下标。
+fn find_pair(s: str, from: u64, a: u8, b: u8) -> Option<u64> {
+    let n = s.len()
+    let i = from
+    while i + 1 < n {
+        if s.byte(i) == a && s.byte(i + 1) == b { return .Some(i) }
+        i += 1
+    }
+    return .None
+}

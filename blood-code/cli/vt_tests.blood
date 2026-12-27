@@ -817,3 +817,41 @@ test "vt t32 slash: /skills <unknown> prints not found and does not inject" {
       }
     }
 }
+// ---- T-35: 回合内 Delta 经流式 Markdown 渲染（显示层，落盘原文不变）----
+
+test "vt t35 markdown: vt_turn renders **bold** delta as ANSI and flushes at turn end" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+    provide { std.sys.Stdio.Capture } {
+        let port: u16 = 39890
+        // delta 跨 chunk 切开 ** 标记且无换行结尾：回合收尾 flush 后仍渲染成 ANSI 粗体
+        let replies = [
+            sse_reply([delta_chunk("**b"), delta_chunk("**")], true),
+        ]
+        let td = std.r#test.TempDir.with_prefix("t35md")?
+        defer td.close()?
+        let dir = td.join("md")?
+        let t0 = turn_with_log(dir, "md")?
+        let t = Turn { msg: "", settings: settings_for(port), home: t0.home, id: t0.id, dir: t0.dir, log: t0.log }
+        let messages = Vec.new<gateway.ChatMessage>()
+        messages.push(gateway.ChatMessage { role: "system", content: "sys" })
+        let src = std.tasks.CancelSource.new()
+        defer src.close()
+        scope {
+            let server = fork { fake_gateway(port, replies, src.token())? }
+            try {
+                vt_turn(mut t, mut messages, 128_000, "渲染我", mut BusyKeys.cooked())
+                src.cancel()
+                let served = server.join()?
+                assert served == 1
+                let out = std.sys.Stdio.Capture.stdout_text()?
+                assert out.contains("you: 渲染我\n")
+                assert out.contains("\u{1b}[1mb\u{1b}[0m\n")
+                assert !out.contains("**b**")
+                assert out.contains("[blood-code] context ")
+                let err = std.sys.Stdio.Capture.stderr_text()?
+                assert err.is_empty()
+            } catch { e => { src.cancel(); fail e } }
+        }
+    }
+    }
+}

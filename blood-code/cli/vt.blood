@@ -775,8 +775,19 @@ fn run_turn_raw(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64
     return busy
 }
 
-/// 一次提交：user 行普通打印进 scrollback → 帧落盘 → 引擎回合（Delta 直接
-/// write_out，⚙ 工具行，Warning 走 stderr）→ 收尾换行 + 状态行。
+/// T-35: 单个引擎事件 → 输出行。Delta 喂流式 Markdown 状态机（按行渲染 ANSI）；
+/// 其余事件先 flush Markdown 行缓冲残余，再走原样事件行（raw 语义不变）。
+priv fn emit_event(mut md: vt.MarkdownStream, ev: TurnEvent, raw: bool) needs { std.sys.Stdio } {
+    if ev is .Delta { text } {
+        emit_lines_raw(md.feed(text).view_of(), raw) ?? ()
+    } else {
+        emit_lines_raw(md.flush().view_of(), raw) ?? ()
+        emit_lines_raw(vt.event_lines(ev_of(ev)).view_of(), raw) ?? ()
+    }
+}
+
+/// 一次提交：user 行普通打印进 scrollback → 帧落盘 → 引擎回合（Delta 经
+/// vt.MarkdownStream 渲染 ANSI 行，⚙ 工具行，Warning 走 stderr）→ 收尾换行 + 状态行。
 /// 引擎失败不清空进程：一行 stderr 警告，已写帧留在盘上（T-13 泵同款语义）。
 fn vt_turn(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, text: str, mut busy: BusyKeys)
     needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, std.sys.Random, lua.LuaC, std.Unsafe, std.mem.Arena, std.os.Libc, std.tasks.Tasks, std.sys.ProcSys }
@@ -805,8 +816,10 @@ fn vt_turn(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, tex
     let stop_src = std.tasks.CancelSource.new()
     scope {
     let pump_task = fork { keyboard_pump(quit_ch.sink(), ahead_ch.sink(), cancel_src.share(), stop_src.token()) }
+    // T-35: Delta 经流式 Markdown 状态机渲染；跨事件保持行缓冲/围栏状态
+    let md = vt.MarkdownStream.new()
     let run: Option<TurnOutcome> = try { .Some(run_turn(settings, mut t, mut messages, budget, .Some(cancel_tok), { ev => {
-        let _ = emit_lines_raw(vt.event_lines(ev_of(ev)).view_of(), raw) ?? ()
+        emit_event(mut md, ev, raw)
         // 事件间隙顺带停泵：quit 已到就不用等回合收尾才停键盘任务
         if cancel_tok.is_cancelled() { stop_src.cancel() }
     } })?) } catch {
@@ -815,6 +828,9 @@ fn vt_turn(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, tex
         std.sys.IoError { .. } => .None,
         std.Malformed { .. } => .None,
     }
+    // 回合结束：run 返回后、写状态行前吐出最后残余（无换行结尾的行）
+    let md_tail = md.flush()
+    emit_lines_raw(md_tail.view_of(), raw) ?? ()
     stop_src.cancel()
     pump_task.join_ok()
     stop_src.close()
