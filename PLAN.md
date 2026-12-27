@@ -9,29 +9,19 @@
 Zig 版 fx 只当**行为规格**用：跑它、抓输入输出、录会话样本，做成回放夹具。
 Blood 版按 Blood 的习惯重新设计，模块划分、类型、行数都不与 Zig 版对应。
 
-保真契约（只有这四样）：
+保真契约（只有这四样）：session 磁盘格式（自家 v2 JSONL，crc32c；**不读 fx 旧会话**）、
+网关线上协议（SSE/chat completions）、CLI 参数与交互行为、工具语义（输入输出）。
+不保真：内部模块划分、并发结构、测试代码、代码行数。
 
-| 契约 | 原因 | 依据 |
-|---|---|---|
-| session 磁盘格式（blood-code 自己的 v2 JSONL） | 自家会话跨版本可读、崩溃不丢帧 | 沿用 fx v2 封帧设计（crc32c），但**不承诺读 fx 旧会话**（决策 10） |
-| 网关线上协议（SSE、chat completions） | 对端是真实 API | src/gateway/chat_completions_protocol.zig、sse.zig |
-| CLI 参数与交互行为 | 使用习惯不变 | src/main.zig |
-| 工具语义（输入输出） | 模型看到的工具面要一致 | src/tools/ |
+## 2. 已定决策
 
-不保真：内部模块划分、并发结构、测试代码（借行为重写断言）、代码行数。
-
-## 2. 已定决策（2026-12-26 确认）
-
-1. **不做 permissions**：full access 直跑，不留权限接口。后续要加回，工具执行入口是唯一插入点。
-2. **不做 MCP**：工具面只剩内置工具，capability_search 一并省掉。
-3. **codemode 只砍 QuickJS，保留 Lua**：vendor/lua 的 C 源码走 FFI 照搬，宿主用 Blood 重写。
-4. **HTTPS 直接用 pkg/http.tls**：官方标注 unaudited，个人使用、不上生产，风险接受。
-5. **功能迁移**：见第 1 节，Zig 源码不逐行读，只按需查行为。
-6. **不做 fx ask**：需要澄清直接在回复文本里问，不走结构化提问工具。
-7. **codemode 是一等公民**：模型工具面只有 `codemode`（Lua 脚本），无可选开关。7 个内置工具全部作为沙箱内 tools.* 桥，不注册为独立模型工具；协议层只解析一种 tool_call；宿主侧执行入口唯一。
-8. **不做回复语言校验**：语言只靠提示词"始终用中文回复"，无运行时检测/重问。
-9. **配置根 `~/.blood-code`**：settings/sessions/logs 都在这，不共用 ~/.fx。settings 沿用 fx schema，首次从 ~/.fx/settings.json 拷贝；夹具仍从 ~/.fx 取样本。
-10. **不兼容 fx 的 session 历史**（2026-12-26 确认）：resume 只读 blood-code 自家会话；不做 ~/.fx 存量导入/只读兼容。封帧格式沿用 fx v2 设计（已实现、够用），但字段可随 blood-code 需要演进，不受 fx 格式牵制。~/.fx 仍只作行为夹具来源。
+1. **不做 permissions**：full access 直跑；要加回时工具执行入口是唯一插入点。
+2. **不做 MCP**；capability_search 一并省掉。**不做 fx ask**：澄清用回复文本。**不做回复语言校验**：靠提示词。
+3. **codemode 只砍 QuickJS，保留 Lua**（vendor/lua FFI）；模型工具面只有 `codemode`，7 个内置工具全是沙箱内 tools.* 桥，协议层只一种 tool_call。
+4. **HTTPS 用 pkg/http.tls**：unaudited，个人使用风险接受。
+5. **功能迁移**：Zig 源码不逐行读，只当行为规格（见 §1）。
+6. **配置根 `~/.blood-code`**：settings 沿用 fx schema（首次从 ~/.fx 拷贝）；夹具从 ~/.fx 取。
+7. **不兼容 fx session 历史**：resume 只读自家 v2 JSONL，字段可演进。
 
 ## 3. 形态与包选型
 
@@ -73,30 +63,16 @@ blood-code/
 
 ## 7. 里程碑台账（全部完成，详情见 git log 与 .agents/tasks/）
 
-| 里程碑 | 交付 | 收官测试数 |
+| 里程碑 | 交付 | 测试 |
 |---|---|---|
-| M0 摸底 | 三 spike：Lua FFI / http.tls+SSE / tui 真 pty | 3 |
-| M1 能对话 | 一句话→流式→落盘（v2 封帧） | 20 |
-| M2 能干活 | codemode 全链路：SSE tool_call fold→Lua 沙箱→role:tool；7 工具桥 | 51 |
-| M3 能续命 | resume/--list、compaction、checkpoint 尾部回放 | 78 |
-| M4 能看 | T-11 引擎抽取 + T-13 接线（inline 单线程泵） | 110 |
-| M5 wave-1 | T-14 covers 收紧+硬路径 / T-15 busy 键盘泵 | 118 |
-| T-16..T-30 | VT 纯终端（弃全屏）、中文退格、状态行真窗口、轮数上限、防失控、T-22..T-26 中断（头/工具期/全程/ESC/退出语义）、T-27 slash、T-28 补全、T-29/T-30 skill | 195 |
+| M0–M3 | spike→对话→codemode 全链路→resume/compaction | 3→78 |
+| M4–M5 | 引擎抽取/inline 泵/covers 收紧/busy 键盘泵 | 110→118 |
+| T-16..T-30 | VT 纯终端（弃全屏）、中文退格、状态行、轮数上限、防失控、T-22..T-26 中断、T-27 slash、T-28 补全、T-29/30 skill | 195 |
 
-T-31..T-40（全绿，当前 242）：
-- T-31/32 `/skills` 参数 Tab 补全 + `<name>` 启用（注入 `<skill_content>` user 消息）
-- T-33 codemode PI 风格显示：脚本预览、嵌套调用 ✓/✗+耗时、输出预览、Took
-- T-34 codemode 左侧竖线卡片（40 列 `╭─`/`╰─`、绿✓红✗、粗体名、dim 耗时/输出）
-- T-35 流式 Markdown：`vt/markdown.blood` `MarkdownStream`（行缓冲、围栏、标题/粗斜/code/链接）
-- T-36 `/skills` 注入消息落盘（修 `covered_seq=0`：先 `append_user` 再 push messages）
-- T-37 压缩预算读 settings（`auto_compact_tokens/percent`、`compact_at_tokens`、`budget_for_settings`）
-- T-38 SSE usage 实测：`usage.prompt_tokens`→`ChunkAcc/Reply/TurnOutcome`→状态行+/status 优先实测，回退估算（不改压缩阈值）
-- T-39 `/copy`：复制本进程最近一条 assistant 回复原文（`spawn_stdin` 管道喂 pbcopy/xclip；`/reset` `/new` 清空），fx 三句提示
-- T-40 退出打印 resume 提示：`exit_notice(id)` = `Continue session with: blood-code --resume <id>`，raw（leave_seq 后）与 cooked 退出都打；242 测试绿
-- T-41 输入历史 Up/Down（raw 自绘路径）：`LineState` history/hist_idx/hist_draft + record_history/history_prev/history_next；相邻去重、草稿恢复、busy 吞掉；cooked 终端 canonical 收不到按键只记历史；260 测试绿
-- T-43 粘贴图片：`/paste` 与 raw Cmd+V（kitty CSI-u `0x1b[118;9u`）经 osascript 取剪贴板 PNG 落 `<session>/images/<n>.png`，提示符占位 `[image #N]`；`ChatMessage.images` → request_body multipart `image_url` data URL；session user 帧 images 字段 + resume 还原；compactor 每图 1000 tokens；278 测试绿
-- T-45（原 T-44 + ISSUE-2）：user 行 cyan+bold `you:` 前缀（`S_YOU`/`user_line`、实时与 prefill 共用），assistant 前缀 dim（`S_MD`），prefill 经 MarkdownStream 渲染（修 resume 丢渲染）；summary 行 dim；262 测试绿
-
+T-31..T-45（全绿，当前 278）：
+- T-31/32 `/skills` 补全 + 启用；T-33/34 codemode PI 风格/左竖线卡片；T-35 流式 Markdown（MarkdownStream）
+- T-36 `/skills` 注入落盘（covered_seq=0）；T-37 压缩预算读 settings；T-38 SSE usage 实测；T-39 `/copy`（pbcopy/xclip）
+- T-40 退出打 `Continue session with: blood-code --resume <id>`；T-41 输入历史 Up/Down（raw）；T-43 Cmd+V/`/paste` 图片粘贴（multipart image_url + session images + resume 还原）；T-45（T-44+ISSUE-2）user cyan / assistant dim 前缀 + resume prefill 走 MarkdownStream
 收官门（未过）：双版本跑同一任务集，行为一致后 Blood 版转正。
 wave-2 候选（自用撞到再做）：blobs 外置、二进制回放缓存、JSONL 治理、
 fx 31% 比例压缩策略对齐、网关 /models 能力查询。
@@ -107,24 +83,21 @@ bug（closed）：ISSUE-2 resume 回放历史时 Markdown 渲染丢失（T-45 �
 ## 8. 速查与活页
 
 技术要点（踩坑沉淀，写代码前先看）：
-- Lua FFI：lua_pcall 是宏→绑 lua_pcallk(L,n,r,f,0,NULL)；分配器用 luaL_newstate
-- http：http.tls 独立 add；SSE 走 HttpStream.open + next_sse；本地明文网关要 StreamConfig{allow_http,allow_private_ips}；SSE 尾块 choices 可能为空（usage）
-- tui：包要 ffi: Ffi {}；main 提供 Host/Libc/ExitCleanup/terminal.HostSys/TermWakeCtlSys 五件套；测试用 tui.TestApp
-- Blood 语法：Option<T>；无 as 用 .to_u64()；! 非 not；try { expr? } catch { _ => ... }；${...} 内不转义引号；str 切片 s[a..b]（view 要 .clone()）
-- 测试：内存盘 provide { std.sim.SimDisk(), std.sys.SimFs, ... }；写文件走 std.sys.Fs.write_all（Libc 直通在 SimFs 里 ENOENT）；TempDir 的 path() 无 ?；assert 不支持消息参数
-- ISSUE-1：磁盘格式测试覆盖每种帧形态（平铺+嵌套 JSON）；seal 入参=不含顶层闭括号的前缀；worker 自报校验不可信，conductor 独立复核
-- **Channel/Sink 线性契约（T-24）**：Sink 进 fork 必须在 job 内 `ch.sink()`；泵收尾用 `sink.release()` 非 `close()`（close 后 `into_vec` 掉尾字节）；`try_send` 的 Result 必须 match；join 泵之后再 `into_vec` 排干（live_view 拒先排干后 join）
-- **CRC 复核口径**：`payload_crc` = std.hash.crc32c（session/main.blood:4），`seal` 补唯一 `}`（:13）。整行 = `<payload>,"crc":"<8位小写hex>"}`
-  - 复核：`i = line.rfind(b',"crc"')` → `crc32c(line[:i])`（不加 `}`）与 `int(j['crc'], 16)` 比；禁止 json.dumps 重序列化
-  - 帧类型字段是顶层 `type` 非 `item_type`
-- 测量教训：汉字/宽字符行比对以 raw 字节为权威；termios 恢复以子进程内 stty 为权威；流式判定用内容 hash 采样 + 长任务 ≥1.5s 窗
-- codemode 预算头是 Lua `-- @options:`（`//` 语法错）；macOS 无 timeout 命令（python subprocess 包超时）
-- **假网关 cancel 坑（T-21）**：`Net.accept_nonblocking` 不查 cancel token，引擎提前停时 accept 永挂；cancel 后主任务 `Net.connect` poke 一下 listener 再 join；测试 replies 末尾加 done 哨兵
-- **Blood 闭包传参坑（T-22）**：多行块闭包 `{ x => { ... } }` 后不能再跟实参；捕获闭包不能 let 绑定（只能内联进形参）；cancel 参数一律放闭包形参之前；`Option<CancelToken>` 是 Copy
-- `rex window ls --json` 名字字段是 `label` 非 `title`
-- skill 发现只认 4 根（.claude/.agents skills），系统提示词追加 `<available_skills>`
+- Lua FFI：lua_pcall→lua_pcallk(L,n,r,f,0,NULL)；luaL_newstate 作分配器
+- http：http.tls 独立 add；SSE 走 HttpStream.open+next_sse；本地明文网关要 StreamConfig{allow_http,allow_private_ips}；SSE 尾块 choices 可能为空（usage）
+- tui：包要 ffi: Ffi {}；main 提供 Host/Libc/ExitCleanup/terminal.HostSys/TermWakeCtlSys；测试用 tui.TestApp
+- Blood 语法：Option<T>；无 as 用 .to_u64()；! 非 not；try { expr? } catch { _ => ... }；${...} 内不转义引号；切片 s[a..b]（view 要 .clone()）
+- 测试：内存盘 provide { std.sim.SimDisk(), std.sys.SimFs, ... }；写文件走 std.sys.Fs.write_all；TempDir path() 无 ?；assert 不支持消息参数
+- 磁盘格式测试覆盖平铺+嵌套 JSON（ISSUE-1）；seal 入参=不含顶层闭括号的前缀；worker 自报校验不可信，conductor 独立复核
+- **CRC 复核**：`payload_crc`=std.hash.crc32c（session/main.blood:4），`seal` 补唯一 `}`（:13）。整行 = `<payload>,"crc":"<8位小写hex>"}`；`i=line.rfind(b',"crc"')` → crc32c(line[:i])（不加 `}`）比 `int(j['crc'],16)`；禁止 json.dumps 重序列化；帧类型字段是顶层 `type` 非 `item_type`
+- **Channel/Sink 线性契约（T-24）**：Sink 进 fork 必须在 job 内 `ch.sink()`；泵收尾用 `sink.release()` 非 `close()`（close 后 `into_vec` 掉尾字节）；`try_send` 的结果必须 match；join 泵之后再 `into_vec` 排干
+- **假网关 cancel 坑（T-21）**：`Net.accept_nonblocking` 不查 cancel token；cancel 后 `Net.connect` poke 一下 listener 再 join；replies 末尾加 done 哨兵
+- **Blood 闭包传参坑（T-22）**：多行块闭包 `{ x => { ... } }` 后不能再跟实参；捕获闭包不能 let 绑定；cancel 参数放闭包形参之前
+- 测量教训：宽字符行比对以 raw 字节为权威；termios 恢复以子进程内 stty 为权威；流式判定用内容 hash 采样 + 长任务 ≥1.5s 窗
+- codemode 预算头是 Lua `-- @options:`；macOS 无 timeout 命令（python subprocess 包超时）
+- `rex window ls --json` 字段是 `label`；skill 发现只认 4 根（.claude/.agents skills）
 
-活页：
-- [ ] 双版本同任务集对照 → 转正（M5 收官门，10 任务集 conductor 拟）
-- [ ] 超长 JSONL 治理（SSD 紧缺，撞到体积痛点再启动）：闲置 N 天 zstd 归档（resume 透明解压）优先；红线=log.jsonl 权威只追加、派生物可重建
-- [ ] minor 挂账：raw type-ahead 二次消费只一层；raw_loop/vt_run_raw 双循环体需同步；硬路径 Warning 归因保守超集；safe_cover_before 冗余防线可留可删
+活页（未做）：
+- [ ] 双版本同任务集对照 → 转正（M5 收官门）
+- [ ] 超长 JSONL 治理（SSD 紧张时再做）：闲置 N 天 zstd 归档（resume 透明解压）；红线=log.jsonl 只追加、派生物可重建
+- [ ] minor：raw type-ahead 二次消费只一层；raw_loop/vt_run_raw 双循环体需同步；硬路径 Warning 归因保守超集
