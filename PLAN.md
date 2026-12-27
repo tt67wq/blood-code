@@ -94,6 +94,7 @@ T-31..T-40（全绿，当前 242）：
 - T-39 `/copy`：复制本进程最近一条 assistant 回复原文（`spawn_stdin` 管道喂 pbcopy/xclip；`/reset` `/new` 清空），fx 三句提示
 - T-40 退出打印 resume 提示：`exit_notice(id)` = `Continue session with: blood-code --resume <id>`，raw（leave_seq 后）与 cooked 退出都打；242 测试绿
 - T-41 输入历史 Up/Down（raw 自绘路径）：`LineState` history/hist_idx/hist_draft + record_history/history_prev/history_next；相邻去重、草稿恢复、busy 吞掉；cooked 终端 canonical 收不到按键只记历史；260 测试绿
+- T-43 粘贴图片：`/paste` 与 raw Cmd+V（kitty CSI-u `0x1b[118;9u`）经 osascript 取剪贴板 PNG 落 `<session>/images/<n>.png`，提示符占位 `[image #N]`；`ChatMessage.images` → request_body multipart `image_url` data URL；session user 帧 images 字段 + resume 还原；compactor 每图 1000 tokens；278 测试绿
 - T-45（原 T-44 + ISSUE-2）：user 行 cyan+bold `you:` 前缀（`S_YOU`/`user_line`、实时与 prefill 共用），assistant 前缀 dim（`S_MD`），prefill 经 MarkdownStream 渲染（修 resume 丢渲染）；summary 行 dim；262 测试绿
 
 收官门（未过）：双版本跑同一任务集，行为一致后 Blood 版转正。
@@ -102,13 +103,6 @@ fx 31% 比例压缩策略对齐、网关 /models 能力查询。
 bug（closed）：ISSUE-2 resume 回放历史时 Markdown 渲染丢失（T-45 修：prefill 走 MarkdownStream）。
 
 功能 plan（待排期）：
-- T-43 输入栏 Cmd+V 粘贴图片（对齐 fx `/paste` + 粘贴图片附件）：
-  - fx 参照：macOS 用 `osascript` 取剪贴板 PNG（`the clipboard as «class PNGf»`）写临时 png → 生成 image attachment；只 macos 支持，其它平台报不支持。
-  - blood-code 形态：`VtContext` 或输入层加 `pending_images: Vec<str>`（临时 png 路径，放 `~/.blood-code/tmp/images/<id>.png` 或系统 temp）；
-    raw 循环检测 Cmd+V（CSI u 的 `61;9u`/mac 常见 `v`? 实际终端编码需实测：kitty keyboard protocol 下 Cmd+V = `[118;9u`，非 kitty 下是普通 `v`）→ 调 `paste_image` → 输入栏显示 `[image #N]` 占位；提交时把 image attachment 放进 user 消息（OpenAI 兼容 `content: [{type:"text"},{type:"image_url",...}]`，gateway 需支持）。
-  - 最小版：先只做「存图 + 占位 + 提交带 image_url」；不做缩略图渲染、不做 `/paste` 命令补齐、不做多图裁剪缩放。
-  - 依赖：gateway `ChatMessage.content` 目前是 str，需要扩成可带 image parts（改动面：gateway/main、session 帧、compactor 估算、resume 回放显示）。
-  - 测试：`paste_image` 命令构造纯函数；gateway 请求体带 image_url 的 golden；pty 实测 Cmd+V 后提交请求体含图片。
 提示词骨架（已实现于 cli/prompt.blood，五段：身份/唯一工具 codemode/沙箱规则/行为纪律/回复格式）。
 
 ## 8. 速查与活页
