@@ -113,6 +113,10 @@ ToolDone 出 │ 嵌套调用行（绿✓/红✗、粗体名、暗色耗时）+ 
 T-35 流式 Markdown 渲染（方案 A 最小版，213 测试绿）：vt/markdown.blood 新 MarkdownStream
 （按行缓冲、跨 chunk 保持 ``` 围栏）；标题加粗、**粗**/*斜*、`code` cyan、[text](url)→text (url)；
 围栏内原样 dim；cli/vt.blood 的 vt_turn 事件回调接 md.feed，非 Delta 事件前与回合收尾 flush。
+T-36 /skills <name> 注入消息落盘（217 测试绿）：dispatch_slash 成功启用时先
+t.log.append_user(t.turn, msg)? 再 push 进 messages（写帧失败走 ? 上报、不注入不打印），
+修掉 T-32 未落盘 skill user 消息导致 covered_seq 首条失配返回 0 → 压缩失效；
+回归测试 4 条（落盘帧、checkpoint covers>0、resume 只出现一次、失败不注入）。
 wave-2 候选（自用撞到再做）：blobs 外置、二进制回放缓存、JSONL 治理、
 fx 31% 比例压缩策略对齐、网关 /models 能力查询。
 
