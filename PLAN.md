@@ -98,7 +98,7 @@ bug（closed）：ISSUE-2 resume 回放历史时 Markdown 渲染丢失（T-45 �
 - `rex window ls --json` 字段是 `label`；skill 发现只认 4 根（.claude/.agents skills）
 
 功能 plan（待排期）：
-- T-46 rex 状态上报（OSC 7501）：对齐 fx `src/ui/terminal/program_status.zig`。`\x1b]7501;state=working:app=blood-code\x1b\\` / `state=done` / `state=error` / `state=idle`；退出或挂起写 `state=clear`。每回合开始 working、成功 done、失败 error、中断 idle；去重只写变化；base64 msg 仅 blocked（blood-code 无阻塞态，暂不发）。越过非支持终端无副作用。
+- T-46 rex 状态上报（OSC 7501）：`vt/program_status.blood`（report/clear_seq/Reporter 去重）；vt_turn 开始 working、成功 done、失败 error、中断 idle；退出在 leave_seq 后写 `state=clear`；仅 stdout 为 tty 时直写；rex `com.superlogical.terminal.program_status` 实测识别 app=blood-code（working/done）；289 测试绿
 
 活页（未做）：
 - [ ] 双版本同任务集对照 → 转正（M5 收官门）
