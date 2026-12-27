@@ -93,6 +93,7 @@ T-31..T-40（全绿，当前 242）：
 - T-38 SSE usage 实测：`usage.prompt_tokens`→`ChunkAcc/Reply/TurnOutcome`→状态行+/status 优先实测，回退估算（不改压缩阈值）
 - T-39 `/copy`：复制本进程最近一条 assistant 回复原文（`spawn_stdin` 管道喂 pbcopy/xclip；`/reset` `/new` 清空），fx 三句提示
 - T-40 退出打印 resume 提示：`exit_notice(id)` = `Continue session with: blood-code --resume <id>`，raw（leave_seq 后）与 cooked 退出都打；242 测试绿
+- T-41 输入历史 Up/Down（raw 自绘路径）：`LineState` history/hist_idx/hist_draft + record_history/history_prev/history_next；相邻去重、草稿恢复、busy 吞掉；cooked 终端 canonical 收不到按键只记历史；260 测试绿
 
 收官门（未过）：双版本跑同一任务集，行为一致后 Blood 版转正。
 wave-2 候选（自用撞到再做）：blobs 外置、二进制回放缓存、JSONL 治理、
@@ -100,11 +101,6 @@ fx 31% 比例压缩策略对齐、网关 /models 能力查询。
 bug（open）：ISSUE-2 resume 回放历史时 Markdown 渲染丢失（prefill_lines 原文透传，未走 MarkdownStream）。
 
 功能 plan（待排期）：
-- T-41 输入历史 Up/Down：输入栏按 Up/Down 翻查本会话 user 输入（含 slash 原文）。
-  - 落点：`vt/main.blood` `Edit` 加 `.HistPrev/.HistNext`（或 LineState.feed 出 `.Up/.Down`），`cli/vt.blood` raw 循环与 cooked 循环共用一份 ring（按提交顺序存，去重相邻重复；翻到最旧后 Up 不动，翻回最新后 Down 回到空行/草稿；切到 history 时保存当前草稿）。
-  - 只存本进程本次会话的 user 输入（不读磁盘历史，resume 不预载）；`/quit` 等不进入。Tab 补全与 history 互斥（编辑键入后退出 history 模式）。
-  - 键位确认：keys.blood 已有 `Key.Up/Down`；先确认 TextInputState 默认是否吃掉了 Up/Down（若已处理成移动光标需在 feed 前拦截）。
-  - 测试：vt 层 feed 喂 `\x1b[A`/`\x1b[B`；raw 循环 pty 实测 Up 回填、Down 还原草稿；cooked 同样有效。
 - T-43 输入栏 Cmd+V 粘贴图片（对齐 fx `/paste` + 粘贴图片附件）：
   - fx 参照：macOS 用 `osascript` 取剪贴板 PNG（`the clipboard as «class PNGf»`）写临时 png → 生成 image attachment；只 macos 支持，其它平台报不支持。
   - blood-code 形态：`VtContext` 或输入层加 `pending_images: Vec<str>`（临时 png 路径，放 `~/.blood-code/tmp/images/<id>.png` 或系统 temp）；
