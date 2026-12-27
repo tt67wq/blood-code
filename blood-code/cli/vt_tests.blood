@@ -126,7 +126,8 @@ test "vt wiring: real engine turn streams append-only lines + status into Stdio"
                 assert served == 2
                 let out = std.sys.Stdio.Capture.stdout_text()?
                 // user 行普通打印（进 scrollback），⚙ 两行，流式正文，收尾状态行
-                assert out.contains("you: 跑个工具\n")
+                // T-45: 实时 user 行带 cyan+bold 前缀（vt_turn 路径），正文默认色
+                assert out.contains("\u{1b}[1;36myou:\u{1b}[0m 跑个工具\n")
                 assert out.contains("\u{1b}[2m╭─\u{1b}[0m codemode ")
                 assert out.contains("\u{1b}[2m│\u{1b}[0m vt-e2e-ok\n")
                 assert out.contains("\u{1b}[2m╰─ Took ")
@@ -844,7 +845,8 @@ test "vt t35 markdown: vt_turn renders **bold** delta as ANSI and flushes at tur
                 let served = server.join()?
                 assert served == 1
                 let out = std.sys.Stdio.Capture.stdout_text()?
-                assert out.contains("you: 渲染我\n")
+                // T-45: user 行 cyan+bold 前缀；assistant 正文仍走 Markdown 渲染
+                assert out.contains("\u{1b}[1;36myou:\u{1b}[0m 渲染我\n")
                 assert out.contains("\u{1b}[1mb\u{1b}[0m\n")
                 assert !out.contains("**b**")
                 assert out.contains("[blood-code] context ")

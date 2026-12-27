@@ -156,15 +156,46 @@ test "vt: prefill_lines prints summary + user/assistant rows, skips tools" {
     ]
     let rows = prefill_lines(hist)
     let joined = std.text.join(rows_to_texts(rows.view_of()), "\u{0}")
+    // T-45: 前缀与正文之间插了 ANSI reset，"you: 第三问" 连续子串不再存在；
+    // 改为锁整行 ANSI 形态（锁样式）+ 正文片段 contains（锁文案不改）
     assert joined.contains("前两轮要点")
-    assert joined.contains("you: 第三问")
-    assert joined.contains("blood-code: 第三答")
+    assert joined.contains("第三问")
+    assert joined.contains("第三答")
+    assert rows.len() == 3
+    assert rows[0].text == "\u{1b}[2m· [conversation summary] 前两轮要点\u{1b}[0m\n"
+    assert rows[1].text == "\u{1b}[1;36myou:\u{1b}[0m 第三问\n"
+    assert rows[2].text == "\u{1b}[2mblood-code:\u{1b}[0m 第三答\n"
     assert !joined.contains("工具结果不上屏")
     // 空 assistant（tool_calls 帧）不成行
     for r in rows.view_of() {
         assert !r.text.is_empty()
         assert !r.err
     }
+}
+
+test "vt t45: prefill renders assistant markdown (heading/bold/inline code/fence), dim prefix on first line only" {
+    let hist = [
+        HistMsg { role: "assistant", content: "# 标题\n**粗** 和 `code`\n```json\n{\"a\": 1}\n```\n尾行" },
+    ]
+    let rows = prefill_lines(hist)
+    // 首行 = dim 前缀 + 渲染后首行（标题加粗）；围栏开/关行自身不输出
+    assert rows.len() == 4
+    assert rows[0].text == "\u{1b}[2mblood-code:\u{1b}[0m \u{1b}[1m标题\u{1b}[0m\n"
+    // 后续渲染行不再加前缀（择一：只首行加前缀，测试锁定）
+    assert rows[1].text == "\u{1b}[1m粗\u{1b}[0m 和 \u{1b}[36mcode\u{1b}[0m\n"
+    assert rows[2].text == "\u{1b}[2m{\"a\": 1}\u{1b}[0m\n"
+    assert rows[3].text == "尾行\n"
+    for r in rows.view_of() { assert !r.err }
+}
+
+test "vt t45: user_line cyan bold prefix shared by realtime and prefill; style consts" {
+    assert user_line("hi") == "\u{1b}[1;36myou:\u{1b}[0m hi\n"
+    assert S_YOU == "\u{1b}[1;36myou:\u{1b}[0m "
+    assert S_MD == "\u{1b}[2mblood-code:\u{1b}[0m "
+    // prefill 与实时 user 行同一形式
+    let rows = prefill_lines([HistMsg { role: "user", content: "hi" }])
+    assert rows.len() == 1
+    assert rows[0].text == user_line("hi")
 }
 
 fn rows_to_texts(rows: [Line]) -> Vec<str> {

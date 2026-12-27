@@ -907,7 +907,7 @@ fn vt_turn(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, tex
 {
     let raw = busy.raw
     let show = try {
-        emit_lines_raw([vt.Line { text: "you: ${text}\n", err: false }], raw)?
+        emit_lines_raw([vt.Line { text: vt.user_line(text), err: false }], raw)?
         t.log.append_user(t.turn, text)?
         true
     } catch { std.sys.IoError { .. } => false }
