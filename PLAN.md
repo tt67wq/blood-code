@@ -37,7 +37,7 @@ Blood 版按 Blood 的习惯重新设计，模块划分、类型、行数都不�
 
 CLI 入口 → agent 循环（cli/engine.blood，TurnEvent 五形态+Thinking）→ gateway（pkg/http+SSE）；
 codemode 唯一模型工具（vendor/lua FFI）→ tools.* 桥 7 工具；session v2 JSONL crc32c 封帧；
-VT 纯终端交互（默认，无参/make tui；旧全屏 --full-tui 留后路）。配置 ~/.blood-code/settings.json（fx schema）。
+VT 纯终端交互（无参/make tui；全屏 TUI 方案已弃，代码不再演进）。配置 ~/.blood-code/settings.json（fx schema）。
 现成包：http+http.tls（HTTPS/SSE）、tui+terminal+ansi（输入解码/编辑器）、std.sys.Process、
 walk/fuzzy/diff/regex/syntax/md 按需。compactor/profiles/recovery 并入相邻模块不单独建包。
 
@@ -68,7 +68,7 @@ blood-code/
     lua/ config/ gateway/ session/ compactor/ bridge/
     cli/                 # main/engine/vt/tui/resume/prompt/loop
     vt/                  # VT 纯终端面（LineState grapheme 编辑器/status_line/事件渲染）
-    ui/                  # 旧全屏壳（--full-tui 后路）
+    ui/                  # 已弃全屏壳（仅存档，不再演进）
     spike_http/ spike_tui/   # M0 探路存档
 ```
 
@@ -80,7 +80,7 @@ blood-code/
 | M1 能对话 | 一句话→流式→落盘（v2 封帧） | 20 |
 | M2 能干活 | codemode 全链路：SSE tool_call fold→Lua 沙箱→role:tool→≤16 轮；7 工具桥 | 51 |
 | M3 能续命 | resume/--list、compaction、checkpoint 尾部回放；16 轮 exit 1 | 78 |
-| M4 能看 | T-11 引擎抽取+T-12 TUI 壳+T-13 接线（inline 单线程泵，LuaC 不可跨 worker） | 110 |
+| M4 能看 | T-11 引擎抽取+T-13 接线（inline 单线程泵，LuaC 不可跨 worker）；全屏壳后被 VT 取代 | 110 |
 | M5 wave-1 | T-14 covers 收紧+硬路径 / T-15 busy 键盘泵 | 118 |
 | T-16 VT | 弃全屏改 VT 纯终端（用户指示）：scrollback、无 1049、状态行对齐 fx、9 退出路径 termios 恢复 | 137 |
 | T-17 中文退格 | 空闲输入 raw 自绘（grapheme 一下一簇），busy 路径零改动 | 152 |
@@ -163,4 +163,3 @@ M2 实现时按桥面实际能力裁剪，不引入未实现的工具名。
 - [ ] 双版本同任务集对照 → 转正（M5 收官门，10 任务集 conductor 拟）
 - [ ] 超长 JSONL 治理（SSD 紧缺，撞到体积痛点再启动）：首选闲置 N 天 zstd 归档（resume 透明解压）；次选换代截断（风险高需回放护住）；红线=log.jsonl 权威只追加、派生物可重建；动手前先 du 找大头
 - [ ] minor 挂账汇总：raw type-ahead 二次消费只一层（连续两 busy 回合打字丢第二层）；raw_loop/vt_run_raw 双循环体需同步；硬路径 Warning 归因保守超集；safe_cover_before 冗余防线可留可删；lint 既有 5 条 T-16/T-17 遗留 advice
-- [x] tui 帧率压测：T-12 已做且评审数字复核（400 行折行 transcript × 1000 tick+redraw ≈ 2.4–2.9ms/帧，无 panic）；VT 默认后仅 --full-tui 后路相关，关闭。Zig auto_classifier 裁剪影响同关闭（M2 按无 permissions 实现未再撞）
