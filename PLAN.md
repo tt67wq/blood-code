@@ -95,8 +95,11 @@ BLOOD_CODE_MAX_ROUNDS 可设有限帽（0/junk=不限），Warning 显示真实�
 随后全屏后路物理删除（ui/ 包、cli/tui.blood、--full-tui、make full-tui/demo；144 测试绿，VT/汉字退格实测无回归）。
 
 收官门（未过）：双版本跑同一任务集，行为一致后 Blood 版转正。
-wave-2 候选（自用撞到再做）：防失控检测（fx 的重复相同 shell 失败/重复畸形参数即停，T-20 实测
-resume 模糊指令模型 95 轮漫游不收尾——不限轮后这是唯一护栏缺口）、blobs 外置、二进制回放缓存、JSONL 治理（见活页）、优雅中断、
+T-21 防失控检测 ✅（红→绿 @b5fa971，150 测试绿，真网关实测同参失败 3 次即停）：
+同参失败计数（blake3 key，Vec 线性扫——每轮 n 极小无 HashDoS 面），第 2 次失败 tool result
+追加升级指引，第 3 次干净收尾（done=true/hit_limit=false/exit 0）+ Warning；畸形参数不计入
+同参失败，连续 3 轮全畸形单独停。对齐 fx tool_admission.zig。
+wave-2 候选（自用撞到再做）：blobs 外置、二进制回放缓存、JSONL 治理（见活页）、优雅中断（Ctrl-C/Ctrl-D 现无法中断会话，用户已报）、
 fx 31% 比例压缩策略对齐（现固定预算 128k，compact at 显示差异是策略不同非 bug）、网关 /models 能力查询（现读 settings metadata）。
 
 ### 提示词骨架（已实现于 cli/prompt.blood，对照参考）
@@ -160,6 +163,7 @@ M2 实现时按桥面实际能力裁剪，不引入未实现的工具名。
 - termios 恢复以**子进程内 stty** 为权威（pty master 端 tcgetattr 假阴性）
 - 流式判定用内容 hash 采样 + 长任务 ≥1.5s 窗（固定屏长恒定、短任务采不到增长）
 - codemode 预算头注释是 Lua `-- @options:`（`//` 语法错）；macOS 无 timeout 命令（python subprocess 包超时）
+- **假网关 cancel 坑（T-21 钉死）**：`Net.accept_nonblocking` 内部 `net_wait_then_accept` 会 poll 等可读且**不查 cancel token**——引擎提前停（guard/cap break）而 replies 有剩余时，网关永阻塞 accept，`Task.join` 永挂（sample 栈：join→pool_wait→ulock_wait；网关线程：accept→poll）。修法：cancel 后主任务 `Net.connect` poke 一下 listener 再 join，网关 accept 返回后查 cancel 退出。测试 replies 末尾加 done 哨兵，guard 失效时变成 served 数断言失败而非永挂。`Net.connect(addr, timeout: Option<Timespec>)` 两参
 - `rex window ls --json` 名字字段是 `label` 非 `title`
 
 活页：
