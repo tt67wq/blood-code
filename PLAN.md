@@ -152,6 +152,12 @@ T-28 slash 自动补全 ✅（188 测试绿）：提示符里 Tab 补全命令�
 completable_commands；vt Edit 加 Complete（空闲 Tab → Complete，busy 吞掉）；vt_run_raw 用
 complete_origin 记住首按前的前缀实现轮换，新键入/提交/清行重置。pty 实测 /he→/help、/ef→
 "/effort "、/q→/quit exit 0、/c 两按轮换 clear/compact。
+T-29 skill 支持 ✅（191 测试绿）：只认 4 个根——工作区 .claude/skills、.agents/skills，
+全局 ~/.claude/skills、~/.agents/skills（其余 fx 兼容根不扫）。每个 skill 是子目录 + SKILL.md，
+frontmatter 取 name（缺省用目录名）/description（单行、引号、>/| 折叠块）；同名工作区优先。
+cli/skills.blood 新增 discover_skills / parse_skill_frontmatter / skills_prompt_section；
+system_prompt() 追加 fx 风格 <available_skills> 目录（只 name+description，正文不预加载，
+模型想读用 read_file 桥），无 skill 时为空串，任何 IoError 兜底为空段。
 wave-2 候选（自用撞到再做）：blobs 外置、二进制回放缓存、JSONL 治理（见活页）、
 fx 31% 比例压缩策略对齐（现固定预算 128k，compact at 显示差异是策略不同非 bug）、网关 /models 能力查询（现读 settings metadata）。
 
