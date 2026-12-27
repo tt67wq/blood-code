@@ -299,3 +299,18 @@ test "vt: Thinking renders dim-wrapped streaming increments, Delta stays plain" 
     assert none.len() == 0
 }
 
+// ---- T-24: busy ESC = 中断回合（对齐 Ctrl+C），空闲 ESC 仍是清行 ----
+
+test "vt t24: busy ESC sets quit_pending like Ctrl+C; idle ESC still clears" {
+    let b = LineState.new(80)
+    let _ = LineState.feed(mut b, terminal.Event.Key { code: 'x', mods: 0, kind: terminal.KEY_PRESS }, true)
+    let esc_busy = LineState.feed(mut b, terminal.Event.Key { code: terminal.KEY_ESCAPE, mods: 0, kind: terminal.KEY_PRESS }, true)
+    assert esc_busy == Edit.Continue
+    assert b.quit_pending
+    // 空闲 ESC：清行不退出（原语义不动）
+    let i = LineState.new(80)
+    let _ = LineState.feed(mut i, terminal.Event.Key { code: 'y', mods: 0, kind: terminal.KEY_PRESS }, false)
+    let esc_idle = LineState.feed(mut i, terminal.Event.Key { code: terminal.KEY_ESCAPE, mods: 0, kind: terminal.KEY_PRESS }, false)
+    assert esc_idle == Edit.Clear
+    assert !i.quit_pending
+}

@@ -187,7 +187,7 @@ pub fn run_turn(settings: config.Settings, mut t: Turn, mut messages: Vec<gatewa
             }
             round_calls = round_calls + 1
             on_event(.ToolStart { name: call.name.clone(), id: call.id.clone() })
-            let run = run_tool_call(call, watch.read)
+            let run = run_tool_call(call, watch.read, cancel)
             // T-23: the script died on the watch fd: record the interrupt as a
             // tool result (frames stay complete), then end the turn clean.
             if run.interrupted {
@@ -455,15 +455,18 @@ fn covers_ok(frames: [session.Frame], at: u64) -> bool {
 /// Execute one codemode tool_call: parse the script, run the sandbox with the
 /// real bridge, and shape the tool result. Every failure becomes result text
 /// (never a loop abort), so the model sees it and can retry.
-fn run_tool_call(call: view gateway.ToolCall, watch_fd: i32) -> ToolRun
-    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Poll, http.Tls, http.HostLookup, lua.LuaC, std.Unsafe, std.mem.Arena }
+fn run_tool_call(call: view gateway.ToolCall, watch_fd: i32, cancel: Option<std.tasks.CancelToken>) -> ToolRun
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Poll, http.Tls, http.HostLookup, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.Tasks }
 {
     if call.name != "codemode" {
         return ToolRun { result: "unknown tool: ${call.name} (only codemode exists)", failed: true, malformed: true }
     }
     let script = try { script_of(call.arguments)? } catch { BadScript { why } => return ToolRun { result: "bad tool_call: ${why}", failed: true, malformed: true } }
-    let r = lua.run_with_watch(script, watch_fd, { name, args => bridge.dispatch(name, args) })
-    return ToolRun { result: sandbox_result(r), failed: !r.ok, malformed: false, interrupted: r.interrupted }
+    let r = lua.run_with_watch(script, watch_fd, { name, args => bridge.dispatch_cancel(name, args, cancel) })
+    // T-24: a bridge-side interrupt (child killed / fetch aborted) ends the
+    // turn clean just like a hook interrupt; the marker text is stable.
+    let bridge_interrupted = r.ok && r.text_output.contains("interrupted (Ctrl+C/Ctrl+D/ESC)")
+    return ToolRun { result: sandbox_result(r), failed: !r.ok, malformed: false, interrupted: r.interrupted || bridge_interrupted }
 }
 
 /// One tool execution: model-visible result plus failure classification for

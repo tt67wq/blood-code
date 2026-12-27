@@ -335,3 +335,15 @@ test "vt t19 wiring: settings context_window feeds status denominator (Capture f
     }
     }
 }
+
+test "vt t24 wiring: scan_quit treats a lone ESC byte as interrupt, keeps ESC sequences" {
+    let esc = std.bytes.Bytes.new()
+    esc.push_bytes(b"ab\x1b")
+    assert scan_quit(mut esc)
+    assert esc.to_str()? == "ab"
+    // ESC 开头的转义序列（方向键等）不当退出：整段留给编辑器/type-ahead
+    let seq = std.bytes.Bytes.new()
+    seq.push_bytes(b"\x1b[A")
+    assert !scan_quit(mut seq)
+    assert seq.to_str()? == "\x1b[A"
+}

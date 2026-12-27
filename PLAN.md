@@ -112,8 +112,16 @@ tool_result 帧记 "script interrupted"、CRC 全过）：lua/c/fx_hook.c 一个
 cancel token，取消即写一字节——脚本执行期没有事件回调，桥任务是唯一醒着的泵）；
 lua.run_with_watch(script, watch_fd, call) 为沙箱中断面，fd<0 = 旧路径逐字节不变。
 RunResult.interrupted 区分用户中断与脚本 bug；中断帧照落盘后干净收尾。
-已知限制（shortcut 已注）：tools.call 阻塞在桥内（如 run_command 等子进程）时 hook 不触发——
-中断在脚本回到 Lua VM 后才生效；桥内 kill 需给 7 工具各自铺 cancel 面，自用撞到再做。
+
+T-24 全程可中断 ✅（165 测试绿，真网关 pty 实测桥内 sleep 30 期间 Ctrl-C 83ms/ESC 91ms/Ctrl-D 55ms
+即停、流沉默期 ~1s 内停，全部 exit 0、帧 CRC 全过）：用户实测 T-22/T-23 后仍无法中断的根因是
+**键盘泵只挂在事件钩子上**——流沉默/工具执行期没有事件，按键根本没人读。修复三件：
+① vt_turn 回合全程 fork keyboard_pump 任务（50ms 片 poll fd 0，退出字节即 cancel + channel 送回
+quit/type-ahead，主纤维阻塞也能醒）；② bridge.dispatch_cancel 给 run_command 铺 IoChild+50ms
+轮询 abort（杀+收尸），web_fetch 走 open/read_all_text_with_cancel；短工具起跑前查一次 token；
+③ ESC 加入中断键（busy ESC=quit_pending 同 Ctrl+C；scan_quit 末尾孤立 ESC=中断，转义序列不误伤）。
+线性契约坑（§8 已钉）：Sink 进 fork 要在 job 内 ch.sink()；收尾用 release 非 close（close 后
+into_vec 拿不到尾字节）；try_send 的 Result 必须 match 消费。
 wave-2 候选（自用撞到再做）：blobs 外置、二进制回放缓存、JSONL 治理（见活页）、
 fx 31% 比例压缩策略对齐（现固定预算 128k，compact at 显示差异是策略不同非 bug）、网关 /models 能力查询（现读 settings metadata）。
 

@@ -64,7 +64,7 @@ fn emit_lines_raw(lines: [vt.Line], raw: bool) needs { std.sys.Stdio } fails { s
 pub struct BusyKeys {
     /// true = 回合中已切 raw，钩子读键盘
     pub raw: bool,
-    /// Ctrl+C / Ctrl+D 已到：回合落盘后退出
+    /// Ctrl+C / Ctrl+D / ESC 已到：回合落盘后退出
     pub quit_pending: bool,
     /// 其余按键字节（type-ahead 不丢，回合结束后当输入处理）
     pub ahead: std.bytes.Bytes,
@@ -79,14 +79,20 @@ pub fn BusyKeys.cooked() -> BusyKeys {
 pub fn scan_quit(mut ahead: std.bytes.Bytes) -> bool {
     let quit = false
     let keep = std.bytes.Bytes.new()
+    let n = ahead.len()
+    let i: u64 = 0
     for b in ahead.view_of() {
         if b == 3 || b == 4 {
+            quit = true
+        } else if b == 27 && i + 1 == n {
+            // T-24: 末尾孤立 ESC = 中断回合（转义序列不会以 ESC 结尾）
             quit = true
         } else if b == 13 {
             keep.push_byte(10)
         } else {
             keep.push_byte(b)
         }
+        i = i + 1
     }
     ahead.clear()
     ahead.push_bytes(keep.view_of())
@@ -385,22 +391,37 @@ fn vt_turn(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, tex
     // stream mid-flight (fx requestTurnCancel parity), not just defer to turn end.
     let cancel_src = std.tasks.CancelSource.new()
     let cancel_tok = cancel_src.token()
+    // T-24: 回合全程键盘泵任务。事件钩子只在有事件时跑——流沉默/工具执行期
+    // 按键没人读（用户实测 Ctrl+C 无效的根因）。泵任务 50ms 醒一次读 fd 0，
+    // 退出字节即 cancel + 通过 channel 送回 quit/ahead。
+    let quit_ch = std.sync.Channel.unbounded<bool>()
+    let ahead_ch = std.sync.Channel.unbounded<std.bytes.Bytes>()
+    let stop_src = std.tasks.CancelSource.new()
+    scope {
+    let pump_task = fork { keyboard_pump(quit_ch.sink(), ahead_ch.sink(), cancel_src.share(), stop_src.token()) }
     let run: Option<TurnOutcome> = try { .Some(run_turn(settings, mut t, mut messages, budget, .Some(cancel_tok), { ev => {
         let _ = emit_lines_raw(vt.event_lines(ev_of(ev)).view_of(), raw) ?? ()
-        if raw {
-            pump_keys(mut busy)
-            if busy.quit_pending { cancel_src.cancel() }
-        }
+        // 事件间隙顺带停泵：quit 已到就不用等回合收尾才停键盘任务
+        if cancel_tok.is_cancelled() { stop_src.cancel() }
     } })?) } catch {
         http.ClientError.Request { .. } => .None,
         http.ClientError.Response { .. } => .None,
         std.sys.IoError { .. } => .None,
         std.Malformed { .. } => .None,
     }
-    if raw {
-        pump_keys(mut busy)
-        if busy.quit_pending { cancel_src.cancel() }
+    stop_src.cancel()
+    pump_task.join_ok()
+    stop_src.close()
+    // 泵已停：排干 channel，退出信号/type-ahead 都不丢
+    let quits = quit_ch.into_vec()
+    for q in quits.view_of() {
+        if q { busy.quit_pending = true }
     }
+    let aheads = ahead_ch.into_vec()
+    for bs in aheads.view_of() {
+        busy.ahead.push_bytes(bs.view_of())
+    }
+    if scan_quit(mut busy.ahead) { busy.quit_pending = true }
     cancel_src.close()
     match run {
         .Some(out) => {
@@ -417,6 +438,7 @@ fn vt_turn(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, tex
             std.sys.Stdio.eprintln("warning: turn failed (gateway or session log); partial frames stay on disk")
             let _ = messages.try_pop()
         },
+    }
     }
 }
 
@@ -525,6 +547,51 @@ priv fn raw_edit_loop(mut ed: vt.Editor, on_submit: str -> (), now_ns: u64) -> u
         if chunk.len() > 0 || edits.len() > 0 || vt.Editor.wait_ns(ed, 0) != 0 {
             std.sys.Stdio.write_out(vt.Editor.redraw(ed).view_of())?
         }
+    }
+}
+
+/// T-24 回合全程键盘泵任务：50ms 片 poll fd 0，退出字节（3/4/末尾孤立 ESC）
+/// 即 cancel 回合并发 quit 信号；其余字节进 ahead channel。stop 取消即退出。
+/// 只读键盘不碰 LuaC/stdio —— 跨纤维安全面。
+/// 泵收尾：残留 type-ahead 送回，sink/source 全部消费（线性契约）。
+/// sink 用 release 不用 close：close 后 Channel.into_vec 排干会拿不到尾字节。
+fn pump_finish(move quit_tx: std.sync.Sink<bool>, move ahead_tx: std.sync.Sink<std.bytes.Bytes>, move cancel: std.tasks.CancelSource, mut pending: std.bytes.Bytes) {
+    if pending.len() > 0 {
+        let bs = std.mem.replace(mut pending, std.bytes.Bytes.new())
+        match ahead_tx.try_send(bs) { .Ok(_) => (), .Err(_) => () }
+    }
+    quit_tx.release()
+    ahead_tx.release()
+    cancel.close()
+}
+
+fn keyboard_pump(move quit_tx: std.sync.Sink<bool>, move ahead_tx: std.sync.Sink<std.bytes.Bytes>, move cancel: std.tasks.CancelSource, stop: std.tasks.CancelToken)
+    needs { std.os.Libc, std.tasks.Tasks }
+{
+    let scratch: [u8; 1024] = [0; 1024]
+    let pending = std.bytes.Bytes.new()
+    loop {
+        if stop.is_cancelled() {
+            pump_finish(quit_tx, ahead_tx, cancel, mut pending)
+            return
+        }
+        let ready = std.os.term_poll(0, std.os.POLLIN, 0)
+        if ready > 0 {
+            let n = try { std.os.Libc.read(0, mut scratch)? } catch { std.os.Errno { .. } => 0 }
+            if n > 0 { pending.push_bytes(scratch[0..n.to_u64()]) }
+            if scan_quit(mut pending) {
+                match quit_tx.try_send(true) { .Ok(_) => (), .Err(_) => () }
+                cancel.cancel()
+            }
+            if pending.len() > 0 {
+                let bs = std.mem.replace(mut pending, std.bytes.Bytes.new())
+                match ahead_tx.try_send(bs) { .Ok(_) => (), .Err(_) => () }
+            }
+        }
+        let _ = try { std.tasks.sleep(std.time.millis(50))? } catch { std.tasks.Cancelled { .. } => {
+            pump_finish(quit_tx, ahead_tx, cancel, mut pending)
+            return
+        } }
     }
 }
 

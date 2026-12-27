@@ -5,22 +5,40 @@ namespace bridge
 /// as {"error":"..."} so the Lua host can handle them uniformly. This is the
 /// one host-side execution point a future permission gate hooks into.
 pub fn dispatch(name: str, args_json: str) -> str
-    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Poll, http.Tls, http.HostLookup }
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Poll, http.Tls, http.HostLookup, std.tasks.Tasks }
+{
+    return dispatch_cancel(name, args_json, .None)
+}
+
+/// T-24: dispatch plus a cancel token. Long-running tools (run_command child,
+/// web_fetch transfer) abort with {"error":"... interrupted ..."} when the
+/// token fires; short tools check the token once before running. .None keeps
+/// the old behavior exactly.
+pub fn dispatch_cancel(name: str, args_json: str, cancel: Option<std.tasks.CancelToken>) -> str
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Poll, http.Tls, http.HostLookup, std.tasks.Tasks }
 {
     match name {
         "read_file" | "write_file" | "edit_file" | "glob_files" | "grep_files" | "run_command" | "web_fetch" => (),
         _ => return error_json("unknown tool: ${name}"),
     }
+    if cancelled(cancel) { return error_json("tool interrupted (Ctrl+C/Ctrl+D/ESC) before start") }
     let args = try { std.json.decode<std.json.Value>(args_json)? } catch { std.json.Bad { .. } => return error_json("invalid args JSON") }
-    return try { run(name, args)? } catch {
+    return try { run_cancel(name, args, cancel)? } catch {
         ToolError { msg } => error_json(msg),
         std.sys.IoError { kind, path } => error_json("${kind.message()}: ${path}"),
         std.Malformed { .. } => error_json("malformed input"),
     }
 }
 
-fn run(name: str, args: std.json.Value) -> str
-    needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Poll, http.Tls, http.HostLookup }
+fn cancelled(cancel: Option<std.tasks.CancelToken>) -> bool needs { std.tasks.Tasks } {
+    match cancel {
+        .Some(tok) => tok.is_cancelled(),
+        .None => false,
+    }
+}
+
+fn run_cancel(name: str, args: std.json.Value, cancel: Option<std.tasks.CancelToken>) -> str
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Poll, http.Tls, http.HostLookup, std.tasks.Tasks }
     fails { ToolError, std.sys.IoError, std.Malformed }
 {
     match name {
@@ -29,8 +47,8 @@ fn run(name: str, args: std.json.Value) -> str
         "edit_file" => return edit_file(args)?,
         "glob_files" => return glob_files(args)?,
         "grep_files" => return grep_files(args)?,
-        "run_command" => return run_command(args)?,
-        "web_fetch" => return web_fetch(args)?,
+        "run_command" => return run_command_cancel(args, cancel)?,
+        "web_fetch" => return web_fetch_cancel(args, cancel)?,
         _ => return error_json("unknown tool: ${name}"),
     }
 }
@@ -254,14 +272,28 @@ fn grep_files(args: std.json.Value) -> str needs { std.sys.Fs } fails { ToolErro
 
 /// run_command {command, timeout_ms?} -> {output, exit_code}; /bin/zsh -c,
 /// default timeout 30 s, combined stdout+stderr capped at 1 MiB.
-fn run_command(args: std.json.Value) -> str needs { std.sys.Process } fails { ToolError, std.sys.IoError } {
+fn run_command_cancel(args: std.json.Value, cancel: Option<std.tasks.CancelToken>) -> str
+    needs { std.sys.Process, std.tasks.Tasks }
+    fails { ToolError, std.sys.IoError }
+{
     let command = arg_str(args, "command")?
     let timeout_ms = arg_u64_opt(args, "timeout_ms")? ?? 30_000u64
     let cmd = std.sys.command("/bin/zsh")
     std.sys.arg(mut cmd, "-c")
     std.sys.arg(mut cmd, command)
     cmd.timeout_ns = timeout_ms * 1_000_000u64
+    // T-24: a live token switches to a cancellable child: poll cancel every
+    // 50ms, abort (kill+reap) on fire. .None keeps the one-shot run_status.
+    match cancel {
+        .None => (),
+        .Some(tok) => return run_command_watch(cmd, timeout_ms, tok)?,
+    }
     let out = std.sys.Process.run_status(cmd)?
+    return shape_output(out)
+}
+
+/// run_status output -> {output, exit_code}, stdout+stderr capped at 1 MiB.
+fn shape_output(out: std.sys.Output) -> str {
     let code: u64 = match out.status {
         .Code { code } => code.to_u64(),
         .Signal { number } => 128u64 + number.to_u64(),
@@ -276,25 +308,69 @@ fn run_command(args: std.json.Value) -> str needs { std.sys.Process } fails { To
     return "{\"output\":${std.json.encode(output)},\"exit_code\":${code}}"
 }
 
+/// T-24 cancellable child: 50ms slices polling the token; abort kills+reaps.
+/// Output collected so far still comes back alongside the interrupt marker.
+fn run_command_watch(cmd: std.sys.Command, timeout_ms: u64, tok: std.tasks.CancelToken) -> str
+    needs { std.sys.Process, std.tasks.Tasks }
+    fails { std.sys.IoError }
+{
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+    return watch_child(move child, timeout_ms, tok)?
+}
+
+fn watch_child(move child: std.sys.IoChild, timeout_ms: u64, tok: std.tasks.CancelToken) -> str
+    needs { std.sys.Process, std.tasks.Tasks }
+    fails { std.sys.IoError }
+{
+    let deadline_ns = std.perf.now_ns() + timeout_ms * 1_000_000u64
+    loop {
+        if tok.is_cancelled() {
+            child.abort()
+            return error_json("run_command interrupted (Ctrl+C/Ctrl+D/ESC)")
+        }
+        let done = try { child.try_wait()? } catch { e => { child.abort(); fail e } }
+        if done is .Some(_) {
+            let out = try { child.close()? } catch { e => { fail e } }
+            return shape_output(out)
+        }
+        if std.perf.now_ns() >= deadline_ns {
+            child.abort()
+            return error_json("run_command timed out after ${timeout_ms}ms")
+        }
+        let _ = try { std.tasks.sleep(std.time.millis(50))? } catch { std.tasks.Cancelled { .. } => {
+            child.abort()
+            return error_json("run_command interrupted (Ctrl+C/Ctrl+D/ESC)")
+        } }
+    }
+}
+
 /// web_fetch {url} -> {status, body}; GET via pkg/http, body capped at 1 MiB.
-fn web_fetch(args: std.json.Value) -> str
-    needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup }
+fn web_fetch_cancel(args: std.json.Value, cancel: Option<std.tasks.CancelToken>) -> str
+    needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.tasks.Tasks }
     fails { ToolError }
 {
     let url = arg_str(args, "url")?
     let req = http.ClientRequest.get(url).with_max_response_bytes(MAX_BYTES)
     let config = http.StreamConfig { allow_http: true }
-    let s = try { http.HttpStream.open(req, config)? } catch {
+    let s = try { match cancel {
+        .Some(tok) => http.HttpStream.open_with_cancel(req, config, tok)?,
+        .None => http.HttpStream.open(req, config)?,
+    } } catch {
         http.ClientError.Response { status, body, .. } => {
             let text = std.text.from_utf8_slice(body.view_of()) ?? "<non-UTF-8 body>"
             return "{\"status\":${status.to_u64()},\"body\":${std.json.encode(text)}}"
         }
+        http.ClientError.Request { kind: http.RequestError.Cancelled, .. } => return error_json("web_fetch interrupted (Ctrl+C/Ctrl+D/ESC)"),
         http.ClientError.Request { kind, .. } => fail ToolError { msg: "web_fetch: ${kind}" },
     }
     defer http.HttpStream.close(move s)
     let status = s.status().to_u64()
-    let body = try { s.read_all_text()? } catch {
+    let body = try { match cancel {
+        .Some(tok) => s.read_all_text_with_cancel(tok)?,
+        .None => s.read_all_text()?,
+    } } catch {
         http.ClientError.Response { kind, .. } => fail ToolError { msg: "web_fetch: ${kind}" },
+        http.ClientError.Request { kind: http.RequestError.Cancelled, .. } => return error_json("web_fetch interrupted (Ctrl+C/Ctrl+D/ESC)"),
         http.ClientError.Request { kind, .. } => fail ToolError { msg: "web_fetch: ${kind}" },
     }
     return "{\"status\":${status},\"body\":${std.json.encode(body)}}"
@@ -302,7 +378,7 @@ fn web_fetch(args: std.json.Value) -> str
 
 /// One-shot smoke: `blood run bridge.main` dispatches a real echo.
 pub fn main() -> u8 fails { std.sys.IoError } {
-    provide { std.sys.Host, http.DnsLookup, http.tls.Live } {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, std.tasks.PoolTasks } {
         let out = dispatch("run_command", "{\"command\":\"echo bridge ok\"}")
         std.sys.Stdio.write_out(out)?
         std.sys.Stdio.write_out("\n")?

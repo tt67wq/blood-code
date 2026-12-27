@@ -120,6 +120,11 @@ pub fn LineState.feed(mut s: LineState, ev: view terminal.Event, busy: bool) -> 
         return .Quit
     }
     if mods == 0 && code == terminal.KEY_ESCAPE {
+        // T-24: busy ESC = 中断回合（与 Ctrl+C 同语义，落盘后兑现）；空闲仍是清行
+        if busy {
+            s.quit_pending = true
+            return .Continue
+        }
         s.input.clear()
         return .Clear
     }
