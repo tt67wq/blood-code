@@ -287,7 +287,8 @@ pub fn vt_session(id: str) -> u8
     for m in t.history.view_of() {
         messages.push(gateway.ChatMessage { role: m.role.clone(), content: m.content.clone(), tool_calls_json: m.tool_calls_json.clone(), tool_call_id: m.tool_call_id.clone() })
     }
-    let budget = budget_from_env(std.sys.Env.var("BLOOD_CODE_COMPACT_BUDGET"))
+    // T-37: env 覆盖优先，否则 settings auto_compact_*（fx 口径）算预算。
+    let budget = budget_for_settings(std.sys.Env.var("BLOOD_CODE_COMPACT_BUDGET"), t.settings)
     std.sys.Stdio.write_out(std.bytes.of_str("blood-code VT · Enter 发送 · q 或 Ctrl+D 退出 · session ${sid}\n").view_of())?
     if !fresh {
         emit_lines(vt.prefill_lines(hist_of(t.history.view_of()).view_of()).view_of())?

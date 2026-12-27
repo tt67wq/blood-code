@@ -7,6 +7,22 @@ pub const DEFAULT_BUDGET: u64 = 128_000
 /// kept_percent). Everything older is summarized.
 priv const KEPT_PERCENT: u64 = 40
 
+/// fx settings.isValidTokens min_tokens: a tokens setting below this is invalid.
+priv const MIN_TOKENS: u64 = 50_000
+
+/// Compaction point in tokens (fx window.zig compactAtTokens). Pure, no env.
+/// usable = context_window（无 output 预留：Settings 没有 max_output_tokens，
+/// 简化为整窗）；usable == 0（窗口未知）→ 回退 DEFAULT_BUDGET（现行为不变）。
+/// percent 在 10..80 之外（含 0 = 未设置）按 80；tokens 有效（>= 50_000）时
+/// 取 min(usable*percent/100, tokens)；结果下限 MIN_TOKENS，防止 0 预算每轮压缩。
+pub fn compact_at_tokens(usable: u64, percent: u64, tokens: u64) -> u64 {
+    if usable == 0 { return DEFAULT_BUDGET }
+    let p = if percent >= 10 && percent <= 80 { percent } else { 80 }
+    let point = usable * p / 100
+    let at = if tokens >= MIN_TOKENS { std.num.min(point, tokens) } else { point }
+    return std.num.max(at, MIN_TOKENS)
+}
+
 /// Named token estimate for callers that pass estimates around.
 @derive(Copy)
 pub struct Estimate {

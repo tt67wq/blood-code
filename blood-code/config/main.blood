@@ -13,6 +13,12 @@ pub struct Settings {
     /// T-19: 模型真实 context window（settings model_metadata[model].context_window）。
     /// 0 = 未知（metadata 缺失/坏值），状态行回退旧形态（分母=budget）。
     pub context_window: u64 = 0,
+    /// T-37: settings.json 顶层 auto_compact_tokens（fx settings.isValidTokens）。
+    /// 0 = 未设置；>0 但 < 50_000 非法，读取时忽略（→ 0）。
+    pub auto_compact_tokens: u64 = 0,
+    /// T-37: settings.json 顶层 auto_compact_percent。0 = 未设置；有效区间 10..80，
+    /// 越界忽略（→ 0）。
+    pub auto_compact_percent: u64 = 0,
 }
 
 /// The raw --effort level from the process argument table (None when absent
@@ -86,5 +92,16 @@ pub fn load() -> Settings needs { std.sys.Fs, std.sys.Env } fails { MissingSetti
     let context_window = try { cur.field("providers")?.field(provider)?.field("model_metadata")?.field(model)?.field("context_window")?.as_u64()? } catch {
         std.json.Bad { .. } => 0,
     }
-    return Settings { provider: provider, base_url: base_url, model: model, efforts: efforts, effort: effort, context_window: context_window }
+    // T-37: 顶层 auto_compact_tokens / auto_compact_percent（fx config_runtime 口径）。
+    // 非负整数才采用；缺失/负数/字符串/类型不对 → 0，不报错（settings 兼容旧格式）。
+    let tokens_raw = try { cur.field("auto_compact_tokens")?.as_u64()? } catch {
+        std.json.Bad { .. } => 0,
+    }
+    // 0 视作未设置；>0 但 < 50_000 非法（fx min_tokens）→ 忽略。
+    let auto_compact_tokens = if tokens_raw >= 50_000 { tokens_raw } else { 0 }
+    let percent_raw = try { cur.field("auto_compact_percent")?.as_u64()? } catch {
+        std.json.Bad { .. } => 0,
+    }
+    let auto_compact_percent = if percent_raw >= 10 && percent_raw <= 80 { percent_raw } else { 0 }
+    return Settings { provider: provider, base_url: base_url, model: model, efforts: efforts, effort: effort, context_window: context_window, auto_compact_tokens: auto_compact_tokens, auto_compact_percent: auto_compact_percent }
 }
