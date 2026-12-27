@@ -216,23 +216,23 @@ pub fn delta_text(data: str) -> str {
 
 /// Send one streaming chat round (stream:true) and aggregate SSE text deltas;
 /// on_delta fires once per non-empty text delta (the CLI prints it live).
-pub fn chat(base_url: str, model: str, messages: [ChatMessage], on_delta: |str| -> ()) -> Reply
-    needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Stdio }
+pub fn chat(base_url: str, model: str, messages: [ChatMessage], on_delta: |str| -> (), cancel: Option<std.tasks.CancelToken> = .None) -> Reply
+    needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Stdio, std.tasks.Tasks }
     fails { http.ClientError, std.sys.IoError, std.Malformed }
 {
-    return chat_tools(base_url, model, messages, "", on_delta)?
+    return chat_tools(base_url, model, messages, "", on_delta, cancel)?
 }
 
 /// Same as chat, but with the codemode tools array in the request body and
 /// tool_calls accumulated into Reply. tool_description "" keeps the plain
 /// text-only request (chat's M1 behavior).
-pub fn chat_tools(base_url: str, model: str, messages: [ChatMessage], tool_description: str, on_delta: |str| -> ()) -> Reply
-    needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Stdio }
+pub fn chat_tools(base_url: str, model: str, messages: [ChatMessage], tool_description: str, on_delta: |str| -> (), cancel: Option<std.tasks.CancelToken> = .None) -> Reply
+    needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Stdio, std.tasks.Tasks }
     fails { http.ClientError, std.sys.IoError, std.Malformed }
 {
     // T-18: existing callers (compactor summary) keep the exact old behavior:
     // no effort on the wire, thinking silently dropped.
-    return chat_tools_effort(base_url, model, messages, tool_description, "", { d, _k => if !d.is_empty() { on_delta(d) } })?
+    return chat_tools_effort(base_url, model, messages, tool_description, "", cancel, { d, _k => if !d.is_empty() { on_delta(d) } })?
 }
 
 /// chat_tools with a reasoning_effort wire value ("" = field off the wire,
@@ -241,8 +241,8 @@ pub fn chat_tools(base_url: str, model: str, messages: [ChatMessage], tool_descr
 /// reasoning/reasoning_content and is display-only: Reply carries no thinking,
 /// nothing is persisted or fed back (T-18). One callback, not two: two
 /// closures capturing the same engine sink alias (Blood access law).
-pub fn chat_tools_effort(base_url: str, model: str, messages: [ChatMessage], tool_description: str, effort: str, on_stream: (str, str) -> ()) -> Reply
-    needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Stdio }
+pub fn chat_tools_effort(base_url: str, model: str, messages: [ChatMessage], tool_description: str, effort: str, cancel: Option<std.tasks.CancelToken>, on_stream: (str, str) -> ()) -> Reply
+    needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Stdio, std.tasks.Tasks }
     fails { http.ClientError, std.sys.IoError, std.Malformed }
 {
     let body = if tool_description.is_empty() {
@@ -260,7 +260,13 @@ pub fn chat_tools_effort(base_url: str, model: str, messages: [ChatMessage], too
     let events: u64 = 0
     let done = false
     loop {
-        let .Some(ev) = s.next_sse(mut parser)? else { break () }
+        // T-22: a live token makes the pull cancel-aware (50ms-sliced poll wakes
+        // on cancel even mid-silence); .None keeps the original next_sse path.
+        let ev_opt = match cancel {
+            .Some(tok) => s.next_sse_with_cancel(mut parser, tok)?,
+            .None => s.next_sse(mut parser)?,
+        }
+        let .Some(ev) = ev_opt else { break () }
         events += 1
         if ev.data == "[DONE]" {
             done = true
@@ -274,7 +280,7 @@ pub fn chat_tools_effort(base_url: str, model: str, messages: [ChatMessage], too
 
 /// One-shot live smoke against the local gateway: `blood run gateway.main`.
 pub fn main() -> u8 fails { http.ClientError, std.sys.IoError, std.Malformed } {
-    provide { std.sys.Host, http.DnsLookup, http.tls.Live } {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, std.tasks.PoolTasks } {
         let messages = [ChatMessage { role: "user", content: "Reply with exactly: gateway ok" }]
         std.sys.Stdio.write_out("assistant: ")?
         let reply = chat("http://127.0.0.1:3425/v1", "dewu/qwen4-max", messages, { d => std.sys.Stdio.write_out(d) ?? () })?

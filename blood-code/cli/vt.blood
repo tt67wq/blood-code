@@ -139,7 +139,7 @@ fn take_line(mut pending: std.bytes.Bytes) -> Option<str> {
 /// VT 交互入口：fresh（id ""）或 resume。非 TTY 报 usage exit 2（防脚本挂死）。
 /// 设置/会话错误沿用 CLI 既有文案与退出码（main 的 catch 面）。
 pub fn vt_session(id: str) -> u8
-    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, std.sys.Random, lua.LuaC, std.Unsafe, std.mem.Arena, std.os.Libc }
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, std.sys.Random, lua.LuaC, std.Unsafe, std.mem.Arena, std.os.Libc, std.tasks.Tasks }
     fails { NoMessage, BadArgs, config.MissingSettings, config.BadSettings, std.sys.IoError, std.Malformed, std.json.Bad, session.BadLine }
 {
     if !interactive_ok() { fail NoMessage {} }
@@ -185,7 +185,7 @@ pub fn vt_session(id: str) -> u8
 /// cooked fallback 时回合临时 enter/finish（T-16 原样）。
 /// 提交点是内联单点闭包——std.mem.Arena 不能被非内联闭包参数捕获。
 fn vt_run(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64) -> u8
-    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, std.sys.Random, lua.LuaC, std.Unsafe, std.mem.Arena, std.os.Libc }
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, std.sys.Random, lua.LuaC, std.Unsafe, std.mem.Arena, std.os.Libc, std.tasks.Tasks }
     fails { std.sys.IoError }
 {
     let entered = std.os.term_exit_enter_raw(0, 1) == 0
@@ -200,7 +200,7 @@ fn vt_run(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64) -> u
 /// raw 自绘主循环：enter_seq → 编辑/回合共用一个 Editor（type-ahead 字节
 /// 不丢：回合泵收集的 ahead 喂回同一解码器）→ leave_seq。
 fn vt_run_raw(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64) -> u8
-    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, std.sys.Random, lua.LuaC, std.Unsafe, std.mem.Arena, std.os.Libc }
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, std.sys.Random, lua.LuaC, std.Unsafe, std.mem.Arena, std.os.Libc, std.tasks.Tasks }
     fails { std.sys.IoError }
 {
     let ed = vt.Editor.new(term_cols())
@@ -291,7 +291,7 @@ fn vt_run_raw(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64) 
 
 /// cooked fallback 主循环（T-16 原样：行编辑/回显交终端，回合临时 raw）。
 fn vt_run_cooked(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64) -> u8
-    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, std.sys.Random, lua.LuaC, std.Unsafe, std.mem.Arena, std.os.Libc }
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, std.sys.Random, lua.LuaC, std.Unsafe, std.mem.Arena, std.os.Libc, std.tasks.Tasks }
     fails { std.sys.IoError }
 {
     let pending = std.bytes.Bytes.new()
@@ -332,7 +332,7 @@ fn vt_run_cooked(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u6
 /// 全程 raw 下的一个回合：不再 enter/finish（外层 vt_run 已持有 raw），
 /// busy 泵/type-ahead/quit_pending 语义与 run_turn_raw 完全一致。
 fn run_turn_held(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, text: str) -> BusyKeys
-    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, std.sys.Random, lua.LuaC, std.Unsafe, std.mem.Arena, std.os.Libc }
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, std.sys.Random, lua.LuaC, std.Unsafe, std.mem.Arena, std.os.Libc, std.tasks.Tasks }
 {
     let busy = BusyKeys { raw: true, quit_pending: false, ahead: std.bytes.Bytes.new() }
     vt_turn(mut t, mut messages, budget, text, mut busy)
@@ -343,7 +343,7 @@ fn run_turn_held(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u6
 /// 恢复 cooked → type-ahead 塞回行缓冲（下轮先处理）。enter 失败（异常
 /// 环境）退回 cooked 直跑，Ctrl+C 走默认 SIGINT。
 fn run_turn_raw(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, text: str, mut pending: std.bytes.Bytes) -> BusyKeys
-    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, std.sys.Random, lua.LuaC, std.Unsafe, std.mem.Arena, std.os.Libc }
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, std.sys.Random, lua.LuaC, std.Unsafe, std.mem.Arena, std.os.Libc, std.tasks.Tasks }
     fails { std.sys.IoError }
 {
     let entered = std.os.term_exit_enter_raw(0, 1) == 0
@@ -367,7 +367,7 @@ fn run_turn_raw(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64
 /// write_out，⚙ 工具行，Warning 走 stderr）→ 收尾换行 + 状态行。
 /// 引擎失败不清空进程：一行 stderr 警告，已写帧留在盘上（T-13 泵同款语义）。
 fn vt_turn(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, text: str, mut busy: BusyKeys)
-    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, std.sys.Random, lua.LuaC, std.Unsafe, std.mem.Arena, std.os.Libc }
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, std.sys.Random, lua.LuaC, std.Unsafe, std.mem.Arena, std.os.Libc, std.tasks.Tasks }
 {
     let raw = busy.raw
     let show = try {
@@ -381,16 +381,27 @@ fn vt_turn(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, tex
     }
     messages.push(gateway.ChatMessage { role: "user", content: text.clone() })
     let settings = t.settings.clone()
-    let run: Option<TurnOutcome> = try { .Some(run_turn(settings, mut t, mut messages, budget, { ev => {
+    // T-22: a per-turn cancel source lets busy Ctrl+C/Ctrl+D abort the model
+    // stream mid-flight (fx requestTurnCancel parity), not just defer to turn end.
+    let cancel_src = std.tasks.CancelSource.new()
+    let cancel_tok = cancel_src.token()
+    let run: Option<TurnOutcome> = try { .Some(run_turn(settings, mut t, mut messages, budget, .Some(cancel_tok), { ev => {
         let _ = emit_lines_raw(vt.event_lines(ev_of(ev)).view_of(), raw) ?? ()
-        if raw { pump_keys(mut busy) }
+        if raw {
+            pump_keys(mut busy)
+            if busy.quit_pending { cancel_src.cancel() }
+        }
     } })?) } catch {
         http.ClientError.Request { .. } => .None,
         http.ClientError.Response { .. } => .None,
         std.sys.IoError { .. } => .None,
         std.Malformed { .. } => .None,
     }
-    if raw { pump_keys(mut busy) }
+    if raw {
+        pump_keys(mut busy)
+        if busy.quit_pending { cancel_src.cancel() }
+    }
+    cancel_src.close()
     match run {
         .Some(out) => {
             emit_lines_raw([vt.Line { text: "\n", err: false }], raw) ?? ()

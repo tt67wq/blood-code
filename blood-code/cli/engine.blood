@@ -24,6 +24,9 @@ pub struct TurnOutcome {
     pub done: bool,
     pub hit_limit: bool,
     pub messages: Vec<gateway.ChatMessage>,
+    /// T-22: user pressed Ctrl+C/Ctrl+D mid-turn; partial frames persisted,
+    /// turn ends clean (exit 0), distinct from a gateway failure.
+    pub cancelled: bool = false,
 }
 
 /// maybe_compact 的收尾形态（T-14）：summary_failed 表示本轮触发过压缩但摘要失败
@@ -42,14 +45,15 @@ struct CompactOutcome {
 /// 收尾换行 "\n" 属前端职责（stdout 前端在 run_turn 返回后自己打印），事件集不变。
 /// T-14 硬路径：摘要失败后主请求真溢出 → Warning 说明原因 + done=false/hit_limit=false
 /// （round_status=1）收尾，不重试；fails 集不变，前端无需感知新错误形态。
-pub fn run_turn(settings: config.Settings, mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, on_event: TurnEvent -> ()) -> TurnOutcome
-    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, lua.LuaC, std.Unsafe, std.mem.Arena, GatewayConsole }
+pub fn run_turn(settings: config.Settings, mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, cancel: Option<std.tasks.CancelToken>, on_event: TurnEvent -> ()) -> TurnOutcome
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, lua.LuaC, std.Unsafe, std.mem.Arena, GatewayConsole, std.tasks.Tasks }
     fails { std.sys.IoError, std.Malformed, http.ClientError }
 {
     let final_text = ""
     let done = false
     let hit_limit = true
     let summary_failed = false
+    let cancelled = false
     // 0 = unbounded (fx default); env override sets a finite anti-runaway cap.
     let cap = max_rounds_from_env(std.sys.Env.var("BLOOD_CODE_MAX_ROUNDS"))
     let guard_n: u64 = 0
@@ -63,15 +67,24 @@ pub fn run_turn(settings: config.Settings, mut t: Turn, mut messages: Vec<gatewa
     loop {
         if guard_n != 0 || guard_malformed != 0 { break }
         if cap != 0 && round >= cap { break }
+        // T-22: Ctrl+C/Ctrl+D between rounds stops before the next request.
+        if cancel is .Some(tok) {
+            if tok.is_cancelled() { cancelled = true; done = true; hit_limit = false; break }
+        }
         round = round + 1
         let c = maybe_compact(mut t, mut messages, settings, budget, on_event)?
         if c.summary_failed { summary_failed = true }
         // T-18: effort rides Settings (no new parameter); thinking flows out as
         // display-only events — never appended to messages, never logged.
-        let reply: Option<gateway.Reply> = try { .Some(gateway.chat_tools_effort(settings.base_url, settings.model, messages.view_of(), TOOL_DESCRIPTION, settings.effort, { delta, k => {
+        let reply: Option<gateway.Reply> = try { .Some(gateway.chat_tools_effort(settings.base_url, settings.model, messages.view_of(), TOOL_DESCRIPTION, settings.effort, cancel, { delta, k => {
             if !k.is_empty() { on_event(.Thinking { text: k.clone() }) }
             if !delta.is_empty() { on_event(.Delta { text: delta.clone() }) }
         } })?) } catch {
+            // T-22: user interrupt aborts the stream mid-flight; clean stop, not a failure.
+            http.ClientError.Request { kind: http.RequestError.Cancelled, .. } => {
+                cancelled = true
+                .None
+            },
             // 第一层（警告继续）之后网关仍真溢出：清晰错误收尾，本轮失败，不许重试
             http.ClientError.Response { status, .. } if summary_failed && status == 400u16 => {
                 on_event(.Warning { text: "warning: gateway rejected the request with HTTP 400 (context overflow) after compaction summary failed; aborting this turn without retry" })
@@ -80,7 +93,8 @@ pub fn run_turn(settings: config.Settings, mut t: Turn, mut messages: Vec<gatewa
             e => fail e,
         }
         let .Some(r) = reply else {
-            done = false
+            // T-22 cancel: clean stop (exit 0); other .None paths stay failed.
+            done = cancelled
             hit_limit = false
             break
         }
@@ -108,6 +122,11 @@ pub fn run_turn(settings: config.Settings, mut t: Turn, mut messages: Vec<gatewa
         let round_calls: u64 = 0
         let round_malformed: u64 = 0
         for call in r.tool_calls.view_of() {
+            // T-22: interrupt between tool calls stops the batch; frames already
+            // written stay on disk, the turn ends clean below.
+            if cancel is .Some(tok) {
+                if tok.is_cancelled() { cancelled = true; break }
+            }
             round_calls = round_calls + 1
             on_event(.ToolStart { name: call.name.clone(), id: call.id.clone() })
             let run = run_tool_call(call)
@@ -144,6 +163,11 @@ pub fn run_turn(settings: config.Settings, mut t: Turn, mut messages: Vec<gatewa
             messages.push(gateway.ChatMessage { role: "tool", content: guided.clone(), tool_call_id: call.id.clone() })
             t.log.append_tool_result(t.turn, call.id, guided)?
         }
+        if cancelled {
+            done = true
+            hit_limit = false
+            break
+        }
         // fx MalformedArgumentsRetryState: only all-malformed rounds streak.
         if round_calls > 0 && round_calls == round_malformed {
             malformed_streak = malformed_streak + 1
@@ -161,7 +185,9 @@ pub fn run_turn(settings: config.Settings, mut t: Turn, mut messages: Vec<gatewa
         }
     }
     t.log.append_assistant(t.turn, final_text)?
-    if guard_n != 0 {
+    if cancelled {
+        on_event(.Warning { text: "warning: turn interrupted (Ctrl+C/Ctrl+D); partial reply saved to ${t.dir}/log.jsonl" })
+    } else if guard_n != 0 {
         on_event(.Warning { text: "warning: stopped after ${guard_n} identical failed codemode calls (same arguments); change the approach and ask again" })
     } else if guard_malformed != 0 {
         on_event(.Warning { text: "warning: stopped after ${guard_malformed} rounds of malformed tool arguments; the model kept sending invalid codemode calls" })
@@ -171,7 +197,7 @@ pub fn run_turn(settings: config.Settings, mut t: Turn, mut messages: Vec<gatewa
         on_event(.Warning { text: "warning: stream ended without [DONE]; partial reply saved to ${t.dir}/log.jsonl" })
     }
     // mut 形参不能 move-out（T-9 [T] 教训）：outcome 拿 clone，调用方原 messages 保持可用
-    return TurnOutcome { final_text: final_text, done: done, hit_limit: hit_limit, messages: messages.clone() }
+    return TurnOutcome { final_text: final_text, done: done, hit_limit: hit_limit, messages: messages.clone(), cancelled: cancelled }
 }
 
 /// Compaction before a request: plan -> Chinese summary via gateway.chat
@@ -179,7 +205,7 @@ pub fn run_turn(settings: config.Settings, mut t: Turn, mut messages: Vec<gatewa
 /// -> Compacted 事件。摘要失败绝不中断对话：一条 Warning 事件后继续不压缩（第一层）；
 /// summary_failed 上报给 run_turn，主请求若真溢出走硬失败路径（第二层，T-14）。
 fn maybe_compact(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, settings: config.Settings, budget: u64, on_event: TurnEvent -> ()) -> CompactOutcome
-    needs { std.sys.Fs, std.sys.Clock, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, GatewayConsole }
+    needs { std.sys.Fs, std.sys.Clock, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, GatewayConsole, std.tasks.Tasks }
     fails { std.sys.IoError, std.Malformed }
 {
     if !compactor.should_compact(messages.view_of(), budget) { return CompactOutcome { compacted: false, summary_failed: false } }

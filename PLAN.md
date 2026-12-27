@@ -99,7 +99,12 @@ T-21 防失控检测 ✅（红→绿 @b5fa971，150 测试绿，真网关实测�
 同参失败计数（blake3 key，Vec 线性扫——每轮 n 极小无 HashDoS 面），第 2 次失败 tool result
 追加升级指引，第 3 次干净收尾（done=true/hit_limit=false/exit 0）+ Warning；畸形参数不计入
 同参失败，连续 3 轮全畸形单独停。对齐 fx tool_admission.zig。
-wave-2 候选（自用撞到再做）：blobs 外置、二进制回放缓存、JSONL 治理（见活页）、优雅中断（Ctrl-C/Ctrl-D 现无法中断会话，用户已报）、
+T-22 优雅中断 ✅（153 测试绿，真网关 pty 实测 Ctrl-C/Ctrl-D 流中即停、exit 0、部分帧落盘 CRC 全过）：
+optional CancelToken 贯穿 gateway→engine→VT；vt_turn 每回合一个 CancelSource，busy 泵读到
+Ctrl-C/Ctrl-D 即 cancel()，平台 next_sse_with_cancel 把沉默流的 poll 切成 50ms 片每片查 cancel，
+故流沉默期也能醒。中断=干净收尾（done=true/exit 0 + 专属 Warning），区别于网关失败；部分帧照落盘。
+对齐 fx requestTurnCancel。工具执行期（Lua sandbox）中断未做（lua_sethook 现成但沙箱无 interrupt 面，shortcut 已注）。
+wave-2 候选（自用撞到再做）：blobs 外置、二进制回放缓存、JSONL 治理（见活页）、
 fx 31% 比例压缩策略对齐（现固定预算 128k，compact at 显示差异是策略不同非 bug）、网关 /models 能力查询（现读 settings metadata）。
 
 ### 提示词骨架（已实现于 cli/prompt.blood，对照参考）
@@ -164,6 +169,7 @@ M2 实现时按桥面实际能力裁剪，不引入未实现的工具名。
 - 流式判定用内容 hash 采样 + 长任务 ≥1.5s 窗（固定屏长恒定、短任务采不到增长）
 - codemode 预算头注释是 Lua `-- @options:`（`//` 语法错）；macOS 无 timeout 命令（python subprocess 包超时）
 - **假网关 cancel 坑（T-21 钉死）**：`Net.accept_nonblocking` 内部 `net_wait_then_accept` 会 poll 等可读且**不查 cancel token**——引擎提前停（guard/cap break）而 replies 有剩余时，网关永阻塞 accept，`Task.join` 永挂（sample 栈：join→pool_wait→ulock_wait；网关线程：accept→poll）。修法：cancel 后主任务 `Net.connect` poke 一下 listener 再 join，网关 accept 返回后查 cancel 退出。测试 replies 末尾加 done 哨兵，guard 失效时变成 served 数断言失败而非永挂。`Net.connect(addr, timeout: Option<Timespec>)` 两参
+- **Blood 闭包传参坑（T-22 钉死）**：多行块闭包 `{ x => { ... } }` 之后**不能再跟实参**（parser 报 "expected a newline or ';'"），且捕获闭包**不能 let 绑定**（只能内联进 `f: T -> R` 形参的调用）。故新增 cancel 参数一律放在闭包形参**之前**（run_turn/chat_tools_effort 的 cancel 在 on_event/on_stream 前），调用以闭包收尾。default 参数 `x: T = .None` 支持；`Option<CancelToken>` 是 Copy 可自由传。`.Scheduler` cap 覆盖 `std.tasks.Tasks` needs（PoolTasks 在 main/gateway.main provide）。
 - `rex window ls --json` 名字字段是 `label` 非 `title`
 
 活页：
