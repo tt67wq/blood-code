@@ -15,6 +15,9 @@ pub struct Reply {
     pub events: u64,
     pub done: bool,
     pub tool_calls: Vec<ToolCall> = Vec.new(),
+    /// T-38: provider-measured input tokens from the SSE usage tail
+    /// (0 = absent/unknown; display/stats only, never fed back).
+    pub prompt_tokens: u64 = 0,
 }
 
 /// Encode the chat-completions request body: {"model":..,"messages":[..],"stream":true}.
@@ -66,6 +69,9 @@ pub struct ChunkAcc {
     pub names: Map<str, str>,
     pub args: Map<str, str>,
     pub order: Vec<str>,
+    /// T-38: last usage.prompt_tokens read from any chunk carrying a usage
+    /// object (0 = none/unknown). Invalid values are ignored, never clobber.
+    pub prompt_tokens: u64 = 0,
 }
 
 pub fn acc_new() -> ChunkAcc {
@@ -73,12 +79,23 @@ pub fn acc_new() -> ChunkAcc {
 }
 
 /// Fold one SSE data JSON chunk into acc. Empty-choices usage tails, role-only
-/// openers, finish chunks and malformed data are no-ops. Returns the text
-/// delta ("" when none) so the caller can stream it live.
+/// openers, finish chunks and malformed data fold no text (T-38: a usage tail
+/// may still carry usage.prompt_tokens). Returns the text delta ("" when none)
+/// so the caller can stream it live.
 pub fn acc_apply(mut acc: ChunkAcc, data: str) -> str {
     // Malformed chunks and absent fields are no-ops by contract: the fold
     // must survive role-only openers, usage tails and non-JSON keepalives.
     let v = try { std.json.decode<std.json.Value>(data)? } catch { std.json.Bad { .. } => return "" }
+    // T-38: any chunk with a usage object may report prompt_tokens (the real
+    // gateway sends it on the empty-choices tail). Non-negative integers only;
+    // missing/null/wrong-typed values are ignored, keeping the last read value.
+    if v.get_view("usage") is .Some(u) {
+        if u.get_view("prompt_tokens") is .Some(pv) {
+            if pv.as_u64() is .Some(n) {
+                acc.prompt_tokens = n
+            }
+        }
+    }
     let choices = try { v.get("choices")? } catch { std.NotFound { .. } => return "" }
     // The usage tail carries choices:[] — nothing to fold (fixture round1/2).
     let choice = try { choices.at(0)? } catch { std.NotFound { .. } => return "" }
@@ -275,7 +292,7 @@ pub fn chat_tools_effort(base_url: str, model: str, messages: [ChatMessage], too
         let (d, k) = acc_apply_stream(mut acc, ev.data)
         on_stream(d, k)
     }
-    Reply { text: acc.text, events: events, done: done, tool_calls: acc_calls(acc) }
+    Reply { text: acc.text, events: events, done: done, tool_calls: acc_calls(acc), prompt_tokens: acc.prompt_tokens }
 }
 
 /// One-shot live smoke against the local gateway: `blood run gateway.main`.
