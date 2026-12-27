@@ -97,10 +97,65 @@ pub struct LineState {
     pub cols: u16,
     /// busy 回合中 Ctrl+C：延迟退出（T-13 busy-quit 语义）
     pub quit_pending: bool,
+    /// T-41: 本会话输入历史（提交顺序；相邻去重；仅本进程内存，
+    /// 不读磁盘、resume 不预载；空提交不入库）。
+    pub history: Vec<str>,
+    /// T-41: 历史游标（history 下标；-1 = 不在历史浏览态）。
+    pub hist_idx: i64,
+    /// T-41: 进入历史前的草稿（回到最底部时恢复）。
+    pub hist_draft: str,
 }
 
 pub fn LineState.new(cols: u16) -> LineState {
-    return LineState { input: tui.TextInputState.single_line(), cols: cols, quit_pending: false }
+    return LineState { input: tui.TextInputState.single_line(), cols: cols, quit_pending: false, history: Vec.new<str>(), hist_idx: -1, hist_draft: "" }
+}
+
+/// T-41: 提交入库（调用方在 .Submit 分类后调用；slash 原文也入库）。
+/// 空白不入库；与上一条相同（相邻重复）只留一条。入库后退出浏览态。
+pub fn LineState.record_history(mut s: LineState, text: str) {
+    // Ignore（空白）与 Quit（q）不是 user 输入，不入库
+    if !(classify_line(text) is .Submit { .. }) { return }
+    let t = text.trim()
+    if t.is_empty() { return }
+    if s.history.len() > 0 && s.history[s.history.len() - 1] == t {
+        s.hist_idx = -1
+        return
+    }
+    s.history.push(t)
+    s.hist_idx = -1
+}
+
+/// T-41: Up——从最新往回走一条并整行回填。返回是否移动了游标：
+/// 无历史 / 已在最旧 → false（输入保持不变）。首次进入先存草稿。
+pub fn LineState.history_prev(mut s: LineState) -> bool {
+    if s.history.len() == 0 { return false }
+    let n = s.history.len().to_i64()
+    if s.hist_idx == -1 {
+        s.hist_draft = s.input.text()
+        s.hist_idx = n - 1
+    } else if s.hist_idx > 0 {
+        s.hist_idx -= 1
+    } else {
+        return false
+    }
+    s.input.set_text(s.history[s.hist_idx.to_u64()].clone())
+    return true
+}
+
+/// T-41: Down——前进一条；越过最新回到草稿（空草稿即空行）。
+/// 不在历史浏览态 → false（无效果，保持现状）。
+pub fn LineState.history_next(mut s: LineState) -> bool {
+    if s.hist_idx == -1 { return false }
+    let n = s.history.len().to_i64()
+    if s.hist_idx + 1 < n {
+        s.hist_idx += 1
+        s.input.set_text(s.history[s.hist_idx.to_u64()].clone())
+    } else {
+        let draft = std.mem.replace(mut s.hist_draft, "")
+        s.hist_idx = -1
+        s.input.set_text(draft)
+    }
+    return true
 }
 
 /// 编辑器对一个解码事件的去向。
@@ -116,6 +171,11 @@ pub enum Edit {
     Clear,
     /// T-28: Tab 在空闲且命令名区：请求补全（调用方算候选并替换整行）
     Complete,
+    /// T-41: 空闲 Up：请求回填上一条历史（LineState.feed 已同步改好输入行，
+    /// 调用方只需重绘；命名取 HistPrev/HistNext 而非 Up/Down，语义是历史游标移动）
+    HistPrev,
+    /// T-41: 空闲 Down：历史前进一条（越过最新恢复草稿/空行），调用方重绘
+    HistNext,
 }
 
 /// 喂一个解码后的终端事件。busy 时 Ctrl+C 置 quit_pending（回合落盘后兑现）。
@@ -137,7 +197,21 @@ pub fn LineState.feed(mut s: LineState, ev: view terminal.Event, busy: bool) -> 
             return .Continue
         }
         s.input.clear()
+        s.hist_idx = -1
         return .Clear
+    }
+    // T-41: 空闲 Up/Down 翻历史；busy 吞掉（不进历史，不改输入）。
+    // mods != 0（Ctrl+Up 等）不进历史，落回 handle_key（单行下无操作）。
+    if mods == 0 && (code == terminal.KEY_UP || code == terminal.KEY_DOWN) {
+        if busy { return .Continue }
+        if code == terminal.KEY_UP {
+            // 已在浏览态时最旧处再 Up 仍报 HistPrev（文本不变，调用方重绘无害）
+            let browsing = s.hist_idx != -1
+            if s.history_prev() || browsing { return .HistPrev }
+            return .Continue
+        }
+        if s.history_next() { return .HistNext }
+        return .Continue
     }
     if mods == 0 && code == terminal.KEY_TAB {
         // T-28: busy 中 Tab 吞掉（不排队）；空闲请求命令补全
@@ -149,9 +223,16 @@ pub fn LineState.feed(mut s: LineState, ev: view terminal.Event, busy: bool) -> 
         if busy { return .Continue }
         let text = s.input.text()
         s.input.clear()
+        s.hist_idx = -1
+        // T-41: 提交即入库（record_history 自带空白过滤与相邻去重；
+        // 空提交 Ignore、q 退出不入库）。slash 原文也在这里入库。
+        s.record_history(text)
         return .Submit { text: text }
     }
-    let _ = s.input.handle_key(tui.KeyEvent { code: code, mods: mods, kind: kind })
+    let action = s.input.handle_key(tui.KeyEvent { code: code, mods: mods, kind: kind })
+    // T-41: 会改变缓冲区内容的键入（字符/退格等）退出历史浏览态
+    // （再按 Up 从最新开始）；光标移动（Left/Right/Home/End）不退出。
+    if action == tui.InputAction.Changed { s.hist_idx = -1 }
     return .Continue
 }
 
@@ -350,6 +431,8 @@ pub fn Editor.feed_bytes(mut ed: Editor, bytes: [u8], now: u64) -> u64 {
                 stalled = 0
                 let raw = std.bytes.Bytes.view_span(ed.buf, span).to_str() ?? ""
                 let _ = ed.line.input.paste(raw)
+                // T-41: 粘贴改变缓冲区 → 退出历史浏览态
+                ed.line.hist_idx = -1
             },
             _ => stalled = 0,
         }

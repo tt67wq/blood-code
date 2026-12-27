@@ -734,6 +734,9 @@ fn vt_run_raw(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, 
                     complete_origin.clear()
                     std.sys.Stdio.write_out(vt.Editor.redraw(ed).view_of())?
                 },
+                // T-41: Up/Down 历史回填已在 LineState.feed 内改好输入行，这里只重绘
+                .HistPrev => std.sys.Stdio.write_out(vt.Editor.redraw(ed).view_of())?,
+                .HistNext => std.sys.Stdio.write_out(vt.Editor.redraw(ed).view_of())?,
                 .Complete => {
                     let cur = vt.Editor.text(ed)
                     // 首次 Tab：记下原前缀；后续 Tab 用原前缀重算候选集合
@@ -768,6 +771,8 @@ fn vt_run_raw(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, 
         if eof {
             let tail = vt.Editor.text(ed)
             if vt.classify_line(tail) is .Submit { text } {
+                // T-41: EOF 残行没走 Enter（feed 不入库），提交点补记
+                ed.line.record_history(text)
                 std.sys.Stdio.write_out(b"\r\x1b[K")?
                 match submit_slash_or_text(text, mut t, mut messages, budget, true, mut ctx)? {
                     .Engine { text: input } => { let _ = run_turn_held(mut t, mut messages, budget, input, mut ctx) },
@@ -791,6 +796,11 @@ fn vt_run_cooked(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u6
     fails { std.sys.IoError, std.Malformed }
 {
     let pending = std.bytes.Bytes.new()
+    // T-41: 历史状态挂在 Editor.line（与 raw 同一份 LineState 存储/去重逻辑）。
+    // cooked 是终端 canonical 行编辑：Up 先到终端自身行缓冲/历史，进程收不到
+    // 按键事件（零 termios 改动契约），故 cooked 只记历史、不做 Up/Down 浏览；
+    // 历史浏览在 raw 自绘路径生效（契约允许的降级，见 task T-41 §6）。
+    let hist = vt.Editor.new(80)
     let quitting = false
     loop {
         if quitting { break }
@@ -801,6 +811,8 @@ fn vt_run_cooked(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u6
                 .Some(raw_line) => {
                     match vt.classify_line(raw_line) {
                         .Submit { text } => {
+                            // T-41: 提交原文入共享历史（slash 也入；Ignore/Quit 不入）
+                            hist.line.record_history(text)
                             match submit_slash_or_text(text, mut t, mut messages, budget, false, mut ctx)? {
                                 .Engine { text: input } => {
                                     // T-26: 中断只结束本回合，回提示符继续（与 raw 一致）
@@ -824,6 +836,7 @@ fn vt_run_cooked(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u6
                 if pending.len() > 0 {
                     let tail = pending.to_str() ?? ""
                     if vt.classify_line(tail) is .Submit { text } {
+                        hist.line.record_history(text)
                         match submit_slash_or_text(text, mut t, mut messages, budget, false, mut ctx)? {
                             .Engine { text: input } => { let _ = run_turn_raw(mut t, mut messages, budget, input, mut pending, mut ctx)? },
                             .Handled => (),
@@ -1057,6 +1070,9 @@ priv fn raw_edit_loop(mut ed: vt.Editor, on_submit: str -> (), now_ns: u64) -> u
                 },
                 .Quit => return 0,
                 .Clear => (),
+                // T-41: 历史回填已改好输入行，循环尾部统一重绘
+                .HistPrev => (),
+                .HistNext => (),
                 .Complete => {
                     // raw_edit_loop 无 Turn/home 上下文：只补命令名（skill 参数补全在 vt_run_raw）
                     let cur = vt.Editor.text(ed)
@@ -1073,6 +1089,8 @@ priv fn raw_edit_loop(mut ed: vt.Editor, on_submit: str -> (), now_ns: u64) -> u
             // EOF：残行当最后一句（沿 cooked EOF 语义），然后退出
             let tail = vt.Editor.text(ed)
             if vt.classify_line(tail) is .Submit { text } {
+                // T-41: EOF 残行没走 Enter（feed 不入库），提交点补记
+                ed.line.record_history(text)
                 std.sys.Stdio.write_out(b"\r\x1b[K")?
                 on_submit(text)
             }

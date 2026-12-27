@@ -1334,3 +1334,59 @@ test "vt t39 copy: vt_turn stores final_text into ctx.last_reply" {
     }
     }
 }
+// ---- T-41: Up/Down 输入历史接线（红阶段先行）----
+// raw_edit_loop 提交入库；Up/Down 经 Editor.feed_bytes 的同一解码路径。
+// cooked 无按键事件（终端自带行编辑），历史浏览仅 raw 生效（契约声明）。
+
+test "vt t41 wiring: raw_loop Up refills last submit, Down walks back to empty" {
+    provide { std.sys.Stdio.Capture, std.os.Libc } {
+        std.sys.Stdio.Capture.set_tty(true)
+        // one 提交、two 提交 → Up 回填 two 提交；Up Up 到 one 提交；
+        // Down 回 two 提交；Down Down 越过最新 → 空行 Ignore（不提交）；q 退出
+        // 浏览中不提交（提交会退出浏览态）：Up Up Down 走到 two 再 Enter；
+        // Up Up 到 one 再 Enter；Down Down 越底回空行后空 Enter=Ignore；q 退出。
+        // 末尾补 \n：Capture 单次 read 吞整段，q 的 Quit 在下一轮空读 EOF 前兑现。
+        std.sys.Stdio.Capture.feed_text("one\rtwo\r\x1b[A\x1b[A\x1b[B\r\x1b[A\x1b[A\r\x1b[B\x1b[B\rq\r\n")
+        let got = Vec.new<str>()
+        assert raw_loop({ text => got.push(text.clone()) }, 1_000_000)? == 0
+        assert got.len() == 4
+        assert got[0] == "one" && got[1] == "two"
+        assert got[2] == "two" // Up→two Up→one Down→two：前进回最新后提交
+        assert got[3] == "one" // Up Up → 更旧（one）提交
+        // Down Down 越过最新回空行（草稿空）：空 Enter 是 Ignore（无第 5 条）
+    }
+}
+
+test "vt t41 wiring: raw_loop records slash submits verbatim" {
+    provide { std.sys.Stdio.Capture, std.os.Libc } {
+        std.sys.Stdio.Capture.set_tty(true)
+        std.sys.Stdio.Capture.feed_text("/status\r\x1b[A\rq\r")
+        let got = Vec.new<str>()
+        assert raw_loop({ text => got.push(text.clone()) }, 1_000_000)? == 0
+        assert got.len() == 2
+        assert got[0] == "/status" && got[1] == "/status"
+    }
+}
+
+test "vt t41 wiring: Editor bytes — adjacent dedup, draft restore, edit exits browse" {
+    let ed = vt.Editor.new(80)
+    let _ = vt.Editor.feed_bytes(mut ed, b"dup\rdup\r", 1_000_000)
+    let _ = vt.Editor.take_edits(mut ed)
+    assert ed.line.history.len() == 1 // 相邻去重
+    // 草稿：打一半按 Up 存草稿，Down 回底恢复
+    let _ = vt.Editor.feed_bytes(mut ed, b"draft", 2_000_000)
+    let _ = vt.Editor.feed_bytes(mut ed, b"\x1b[A", 3_000_000)
+    assert vt.Editor.text(ed) == "dup"
+    let _ = vt.Editor.feed_bytes(mut ed, b"\x1b[B", 4_000_000)
+    assert vt.Editor.text(ed) == "draft"
+    // 键入退出浏览：再 Up 从最新开始（草稿=当前编辑文本）
+    let _ = vt.Editor.feed_bytes(mut ed, b"\x1b[A", 5_000_000)
+    assert vt.Editor.text(ed) == "dup"
+    let _ = vt.Editor.feed_bytes(mut ed, b"x", 6_000_000)
+    assert ed.line.hist_idx == -1
+    let _ = vt.Editor.feed_bytes(mut ed, b"\x1b[A", 7_000_000)
+    assert vt.Editor.text(ed) == "dup" // 不是被编辑过的 dupx，而是历史最新
+    let _ = vt.Editor.feed_bytes(mut ed, b"\x1b[B", 8_000_000)
+    assert vt.Editor.text(ed) == "dupx" // 恢复编辑后的草稿
+}
+
