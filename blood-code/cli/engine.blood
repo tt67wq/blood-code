@@ -126,7 +126,7 @@ pub fn run_turn(settings: config.Settings, mut t: Turn, mut messages: Vec<gatewa
             }
         }
         round = round + 1
-        let c = maybe_compact(mut t, mut messages, settings, budget, on_event)?
+        let c = maybe_compact(mut t, mut messages, settings, budget, on_event, false)?
         if c.summary_failed { summary_failed = true }
         // T-18: effort rides Settings (no new parameter); thinking flows out as
         // display-only events — never appended to messages, never logged.
@@ -270,11 +270,11 @@ pub fn run_turn(settings: config.Settings, mut t: Turn, mut messages: Vec<gatewa
 /// (plain text, no tools) -> summary replaces the prefix -> checkpoint frame
 /// -> Compacted 事件。摘要失败绝不中断对话：一条 Warning 事件后继续不压缩（第一层）；
 /// summary_failed 上报给 run_turn，主请求若真溢出走硬失败路径（第二层，T-14）。
-fn maybe_compact(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, settings: config.Settings, budget: u64, on_event: TurnEvent -> ()) -> CompactOutcome
+fn maybe_compact(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, settings: config.Settings, budget: u64, on_event: TurnEvent -> (), force: bool) -> CompactOutcome
     needs { std.sys.Fs, std.sys.Clock, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, GatewayConsole, std.tasks.Tasks }
     fails { std.sys.IoError, std.Malformed }
 {
-    if !compactor.should_compact(messages.view_of(), budget) { return CompactOutcome { compacted: false, summary_failed: false } }
+    if !force && !compactor.should_compact(messages.view_of(), budget) { return CompactOutcome { compacted: false, summary_failed: false } }
     let p = compactor.plan(messages.view_of(), budget)
     if p.summarize_through <= 1u64 { return CompactOutcome { compacted: false, summary_failed: false } }
     let prefix = Vec.new<gateway.ChatMessage>()
@@ -331,6 +331,15 @@ fn maybe_compact(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, settings: 
     t.log.append_checkpoint(covers, summary)?
     on_event(.Compacted { summary: summary })
     return CompactOutcome { compacted: true, summary_failed: false }
+}
+
+/// T-27b: /compact 手动压缩入口：无视 should_compact 阈值，直接按 budget 计划摘要。
+/// 复用私有 maybe_compact 的同一实现路径（force=true 跳过阈值判断）。
+pub fn compact_now(settings: config.Settings, mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, on_event: TurnEvent -> ()) -> CompactOutcome
+    needs { std.sys.Fs, std.sys.Clock, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, GatewayConsole, std.tasks.Tasks }
+    fails { std.sys.IoError, std.Malformed }
+{
+    return maybe_compact(mut t, mut messages, settings, budget, on_event, true)?
 }
 
 /// 被摘要前缀 messages[1..through) 末条消息对应的落盘帧 seq（T-14 covers 保真）。
