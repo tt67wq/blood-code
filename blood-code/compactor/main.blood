@@ -43,15 +43,23 @@ priv fn message_chars(m: gateway.ChatMessage) -> u64 {
     m.content.len() + m.tool_calls_json.len()
 }
 
-/// Rough token estimate over content and tool_calls_json.
+/// T-43: flat per-image token estimate. A real vision tokenizer waits until
+/// one is needed; a constant floor keeps image-only turns off the 0 estimate
+/// (otherwise compaction would treat a huge screenshot as free context).
+priv const IMAGE_TOKENS: u64 = 1000
+
+/// Rough token estimate over content and tool_calls_json, plus a flat
+/// IMAGE_TOKENS per attached image (T-43).
 // contract wrote `view [T]`; toolchain 0.0.23 lowers view slices to invalid_bir,
 // so the borrow form `[T]` carries the same read-only semantics (T-10 note).
 pub fn estimate_tokens(messages: [gateway.ChatMessage]) -> u64 {
     let chars: u64 = 0
+    let imgs: u64 = 0
     for m in messages {
         chars += message_chars(m)
+        imgs += m.images.len()
     }
-    return chars / 4
+    return chars / 4 + imgs * IMAGE_TOKENS
 }
 
 /// Compaction starts once the estimate passes 80% of the budget.

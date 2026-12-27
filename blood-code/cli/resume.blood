@@ -87,14 +87,22 @@ pub fn resume_dir(home: str, id: str) -> str {
 /// message type is gateway.ChatMessage and session must not depend on gateway.
 pub fn history(path: str) -> Vec<gateway.ChatMessage> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, session.BadLine } {
     let frames = session.replay(path)?
-    return history_from(frames.view_of())
+    // 裸文件名（无父目录）= 会话目录就是 cwd：相对图片名原样透传。
+    let dir = std.path.parent(path) ?? ""
+    return history_in(dir, frames.view_of())
 }
 
 /// Checkpoint + tail replay: the newest context_checkpoint's summary stands
 /// in for every message with seq <= covers_through_seq; later frames replay
 /// verbatim. Other unknown item types are still skipped (forward compatible).
 // shortcut: 二进制缓存不做, M5 再说; 现在每次 resume 全文 replay + 摘要顶替
-pub fn history_from(frames: [session.Frame]) -> Vec<gateway.ChatMessage> {
+pub fn history_from(dir: str, frames: [session.Frame]) -> Vec<gateway.ChatMessage> {
+    return history_in(dir, frames)
+}
+
+/// T-43: same rebuild with the session dir for image filename resolution
+/// ("" = unknown dir, image names pass through as stored).
+fn history_in(dir: str, frames: [session.Frame]) -> Vec<gateway.ChatMessage> {
     let cp_at = frames.len()
     let covers = 0u64
     let summary = ""
@@ -116,7 +124,17 @@ pub fn history_from(frames: [session.Frame]) -> Vec<gateway.ChatMessage> {
         if cp_at < frames.len() && f.seq <= covers { continue }
         if f.item_type == "context_checkpoint" { continue }
         if f.item_type == "user" {
-            out.push(gateway.ChatMessage { role: "user", content: f.text.clone() })
+            // T-43: 帧里存的是相对会话目录的文件名；重建时还原为绝对路径
+            // （frames 来自 "${dir}/log.jsonl"，dir 由 path 的父目录给出）。
+            let imgs = Vec.new<str>()
+            for name in f.images.view_of() {
+                if dir.is_empty() {
+                    imgs.push(name.clone())
+                } else {
+                    imgs.push("${dir}/${name}")
+                }
+            }
+            out.push(gateway.ChatMessage { role: "user", content: f.text.clone(), images: imgs })
         } else if f.item_type == "assistant" {
             out.push(gateway.ChatMessage { role: "assistant", content: f.text.clone(), tool_calls_json: f.tool_calls_json.clone() })
         } else if f.item_type == "tool_result" {
@@ -142,7 +160,7 @@ pub fn prepare_resume(id: str, args: [str]) -> Turn
     // One crc-verified replay feeds history, seq continuation and turn scan
     // (T-8 review minor: was 3 reads).
     let frames = session.replay("${dir}/log.jsonl")?
-    let hist = history_from(frames.view_of())
+    let hist = history_from(dir, frames.view_of())
     let log = session.Log.from_frames(dir, frames.view_of())
     let last_turn = 0u64
     for f in frames.view_of() {

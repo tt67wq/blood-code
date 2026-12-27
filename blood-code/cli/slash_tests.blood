@@ -68,7 +68,7 @@ test "slash classify_action help returns the help lines" {
         return
     }
     let want = cli.help_lines()
-    assert want.len() == 11
+    assert want.len() == 12
     assert lines.len() == want.len()
     for i in 0..lines.len() {
         assert lines[i] == want[i]

@@ -90,6 +90,10 @@ pub struct VtContext {
     pub last_prompt_tokens: u64 = 0,
     /// 最近一条 assistant 最终回复原文（"" = 无；/reset /new 清空）。
     pub last_reply: str = "",
+    /// T-43: 待发图片（相对会话目录的文件名，如 "images/1.png"）。
+    /// /paste 或 raw Cmd+V 取图追加；提交 user 消息时随帧带走并清空；
+    /// /reset /new 清空（图文件留在盘上，不删）。
+    pub pending_images: Vec<str> = Vec.new(),
 }
 
 /// 从 type-ahead 中剥掉退出字节（3=Ctrl+C、4=Ctrl+D），返回是否要求退出。
@@ -285,7 +289,7 @@ pub fn vt_session(id: str) -> u8
             fail BadArgs { why: "no such session: ${sid}" }
         }
         let frames = session.replay("${dir}/log.jsonl")?
-        let hist = history_from(frames.view_of())
+        let hist = history_from(dir, frames.view_of())
         let log = session.Log.from_frames(dir, frames.view_of())
         let last_turn = 0
         for f in frames.view_of() {
@@ -423,6 +427,138 @@ fn copy_result_line(last_reply: str, copied: bool) -> str {
     return "Failed to copy to clipboard."
 }
 
+// ---- T-43: 剪贴板图片粘贴（macOS osascript；/paste 与 raw Cmd+V 共用） ----
+
+/// 取剪贴板 PNG 写到 <dir>/images/<n>.png，返回相对文件名（"images/<n>.png"）。
+/// macOS 走 osascript（fx image_attachments.zig loadClipboardImageAttachment
+/// 同款 «class PNGf»）；非 macOS / 无图 / 写失败 → .None（不 fail）。
+pub fn paste_clipboard_image(dir: str, n: u64) -> Option<str> needs { std.sys.Fs, std.sys.Process } {
+    if std.os.target_os() != 1 { return .None }
+    let rel = "images/${n}.png"
+    let path = "${dir}/${rel}"
+    let made = try { std.sys.Fs.make_dir_all("${dir}/images")?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    if !made { return .None }
+    let script = "set outFile to POSIX file \"${path}\"\nset pngData to the clipboard as «class PNGf»\nset fileRef to open for access outFile with write permission\nset eof fileRef to 0\nwrite pngData to fileRef\nclose access fileRef"
+    let cmd = std.sys.command("osascript")
+    std.sys.arg(mut cmd, "-e")
+    std.sys.arg(mut cmd, script)
+    let ran = try { std.sys.Process.run(cmd)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+        std.sys.Nonzero { .. } => false,
+    }
+    if !ran { return .None }
+    // 写成功但零字节（异常剪贴板）也按无图处理
+    let ok = try { std.sys.Fs.stat(path)?.len > 0 } catch { std.sys.IoError { .. } => false }
+    if !ok { return .None }
+    return .Some(rel)
+}
+
+/// T-43: 取图并挂到 ctx.pending_images（/paste 与 Cmd+V 共用），返回提示行。
+pub fn attach_clipboard_image(mut t: Turn, mut ctx: VtContext) -> str needs { std.sys.Fs, std.sys.Process } {
+    let n = ctx.pending_images.len() + 1
+    match paste_clipboard_image(t.dir, n) {
+        .Some(rel) => {
+            let kb = try { (std.sys.Fs.stat("${t.dir}/${rel}")?.len + 1023) / 1024 } catch { std.sys.IoError { .. } => 0u64 }
+            ctx.pending_images.push(rel)
+            return "attached image #${n} (${kb}KB)"
+        },
+        .None => return "no image in clipboard",
+    }
+}
+
+/// T-43: 输入提示占位（提示符处显示，不做每键重绘）：
+/// 待发图存在 → "[image #1] [image #2] "；无图 → ""。
+pub fn image_placeholder(images: [str]) -> str {
+    let out = ""
+    for i in 0..images.len() {
+        out.push("[image #${i + 1}] ")
+    }
+    return out
+}
+
+/// T-43: 字节流里是否有 kitty CSI-u 编码的 Cmd+V（`\x1b[118;<mods>u`，
+/// code 'v'=118，mods-1 含 MOD_SUPER=8；super+shift 的 13 也认）。
+/// 与 esc_interrupt 同款 CSI 扫描：未完成的序列不算（等下一片补全）。
+pub fn has_super_v(bs: [u8]) -> bool {
+    let n = bs.len()
+    let i: u64 = 0
+    loop {
+        if i + 2 >= n { return false }
+        if bs[i] == 27 && bs[i + 1] == 91u8 {
+            let j = i + 2
+            let params = std.bytes.Bytes.new()
+            loop {
+                if j >= n { break }
+                let c = bs[j]
+                if c >= 0x40 && c <= 0x7e {
+                    if c == 117u8 && super_v_params(params.to_str() ?? "") { return true }
+                    break
+                }
+                params.push_byte(c)
+                j = j + 1
+            }
+            if j >= n { return false }
+            i = j + 1
+            continue
+        }
+        i = i + 1
+    }
+    return false
+}
+
+/// CSI-u 参数串是否 super+v：`118;<mods>` 且 (mods-1)&8 != 0。
+fn super_v_params(ps: str) -> bool {
+    if !ps.starts_with("118;") { return false }
+    let rest = ps[4..]
+    // 事件类型子参数（118;9:3u）只取修饰段
+    let cut = match rest.find_byte_from(0, { b => b == ':' }) {
+        .Some(k) => k,
+        .None => rest.len(),
+    }
+    let mods = try { std.num.parse_u64(rest[0..cut])? } catch {
+        std.Malformed { .. } => return false,
+        std.Overflow { .. } => return false,
+    }
+    if mods == 0 { return false }
+    return (mods - 1) & 8 != 0
+}
+
+/// T-43: 剥掉 super+v 的 CSI-u 序列本体，保留其余字节（type-ahead 不丢）。
+pub fn strip_super_v(bs: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    let n = bs.len()
+    let i: u64 = 0
+    loop {
+        if i >= n { break }
+        if i + 2 < n && bs[i] == 27 && bs[i + 1] == 91u8 {
+            let j = i + 2
+            let params = std.bytes.Bytes.new()
+            loop {
+                if j >= n { break }
+                let c = bs[j]
+                if c >= 0x40 && c <= 0x7e { break }
+                params.push_byte(c)
+                j = j + 1
+            }
+            if j < n && bs[j] == 117u8 && super_v_params(params.to_str() ?? "") {
+                i = j + 1
+                continue
+            }
+            let end = if j >= n { n } else { j + 1 }
+            out.push_bytes(bs[i..end])
+            i = end
+            continue
+        }
+        out.push_byte(bs[i])
+        i = i + 1
+    }
+    return out
+}
+
 pub fn dispatch_slash(s: Slash, mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, mut ctx: VtContext) -> SlashOutcome
     needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, std.tasks.Tasks }
     fails { std.sys.IoError, std.Malformed }
@@ -530,6 +666,8 @@ pub fn dispatch_slash(s: Slash, mut t: Turn, mut messages: Vec<gateway.ChatMessa
             ctx.last_prompt_tokens = 0
             // T-39: 旧回复不再属于当前上下文
             ctx.last_reply = ""
+            // T-43: 待发图不再属于当前上下文（文件留盘不删）
+            ctx.pending_images.clear()
             out.line("context reset")
             return out
         },
@@ -548,6 +686,8 @@ pub fn dispatch_slash(s: Slash, mut t: Turn, mut messages: Vec<gateway.ChatMessa
             ctx.last_prompt_tokens = 0
             // T-39: 新会话没有可复制的回复
             ctx.last_reply = ""
+            // T-43: 待发图不跨会话
+            ctx.pending_images.clear()
             messages.clear()
             messages.push(gateway.ChatMessage { role: "system", content: system_prompt() })
             out.line("new session ${nid}")
@@ -576,6 +716,10 @@ pub fn dispatch_slash(s: Slash, mut t: Turn, mut messages: Vec<gateway.ChatMessa
             }
             let copied = copy_to_clipboard(ctx.last_reply)
             out.line(copy_result_line(ctx.last_reply, copied))
+            return out
+        },
+        .Paste => {
+            out.line(attach_clipboard_image(mut t, mut ctx))
             return out
         },
         .Quit => {
@@ -635,6 +779,20 @@ fn vt_run(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64) -> u
     return vt_run_cooked(mut t, mut messages, budget, mut ctx)?
 }
 
+/// T-43: 提示符重绘（占位版）：待发图存在时在 "> " 后插 "[image #N] "。
+/// vt.Editor.redraw 的 \r> 前缀后拼接（光标回跳按文本宽度算，占位在光标
+/// 左侧不影响其相对位移）；无图时与 Editor.redraw 逐字节一致。
+fn redraw_prompt(ed: view vt.Editor, images: [str]) -> std.bytes.Bytes {
+    let base = vt.Editor.redraw(ed)
+    let ph = image_placeholder(images)
+    if ph.is_empty() { return base }
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(base.view_of()[0..2])
+    out.push_str(ph)
+    out.push_bytes(base.view_of()[2..base.len()])
+    return out
+}
+
 /// raw 自绘主循环：enter_seq → 编辑/回合共用一个 Editor（type-ahead 字节
 /// 不丢：回合泵收集的 ahead 喂回同一解码器）→ leave_seq。
 fn vt_run_raw(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, mut ctx: VtContext) -> u8
@@ -643,7 +801,7 @@ fn vt_run_raw(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, 
 {
     let ed = vt.Editor.new(term_cols())
     std.sys.Stdio.write_out(vt.enter_seq().view_of())?
-    std.sys.Stdio.write_out(vt.Editor.redraw(ed).view_of())?
+    std.sys.Stdio.write_out(redraw_prompt(ed, ctx.pending_images.view_of()).view_of())?
     let scratch: [u8; 1024] = [0; 1024]
     let chunk = std.bytes.Bytes.new()
     let quitting = false
@@ -670,6 +828,14 @@ fn vt_run_raw(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, 
             let n = try { std.os.Libc.read(0, mut scratch)? } catch { std.os.Errno { .. } => 0 }
             if n > 0 { chunk.push_bytes(scratch[0..n.to_u64()]) }
             if n == 0 { eof = true }
+        }
+        // T-43: Cmd+V（kitty CSI-u super+v，实测编码 \x1b[118;9u）→ 取剪贴板图。
+        // 序列本体剥掉不喂编辑器（否则 'v' 会漏进输入行）；其余字节原样。
+        if has_super_v(chunk.view_of()) {
+            emit_lines_raw([vt.Line { text: "${attach_clipboard_image(mut t, mut ctx)}\n", err: false }], true)?
+            let kept = strip_super_v(chunk.view_of())
+            chunk.clear()
+            chunk.push_bytes(kept.view_of())
         }
         let _ = vt.Editor.feed_bytes(mut ed, chunk.view_of(), std.perf.now_ns())
         let edits = vt.Editor.take_edits(mut ed)
@@ -713,17 +879,17 @@ fn vt_run_raw(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, 
                                         let _ = vt.Editor.take_edits(mut ed)
                                         if residual_quit {
                                             // 用户在回合收尾瞬间又按了中断键：丢弃残留输入，回提示符
-                                            std.sys.Stdio.write_out(vt.Editor.redraw(ed).view_of())?
+                                            std.sys.Stdio.write_out(redraw_prompt(ed, ctx.pending_images.view_of()).view_of())?
                                             continue
                                         }
                                     }
-                                    std.sys.Stdio.write_out(vt.Editor.redraw(ed).view_of())?
+                                    std.sys.Stdio.write_out(redraw_prompt(ed, ctx.pending_images.view_of()).view_of())?
                                 },
-                                .Handled => std.sys.Stdio.write_out(vt.Editor.redraw(ed).view_of())?,
+                                .Handled => std.sys.Stdio.write_out(redraw_prompt(ed, ctx.pending_images.view_of()).view_of())?,
                                 .Quit => quitting = true,
                             }
                         },
-                        .Ignore => std.sys.Stdio.write_out(vt.Editor.redraw(ed).view_of())?,
+                        .Ignore => std.sys.Stdio.write_out(redraw_prompt(ed, ctx.pending_images.view_of()).view_of())?,
                         .Quit => quitting = true,
                         .Eof => quitting = true,
                     }
@@ -732,11 +898,11 @@ fn vt_run_raw(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, 
                 .Clear => {
                     complete_idx = 0
                     complete_origin.clear()
-                    std.sys.Stdio.write_out(vt.Editor.redraw(ed).view_of())?
+                    std.sys.Stdio.write_out(redraw_prompt(ed, ctx.pending_images.view_of()).view_of())?
                 },
                 // T-41: Up/Down 历史回填已在 LineState.feed 内改好输入行，这里只重绘
-                .HistPrev => std.sys.Stdio.write_out(vt.Editor.redraw(ed).view_of())?,
-                .HistNext => std.sys.Stdio.write_out(vt.Editor.redraw(ed).view_of())?,
+                .HistPrev => std.sys.Stdio.write_out(redraw_prompt(ed, ctx.pending_images.view_of()).view_of())?,
+                .HistNext => std.sys.Stdio.write_out(redraw_prompt(ed, ctx.pending_images.view_of()).view_of())?,
                 .Complete => {
                     let cur = vt.Editor.text(ed)
                     // 首次 Tab：记下原前缀；后续 Tab 用原前缀重算候选集合
@@ -761,7 +927,7 @@ fn vt_run_raw(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, 
                             }
                         }
                     }
-                    std.sys.Stdio.write_out(vt.Editor.redraw(ed).view_of())?
+                    std.sys.Stdio.write_out(redraw_prompt(ed, ctx.pending_images.view_of()).view_of())?
                 },
                 .Continue => (),
             }
@@ -783,7 +949,7 @@ fn vt_run_raw(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, 
             break
         }
         if chunk.len() > 0 || edits.len() > 0 || vt.Editor.wait_ns(ed, 0) != 0 {
-            std.sys.Stdio.write_out(vt.Editor.redraw(ed).view_of())?
+            std.sys.Stdio.write_out(redraw_prompt(ed, ctx.pending_images.view_of()).view_of())?
         }
     }
     std.sys.Stdio.write_out(vt.leave_seq().view_of())?
@@ -804,7 +970,7 @@ fn vt_run_cooked(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u6
     let quitting = false
     loop {
         if quitting { break }
-        std.sys.Stdio.write_out(b"> ")?
+        std.sys.Stdio.write_out(std.bytes.of_str("> ${image_placeholder(ctx.pending_images.view_of())}").view_of())?
         loop {
             let line = take_line(mut pending)
             match line {
@@ -906,16 +1072,27 @@ fn vt_turn(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, tex
     needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, std.sys.Random, lua.LuaC, std.Unsafe, std.mem.Arena, std.os.Libc, std.tasks.Tasks, std.sys.ProcSys }
 {
     let raw = busy.raw
+    // T-43: 待发图片随本条 user 消息走：帧存相对名，wire 消息用绝对路径。
+    // 取走后即清空（一次粘贴只随一条消息）；写帧失败时放回，不丢附件。
+    let imgs_rel = std.mem.replace(mut ctx.pending_images, Vec.new<str>())
+    let imgs_abs = Vec.new<str>()
+    for name in imgs_rel.view_of() {
+        imgs_abs.push("${t.dir}/${name}")
+    }
+    let shown_text = "${image_placeholder(imgs_rel.view_of())}${text}"
     let show = try {
-        emit_lines_raw([vt.Line { text: vt.user_line(text), err: false }], raw)?
-        t.log.append_user(t.turn, text)?
+        emit_lines_raw([vt.Line { text: vt.user_line(shown_text), err: false }], raw)?
+        t.log.append_user_images(t.turn, text, imgs_rel.view_of())?
         true
     } catch { std.sys.IoError { .. } => false }
     if !show {
         std.sys.Stdio.eprintln("warning: session log write failed; turn aborted")
+        for name in imgs_rel.view_of() {
+            ctx.pending_images.push(name.clone())
+        }
         return
     }
-    messages.push(gateway.ChatMessage { role: "user", content: text.clone() })
+    messages.push(gateway.ChatMessage { role: "user", content: text.clone(), images: imgs_abs })
     let settings = t.settings.clone()
     // T-22: a per-turn cancel source lets busy Ctrl+C/Ctrl+D abort the model
     // stream mid-flight (fx requestTurnCancel parity), not just defer to turn end.
@@ -963,7 +1140,7 @@ fn vt_turn(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, tex
             emit_lines_raw([vt.Line { text: "\n", err: false }], raw) ?? ()
             messages.clear()
             for m in out.messages.view_of() {
-                messages.push(gateway.ChatMessage { role: m.role.clone(), content: m.content.clone(), tool_calls_json: m.tool_calls_json.clone(), tool_call_id: m.tool_call_id.clone() })
+                messages.push(gateway.ChatMessage { role: m.role.clone(), content: m.content.clone(), tool_calls_json: m.tool_calls_json.clone(), tool_call_id: m.tool_call_id.clone(), images: m.images.clone() })
             }
             t.turn += 1
             // T-38: used 优先实测 prompt_tokens（>0），否则回退估算。只改显示口径，

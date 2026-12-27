@@ -39,14 +39,17 @@ test "delta_text yields empty on role-only, empty-delta and malformed chunks" {
 }
 
 test "request body encodes model, messages and stream:true with JSON escaping" {
-    let messages = [gateway.ChatMessage { role: "user", content: "say \"hi\"\nnow" }]
-    let body = gateway.request_body("dewu/qwen4-max", messages)?
-    let v = std.json.decode<std.json.Value>(body)?
-    assert (v.get("model")?.as_str() ?? "") == "dewu/qwen4-max"
-    assert v.get("stream")?.as_bool() ?? false
-    let m0 = v.get("messages")?.at(0)?
-    assert (m0.get("role")?.as_str() ?? "") == "user"
-    assert (m0.get("content")?.as_str() ?? "") == "say \"hi\"\nnow"
+    // T-43: request_body* now reads image attachments (needs std.sys.Fs)
+    provide { std.sys.Host } {
+        let messages = [gateway.ChatMessage { role: "user", content: "say \"hi\"\nnow" }]
+        let body = gateway.request_body("dewu/qwen4-max", messages)?
+        let v = std.json.decode<std.json.Value>(body)?
+        assert (v.get("model")?.as_str() ?? "") == "dewu/qwen4-max"
+        assert v.get("stream")?.as_bool() ?? false
+        let m0 = v.get("messages")?.at(0)?
+        assert (m0.get("role")?.as_str() ?? "") == "user"
+        assert (m0.get("content")?.as_str() ?? "") == "say \"hi\"\nnow"
+    }
 }
 
 // ---- T-18: reasoning 双字段折叠 + effort 上 wire ----
@@ -94,6 +97,8 @@ test "reasoning null / non-string / missing is a no-op; content path unchanged" 
 }
 
 test "request_body_effort splices reasoning_effort; empty effort keeps the body byte-identical" {
+    // T-43: request_body* now reads image attachments (needs std.sys.Fs)
+    provide { std.sys.Host } {
     let messages = [gateway.ChatMessage { role: "user", content: "9.11和9.9哪个大" }]
     let plain = gateway.request_body("dewu/qwen4-max", messages)?
     assert gateway.request_body_effort("dewu/qwen4-max", messages, "")? == plain
@@ -104,9 +109,12 @@ test "request_body_effort splices reasoning_effort; empty effort keeps the body 
     assert v.get("stream")?.as_bool() ?? false
     // exact splice shape: field appended before the closing brace
     assert with == "${plain[0..plain.len() - 1]},\"reasoning_effort\":\"high\"}"
+    }
 }
 
 test "request_body_tools_effort carries effort plus the codemode tools; empty effort byte-identical" {
+    // T-43: request_body* now reads image attachments (needs std.sys.Fs)
+    provide { std.sys.Host } {
     let messages = [gateway.ChatMessage { role: "user", content: "问" }]
     let plain = gateway.request_body_tools("dewu/qwen4-max", messages, "Run a Lua script.")?
     assert gateway.request_body_tools_effort("dewu/qwen4-max", messages, "Run a Lua script.", "")? == plain
@@ -115,6 +123,7 @@ test "request_body_tools_effort carries effort plus the codemode tools; empty ef
     assert (v.get("reasoning_effort")?.as_str() ?? "") == "xhigh"
     assert v.get("tools")?.len() == 1
     assert with == "${plain[0..plain.len() - 1]},\"reasoning_effort\":\"xhigh\"}"
+    }
 }
 
 
@@ -222,12 +231,14 @@ test "t43: request_body without images is byte-identical to the plain string for
 }
 
 test "t43: unreadable image path falls back to plain string content, never fails" {
-    let imgs = Vec.new<str>()
-    imgs.push("/nonexistent/t43-no-such-image.png")
-    let messages = [gateway.ChatMessage { role: "user", content: "图在哪", images: imgs }]
-    let body = gateway.request_body("m", messages)?
-    assert body.contains("\"content\":\"图在哪\"")
-    assert !body.contains("image_url")
+    provide { std.sys.Host } {
+        let imgs = Vec.new<str>()
+        imgs.push("/nonexistent/t43-no-such-image.png")
+        let messages = [gateway.ChatMessage { role: "user", content: "图在哪", images: imgs }]
+        let body = gateway.request_body("m", messages)?
+        assert body.contains("\"content\":\"图在哪\"")
+        assert !body.contains("image_url")
+    }
 }
 
 test "t43: ChatMessage clone carries images (engine round-trip copies stay lossless)" {

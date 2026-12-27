@@ -39,6 +39,8 @@ test "tool_calls_array matches the round2 fixture assistant message shape" {
 }
 
 test "gateway request body encodes assistant tool turn and tool result messages" {
+    // T-43: request_body* now reads image attachments (needs std.sys.Fs)
+    provide { std.sys.Host } {
     let calls = [gateway.ToolCall { id: "call_x", name: "codemode", arguments: "{\"script\": \"text(1)\"}" }]
     let messages = [
         gateway.ChatMessage { role: "system", content: "sys" },
@@ -59,6 +61,7 @@ test "gateway request body encodes assistant tool turn and tool result messages"
     assert (tr.get("role")?.as_str() ?? "") == "tool"
     assert (tr.get("tool_call_id")?.as_str() ?? "") == "call_x"
     assert (tr.get("content")?.as_str() ?? "") == "result \"quoted\""
+    }
 }
 
 test "sandbox_result feeds errors back as text and notes empty output" {

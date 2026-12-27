@@ -8,6 +8,9 @@ pub struct ChatMessage {
     pub tool_calls_json: str = "",
     /// role:"tool" result message: the originating tool_call id.
     pub tool_call_id: str = "",
+    /// T-43: image attachment file paths (empty keeps the plain string
+    /// content byte-identical). Encoded as OpenAI multipart image_url parts.
+    pub images: Vec<str> = Vec.new(),
 }
 
 pub struct Reply {
@@ -21,7 +24,7 @@ pub struct Reply {
 }
 
 /// Encode the chat-completions request body: {"model":..,"messages":[..],"stream":true}.
-pub fn request_body(model: str, messages: [ChatMessage]) -> str fails { std.Malformed } {
+pub fn request_body(model: str, messages: [ChatMessage]) -> str needs { std.sys.Fs } fails { std.Malformed } {
     let body = std.bytes.Bytes.new()
     body.push_str("{\"model\":")
     std.json.push_str_with(mut body, model, std.json.PutStrOptions {})
@@ -39,7 +42,23 @@ pub fn request_body(model: str, messages: [ChatMessage]) -> str fails { std.Malf
             body.push_str(m.tool_calls_json)
         } else {
             body.push_str(",\"content\":")
-            std.json.push_str_with(mut body, m.content, std.json.PutStrOptions {})
+            // T-43: images + non-empty text → OpenAI multipart content array
+            // (text part first, then one image_url data-url per attachment).
+            // Unreadable files are skipped; zero readable parts falls back to
+            // the plain string so the body never carries a broken image part.
+            let parts = if m.images.len() > 0 && !m.content.is_empty() { image_parts(m.images.view_of()) } else { Vec.new<str>() }
+            if parts.len() > 0 {
+                body.push_str("[{\"type\":\"text\",\"text\":")
+                std.json.push_str_with(mut body, m.content, std.json.PutStrOptions {})
+                body.push_str("}")
+                for p in parts.view_of() {
+                    body.push_str(",")
+                    body.push_str(p)
+                }
+                body.push_str("]")
+            } else {
+                std.json.push_str_with(mut body, m.content, std.json.PutStrOptions {})
+            }
         }
         if !m.tool_call_id.is_empty() {
             body.push_str(",\"tool_call_id\":")
@@ -49,6 +68,25 @@ pub fn request_body(model: str, messages: [ChatMessage]) -> str fails { std.Malf
     }
     body.push_str("]}")
     body.to_str()?
+}
+
+/// T-43: readable image files → image_url parts (base64 data URLs, PNG paste
+/// contract). Unreadable paths are skipped silently: the request must still
+/// go out with the text rather than fail the whole turn.
+fn image_parts(paths: [str]) -> Vec<str> needs { std.sys.Fs } {
+    let out = Vec.new<str>()
+    for p in paths {
+        let bytes = try { std.sys.Fs.read(p)? } catch { std.sys.IoError { .. } => continue }
+        let part = std.bytes.Bytes.new()
+        part.push_str("{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,")
+        let b64 = ""
+        std.enc.push_base64(mut b64, bytes.view_of(), bytes.len(), .Standard)
+        part.push_str(b64)
+        part.push_str("\"}}")
+        let s = try { part.to_str()? } catch { std.Malformed { .. } => continue }
+        out.push(s)
+    }
+    return out
 }
 
 /// One complete tool call accumulated from SSE tool_calls deltas.
@@ -162,7 +200,7 @@ pub fn acc_calls(acc: ChunkAcc) -> Vec<ToolCall> {
 }
 
 /// Request body with the codemode tools array (fixture tool_turn_request.json).
-pub fn request_body_tools(model: str, messages: [ChatMessage], tool_description: str) -> str fails { std.Malformed } {
+pub fn request_body_tools(model: str, messages: [ChatMessage], tool_description: str) -> str needs { std.sys.Fs } fails { std.Malformed } {
     let plain = request_body(model, messages)?
     // Splice the tools array in before the closing brace: exactly one
     // function tool, codemode(script), per the T-7 contract and fixtures.
@@ -199,13 +237,13 @@ pub fn acc_apply_stream(mut acc: ChunkAcc, data: str) -> (str, str) {
 /// Plain request body plus the OpenAI-compatible reasoning_effort field
 /// (Zig chat_completions_protocol.zig:593: default effort stays off the wire).
 /// effort "" returns request_body byte-for-byte (regression hard gate).
-pub fn request_body_effort(model: str, messages: [ChatMessage], effort: str) -> str fails { std.Malformed } {
+pub fn request_body_effort(model: str, messages: [ChatMessage], effort: str) -> str needs { std.sys.Fs } fails { std.Malformed } {
     return splice_effort(request_body(model, messages)?, effort)?
 }
 
 /// Tools request body plus reasoning_effort; effort "" is byte-identical to
 /// request_body_tools (regression hard gate).
-pub fn request_body_tools_effort(model: str, messages: [ChatMessage], tool_description: str, effort: str) -> str fails { std.Malformed } {
+pub fn request_body_tools_effort(model: str, messages: [ChatMessage], tool_description: str, effort: str) -> str needs { std.sys.Fs } fails { std.Malformed } {
     return splice_effort(request_body_tools(model, messages, tool_description)?, effort)?
 }
 
@@ -234,7 +272,7 @@ pub fn delta_text(data: str) -> str {
 /// Send one streaming chat round (stream:true) and aggregate SSE text deltas;
 /// on_delta fires once per non-empty text delta (the CLI prints it live).
 pub fn chat(base_url: str, model: str, messages: [ChatMessage], on_delta: |str| -> (), cancel: Option<std.tasks.CancelToken> = .None) -> Reply
-    needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Stdio, std.tasks.Tasks }
+    needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Stdio, std.tasks.Tasks, std.sys.Fs }
     fails { http.ClientError, std.sys.IoError, std.Malformed }
 {
     return chat_tools(base_url, model, messages, "", on_delta, cancel)?
@@ -244,7 +282,7 @@ pub fn chat(base_url: str, model: str, messages: [ChatMessage], on_delta: |str| 
 /// tool_calls accumulated into Reply. tool_description "" keeps the plain
 /// text-only request (chat's M1 behavior).
 pub fn chat_tools(base_url: str, model: str, messages: [ChatMessage], tool_description: str, on_delta: |str| -> (), cancel: Option<std.tasks.CancelToken> = .None) -> Reply
-    needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Stdio, std.tasks.Tasks }
+    needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Stdio, std.tasks.Tasks, std.sys.Fs }
     fails { http.ClientError, std.sys.IoError, std.Malformed }
 {
     // T-18: existing callers (compactor summary) keep the exact old behavior:
@@ -259,7 +297,7 @@ pub fn chat_tools(base_url: str, model: str, messages: [ChatMessage], tool_descr
 /// nothing is persisted or fed back (T-18). One callback, not two: two
 /// closures capturing the same engine sink alias (Blood access law).
 pub fn chat_tools_effort(base_url: str, model: str, messages: [ChatMessage], tool_description: str, effort: str, cancel: Option<std.tasks.CancelToken>, on_stream: (str, str) -> ()) -> Reply
-    needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Stdio, std.tasks.Tasks }
+    needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Stdio, std.tasks.Tasks, std.sys.Fs }
     fails { http.ClientError, std.sys.IoError, std.Malformed }
 {
     let body = if tool_description.is_empty() {

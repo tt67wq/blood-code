@@ -77,6 +77,8 @@ test "argument fragments concatenate across chunks by index" {
 }
 
 test "request body carries exactly one codemode tool with script parameter" {
+    // T-43: request_body* now reads image attachments (needs std.sys.Fs)
+    provide { std.sys.Host } {
     let messages = [ChatMessage { role: "user", content: "读文件" }]
     let body = request_body_tools("dewu/qwen4-max", messages, "Run a Lua script in a sandbox.")?
     let v = std.json.decode<std.json.Value>(body)?
@@ -91,6 +93,7 @@ test "request body carries exactly one codemode tool with script parameter" {
     assert (params.get("properties")?.get("script")?.get("type")?.as_str() ?? "") == "string"
     assert (params.get("required")?.at(0)?.as_str() ?? "") == "script"
     assert (tools.at(0)?.get("type")?.as_str() ?? "") == "function"
+    }
 }
 
 // ---- T-38: 真实录制流的 usage 尾块 ----

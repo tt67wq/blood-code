@@ -227,7 +227,7 @@ test "compact_at_tokens: result never drops below 50_000" {
 test "t43: image messages estimate a flat 1000 tokens per image on top of text" {
     let imgs = Vec.new<str>()
     imgs.push("/s/images/1.png")
-    let with_img = [gateway.ChatMessage { role: "user", content: "hi", images: imgs }]
+    let with_img = [gateway.ChatMessage { role: "user", content: "hi", images: imgs.clone() }]
     let text_only = [msg("user", "hi")]
     // 纯文本 "hi" → 0 tokens；带图 → 1000（常数下限，避免 0 估算）
     assert estimate_tokens(text_only[..]) == 0
