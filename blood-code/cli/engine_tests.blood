@@ -131,6 +131,9 @@ test "engine: two-round tool turn emits Delta/ToolStart/ToolDone in order and pe
                 let outcome: Option<TurnOutcome> = try run_turn(settings_for(port), mut t, mut base_messages(), 128_000, { ev => events.push(event_line(ev)) })
                 // 引擎成败都不再需要假网关：先取消再 join，红时快速失败而不是等超时
                 src.cancel()
+                // accept_nonblocking 内部 poll 不查 cancel：poke listener 让网关返回后查 cancel 退出
+                let poke: Option<std.os.Fd> = try { .Some(std.sys.Net.connect(.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f00_0001 }, port: port }, .None)?) } catch { std.sys.IoError { .. } => .None }
+                match poke { .Some(pfd) => std.sys.Net.close_quiet(move pfd), .None => () }
                 let joined = server.join()
                 let served = joined?
                 let .Some(out) = outcome else { fail std.sys.IoError { path: "run_turn failed", kind: .Other { code: 1 } } }
@@ -188,6 +191,9 @@ test "engine: compaction emits Compacted and writes checkpoint frame" {
                 let outcome: Option<TurnOutcome> = try run_turn(settings_for(port), mut t, mut messages, 200, { ev => events.push(event_line(ev)) })
                 // 引擎成败都不再需要假网关：先取消再 join，红时快速失败而不是等超时
                 src.cancel()
+                // accept_nonblocking 内部 poll 不查 cancel：poke listener 让网关返回后查 cancel 退出
+                let poke: Option<std.os.Fd> = try { .Some(std.sys.Net.connect(.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f00_0001 }, port: port }, .None)?) } catch { std.sys.IoError { .. } => .None }
+                match poke { .Some(pfd) => std.sys.Net.close_quiet(move pfd), .None => () }
                 let joined = server.join()
                 let served = joined?
                 let .Some(out) = outcome else { fail std.sys.IoError { path: "run_turn failed", kind: .Other { code: 1 } } }
@@ -237,6 +243,9 @@ test "engine: summary request failure warns and continues uncompacted" {
                 let outcome: Option<TurnOutcome> = try run_turn(settings_for(port), mut t, mut messages, 200, { ev => events.push(event_line(ev)) })
                 // 引擎成败都不再需要假网关：先取消再 join，红时快速失败而不是等超时
                 src.cancel()
+                // accept_nonblocking 内部 poll 不查 cancel：poke listener 让网关返回后查 cancel 退出
+                let poke: Option<std.os.Fd> = try { .Some(std.sys.Net.connect(.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f00_0001 }, port: port }, .None)?) } catch { std.sys.IoError { .. } => .None }
+                match poke { .Some(pfd) => std.sys.Net.close_quiet(move pfd), .None => () }
                 let joined = server.join()
                 let served = joined?
                 let .Some(out) = outcome else { fail std.sys.IoError { path: "run_turn failed", kind: .Other { code: 1 } } }
@@ -272,6 +281,9 @@ test "engine: stream without [DONE] warns; round_status semantics preserved" {
                 let outcome: Option<TurnOutcome> = try run_turn(settings_for(port), mut t, mut base_messages(), 128_000, { ev => events.push(event_line(ev)) })
                 // 引擎成败都不再需要假网关：先取消再 join，红时快速失败而不是等超时
                 src.cancel()
+                // accept_nonblocking 内部 poll 不查 cancel：poke listener 让网关返回后查 cancel 退出
+                let poke: Option<std.os.Fd> = try { .Some(std.sys.Net.connect(.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f00_0001 }, port: port }, .None)?) } catch { std.sys.IoError { .. } => .None }
+                match poke { .Some(pfd) => std.sys.Net.close_quiet(move pfd), .None => () }
                 let joined = server.join()
                 let served = joined?
                 let .Some(out) = outcome else { fail std.sys.IoError { path: "run_turn failed", kind: .Other { code: 1 } } }
@@ -312,6 +324,9 @@ test "engine: 16-round cap emits round-limit warning and persists every tool fra
                 let outcome: Option<TurnOutcome> = try run_turn(settings_for(port), mut t, mut base_messages(), 128_000, { ev => events.push(event_line(ev)) })
                 // 引擎成败都不再需要假网关：先取消再 join，红时快速失败而不是等超时
                 src.cancel()
+                // accept_nonblocking 内部 poll 不查 cancel：poke listener 让网关返回后查 cancel 退出
+                let poke: Option<std.os.Fd> = try { .Some(std.sys.Net.connect(.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f00_0001 }, port: port }, .None)?) } catch { std.sys.IoError { .. } => .None }
+                match poke { .Some(pfd) => std.sys.Net.close_quiet(move pfd), .None => () }
                 let joined = server.join()
                 let served = joined?
                 let .Some(out) = outcome else { fail std.sys.IoError { path: "run_turn failed", kind: .Other { code: 1 } } }
@@ -355,6 +370,9 @@ test "engine: bad script becomes ToolDone error text, loop continues" {
                 let outcome: Option<TurnOutcome> = try run_turn(settings_for(port), mut t, mut base_messages(), 128_000, { ev => events.push(event_line(ev)) })
                 // 引擎成败都不再需要假网关：先取消再 join，红时快速失败而不是等超时
                 src.cancel()
+                // accept_nonblocking 内部 poll 不查 cancel：poke listener 让网关返回后查 cancel 退出
+                let poke: Option<std.os.Fd> = try { .Some(std.sys.Net.connect(.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f00_0001 }, port: port }, .None)?) } catch { std.sys.IoError { .. } => .None }
+                match poke { .Some(pfd) => std.sys.Net.close_quiet(move pfd), .None => () }
                 let joined = server.join()
                 let served = joined?
                 let .Some(out) = outcome else { fail std.sys.IoError { path: "run_turn failed", kind: .Other { code: 1 } } }
@@ -700,6 +718,9 @@ test "engine: done stream with empty text warns instead of silent no-reply" {
                 let events = Vec.new<str>()
                 let outcome: Option<TurnOutcome> = try run_turn(settings_for(port), mut t, mut base_messages(), 128_000, { ev => events.push(event_line(ev)) })
                 src.cancel()
+                // accept_nonblocking 内部 poll 不查 cancel：poke listener 让网关返回后查 cancel 退出
+                let poke: Option<std.os.Fd> = try { .Some(std.sys.Net.connect(.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f00_0001 }, port: port }, .None)?) } catch { std.sys.IoError { .. } => .None }
+                match poke { .Some(pfd) => std.sys.Net.close_quiet(move pfd), .None => () }
                 let joined = server.join()
                 let served = joined?
                 let .Some(out) = outcome else { fail std.sys.IoError { path: "run_turn failed", kind: .Other { code: 1 } } }
@@ -744,6 +765,9 @@ test "engine: reasoning stream emits Thinking before Delta, zero thinking frames
                 mut_settings.effort = "high"
                 let outcome: Option<TurnOutcome> = try run_turn(mut_settings, mut t, mut base_messages(), 128_000, { ev => events.push(event_line(ev)) })
                 src.cancel()
+                // accept_nonblocking 内部 poll 不查 cancel：poke listener 让网关返回后查 cancel 退出
+                let poke: Option<std.os.Fd> = try { .Some(std.sys.Net.connect(.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f00_0001 }, port: port }, .None)?) } catch { std.sys.IoError { .. } => .None }
+                match poke { .Some(pfd) => std.sys.Net.close_quiet(move pfd), .None => () }
                 let joined = server.join()
                 let served = joined?
                 let .Some(out) = outcome else { fail std.sys.IoError { path: "run_turn failed", kind: .Other { code: 1 } } }
@@ -791,6 +815,9 @@ test "engine: thinking-only reply still warns empty; effort rides the request bo
                 mut_settings.effort = "high"
                 let outcome: Option<TurnOutcome> = try run_turn(mut_settings, mut t, mut base_messages(), 128_000, { ev => events.push(event_line(ev)) })
                 src.cancel()
+                // accept_nonblocking 内部 poll 不查 cancel：poke listener 让网关返回后查 cancel 退出
+                let poke: Option<std.os.Fd> = try { .Some(std.sys.Net.connect(.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f00_0001 }, port: port }, .None)?) } catch { std.sys.IoError { .. } => .None }
+                match poke { .Some(pfd) => std.sys.Net.close_quiet(move pfd), .None => () }
                 let joined = server.join()
                 let served = joined?
                 let .Some(out) = outcome else { fail std.sys.IoError { path: "run_turn failed", kind: .Other { code: 1 } } }
@@ -832,6 +859,9 @@ test "engine: round cap defaults to unbounded (17 tool rounds then final text)" 
                 let events = Vec.new<str>()
                 let outcome: Option<TurnOutcome> = try run_turn(settings_for(port), mut t, mut base_messages(), 128_000, { ev => events.push(event_line(ev)) })
                 src.cancel()
+                // accept_nonblocking 内部 poll 不查 cancel：poke listener 让网关返回后查 cancel 退出
+                let poke: Option<std.os.Fd> = try { .Some(std.sys.Net.connect(.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f00_0001 }, port: port }, .None)?) } catch { std.sys.IoError { .. } => .None }
+                match poke { .Some(pfd) => std.sys.Net.close_quiet(move pfd), .None => () }
                 let joined = server.join()
                 let served = joined?
                 let .Some(out) = outcome else { fail std.sys.IoError { path: "run_turn failed", kind: .Other { code: 1 } } }
@@ -866,6 +896,9 @@ test "engine: BLOOD_CODE_MAX_ROUNDS=3 caps rounds with limit warning" {
                 let events = Vec.new<str>()
                 let outcome: Option<TurnOutcome> = try run_turn(settings_for(port), mut t, mut base_messages(), 128_000, { ev => events.push(event_line(ev)) })
                 src.cancel()
+                // accept_nonblocking 内部 poll 不查 cancel：poke listener 让网关返回后查 cancel 退出
+                let poke: Option<std.os.Fd> = try { .Some(std.sys.Net.connect(.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f00_0001 }, port: port }, .None)?) } catch { std.sys.IoError { .. } => .None }
+                match poke { .Some(pfd) => std.sys.Net.close_quiet(move pfd), .None => () }
                 let joined = server.join()
                 let served = joined?
                 let .Some(out) = outcome else { fail std.sys.IoError { path: "run_turn failed", kind: .Other { code: 1 } } }
@@ -892,6 +925,7 @@ test "engine: identical failing call 3x stops turn with anti-runaway warning; 2n
         for _ in 0..6 {
             replies.push(sse_reply([tool_chunk("call_same", args), finish_chunk()], true))
         }
+        replies.push(sse_reply(["{\"choices\":[{\"delta\":{\"content\":\"SENTINEL\"}}]}", finish_chunk()], true))
         let td = std.r#test.TempDir.with_prefix("t21e1")?
         defer td.close()?
         let dir = td.join("e1")?
@@ -905,6 +939,9 @@ test "engine: identical failing call 3x stops turn with anti-runaway warning; 2n
                 let events = Vec.new<str>()
                 let outcome: Option<TurnOutcome> = try run_turn(settings_for(port), mut t, mut base_messages(), 128_000, { ev => events.push(event_line(ev)) })
                 src.cancel()
+                // accept_nonblocking 内部 poll 不查 cancel：poke listener 让网关返回后查 cancel 退出
+                let poke: Option<std.os.Fd> = try { .Some(std.sys.Net.connect(.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f00_0001 }, port: port }, .None)?) } catch { std.sys.IoError { .. } => .None }
+                match poke { .Some(pfd) => std.sys.Net.close_quiet(move pfd), .None => () }
                 let joined = server.join()
                 let served = joined?
                 let .Some(out) = outcome else { fail std.sys.IoError { path: "run_turn failed", kind: .Other { code: 1 } } }
@@ -939,6 +976,7 @@ test "engine: success between failures resets nothing but never counts; differen
             sse_reply([tool_chunk("c5", b), finish_chunk()], true),
             sse_reply([tool_chunk("c6", a), finish_chunk()], true),
             sse_reply([tool_chunk("c7", a), finish_chunk()], true),
+            sse_reply(["{\"choices\":[{\"delta\":{\"content\":\"SENTINEL\"}}]}", finish_chunk()], true),
         ]
         let td = std.r#test.TempDir.with_prefix("t21e2")?
         defer td.close()?
@@ -953,6 +991,9 @@ test "engine: success between failures resets nothing but never counts; differen
                 let events = Vec.new<str>()
                 let outcome: Option<TurnOutcome> = try run_turn(settings_for(port), mut t, mut base_messages(), 128_000, { ev => events.push(event_line(ev)) })
                 src.cancel()
+                // accept_nonblocking 内部 poll 不查 cancel：poke listener 让网关返回后查 cancel 退出
+                let poke: Option<std.os.Fd> = try { .Some(std.sys.Net.connect(.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f00_0001 }, port: port }, .None)?) } catch { std.sys.IoError { .. } => .None }
+                match poke { .Some(pfd) => std.sys.Net.close_quiet(move pfd), .None => () }
                 let joined = server.join()
                 let served = joined?
                 let .Some(out) = outcome else { fail std.sys.IoError { path: "run_turn failed", kind: .Other { code: 1 } } }
@@ -971,6 +1012,7 @@ test "engine: 3 consecutive malformed-script rounds stop turn" {
         for _ in 0..5 {
             replies.push(sse_reply([tool_chunk("call_bad", "not json at all"), finish_chunk()], true))
         }
+        replies.push(sse_reply(["{\"choices\":[{\"delta\":{\"content\":\"SENTINEL\"}}]}", finish_chunk()], true))
         let td = std.r#test.TempDir.with_prefix("t21e3")?
         defer td.close()?
         let dir = td.join("e3")?
@@ -984,6 +1026,9 @@ test "engine: 3 consecutive malformed-script rounds stop turn" {
                 let events = Vec.new<str>()
                 let outcome: Option<TurnOutcome> = try run_turn(settings_for(port), mut t, mut base_messages(), 128_000, { ev => events.push(event_line(ev)) })
                 src.cancel()
+                // accept_nonblocking 内部 poll 不查 cancel：poke listener 让网关返回后查 cancel 退出
+                let poke: Option<std.os.Fd> = try { .Some(std.sys.Net.connect(.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f00_0001 }, port: port }, .None)?) } catch { std.sys.IoError { .. } => .None }
+                match poke { .Some(pfd) => std.sys.Net.close_quiet(move pfd), .None => () }
                 let joined = server.join()
                 let served = joined?
                 let .Some(out) = outcome else { fail std.sys.IoError { path: "run_turn failed", kind: .Other { code: 1 } } }

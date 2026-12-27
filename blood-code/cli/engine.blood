@@ -43,7 +43,7 @@ struct CompactOutcome {
 /// T-14 硬路径：摘要失败后主请求真溢出 → Warning 说明原因 + done=false/hit_limit=false
 /// （round_status=1）收尾，不重试；fails 集不变，前端无需感知新错误形态。
 pub fn run_turn(settings: config.Settings, mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, on_event: TurnEvent -> ()) -> TurnOutcome
-    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, lua.LuaC, std.Unsafe, std.mem.Arena, GatewayConsole }
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, lua.LuaC, std.Unsafe, std.mem.Arena, GatewayConsole }
     fails { std.sys.IoError, std.Malformed, http.ClientError }
 {
     let final_text = ""
@@ -52,8 +52,16 @@ pub fn run_turn(settings: config.Settings, mut t: Turn, mut messages: Vec<gatewa
     let summary_failed = false
     // 0 = unbounded (fx default); env override sets a finite anti-runaway cap.
     let cap = max_rounds_from_env(std.sys.Env.var("BLOOD_CODE_MAX_ROUNDS"))
+    let guard_n: u64 = 0
+    let guard_malformed: u64 = 0
     let round: u64 = 0
+    // Anti-runaway (fx tool_admission): per-args failure counts + consecutive
+    // all-malformed rounds. Turn-scoped; successes never count or reset.
+    let failure_keys = Vec.new<str>()
+    let failure_counts = Vec.new<u64>()
+    let malformed_streak: u64 = 0
     loop {
+        if guard_n != 0 || guard_malformed != 0 { break }
         if cap != 0 && round >= cap { break }
         round = round + 1
         let c = maybe_compact(mut t, mut messages, settings, budget, on_event)?
@@ -97,16 +105,67 @@ pub fn run_turn(settings: config.Settings, mut t: Turn, mut messages: Vec<gatewa
         let calls_json = tool_calls_array(r.tool_calls.view_of())
         messages.push(gateway.ChatMessage { role: "assistant", content: "", tool_calls_json: calls_json.clone() })
         t.log.append_assistant_tools(t.turn, calls_json)?
+        let round_calls: u64 = 0
+        let round_malformed: u64 = 0
         for call in r.tool_calls.view_of() {
+            round_calls = round_calls + 1
             on_event(.ToolStart { name: call.name.clone(), id: call.id.clone() })
-            let result = run_tool_call(call)
-            on_event(.ToolDone { id: call.id.clone(), result: result.clone() })
-            messages.push(gateway.ChatMessage { role: "tool", content: result.clone(), tool_call_id: call.id.clone() })
-            t.log.append_tool_result(t.turn, call.id, result)?
+            let run = run_tool_call(call)
+            if run.malformed { round_malformed = round_malformed + 1 }
+            let result = run.result.clone()
+            let guided = result.clone()
+            if run.failed && !run.malformed {
+                let key = failure_key(call)
+                let idx: u64 = 0
+                let found = false
+                let n: u64 = 1
+                for k in failure_keys.view_of() {
+                    if k == key {
+                        found = true
+                        n = failure_counts[idx] + 1
+                        failure_counts[idx] = n
+                    }
+                    idx = idx + 1
+                }
+                if !found {
+                    failure_keys.push(key.clone())
+                    failure_counts.push(1)
+                }
+                if n >= 2u64 {
+                    // fx appendIdenticalFailureEscalation: guidance only, the
+                    // call already ran; model keeps authority to change args.
+                    guided = "${result}\n\nThis exact call has already failed ${n} times this turn with the same arguments. Do not retry it unchanged."
+                }
+                if n >= MAX_IDENTICAL_FAILURES && guard_n == 0 {
+                    guard_n = n
+                }
+            }
+            on_event(.ToolDone { id: call.id.clone(), result: guided.clone() })
+            messages.push(gateway.ChatMessage { role: "tool", content: guided.clone(), tool_call_id: call.id.clone() })
+            t.log.append_tool_result(t.turn, call.id, guided)?
+        }
+        // fx MalformedArgumentsRetryState: only all-malformed rounds streak.
+        if round_calls > 0 && round_calls == round_malformed {
+            malformed_streak = malformed_streak + 1
+            if malformed_streak >= MAX_MALFORMED_ROUNDS && guard_malformed == 0 {
+                guard_malformed = malformed_streak
+            }
+        } else {
+            malformed_streak = 0
+        }
+        if guard_n != 0 || guard_malformed != 0 {
+            // Batch finished (all frames persisted); turn ends failed-but-clean
+            // (fx finishFailedTurnWithNotice): done=true, hit_limit=false, exit 0.
+            done = true
+            hit_limit = false
         }
     }
     t.log.append_assistant(t.turn, final_text)?
-    if hit_limit {
+    if guard_n != 0 {
+        on_event(.Warning { text: "warning: stopped after ${guard_n} identical failed codemode calls (same arguments); change the approach and ask again" })
+    } else if guard_malformed != 0 {
+        on_event(.Warning { text: "warning: stopped after ${guard_malformed} rounds of malformed tool arguments; the model kept sending invalid codemode calls" })
+    } else if hit_limit {
         on_event(.Warning { text: "warning: reached round limit (${cap}); partial reply saved to ${t.dir}/log.jsonl" })
     } else if !done && !summary_failed {
         on_event(.Warning { text: "warning: stream ended without [DONE]; partial reply saved to ${t.dir}/log.jsonl" })
@@ -304,14 +363,47 @@ fn covers_ok(frames: [session.Frame], at: u64) -> bool {
 /// Execute one codemode tool_call: parse the script, run the sandbox with the
 /// real bridge, and shape the tool result. Every failure becomes result text
 /// (never a loop abort), so the model sees it and can retry.
-fn run_tool_call(call: view gateway.ToolCall) -> str
+fn run_tool_call(call: view gateway.ToolCall) -> ToolRun
     needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Poll, http.Tls, http.HostLookup, lua.LuaC, std.Unsafe, std.mem.Arena }
 {
     if call.name != "codemode" {
-        return "unknown tool: ${call.name} (only codemode exists)"
+        return ToolRun { result: "unknown tool: ${call.name} (only codemode exists)", failed: true, malformed: true }
     }
-    let script = try { script_of(call.arguments)? } catch { BadScript { why } => return "bad tool_call: ${why}" }
+    let script = try { script_of(call.arguments)? } catch { BadScript { why } => return ToolRun { result: "bad tool_call: ${why}", failed: true, malformed: true } }
     let r = lua.run_with(script, { name, args => bridge.dispatch(name, args) })
-    return sandbox_result(r)
+    return ToolRun { result: sandbox_result(r), failed: !r.ok, malformed: false }
+}
+
+/// One tool execution: model-visible result plus failure classification for
+/// the anti-runaway guards (fx tool_admission.zig semantics, codemode face).
+struct ToolRun {
+    result: str,
+    failed: bool,
+    /// arguments were not valid codemode JSON (BadScript / unknown tool)
+    malformed: bool,
+}
+
+/// fx IdenticalFailureEscalationState: same call (name+arguments) failing
+/// this many times in one turn ends the turn. Successes never count.
+const MAX_IDENTICAL_FAILURES: u64 = 3
+
+/// fx max_consecutive_malformed_argument_batches: rounds whose every call is
+/// malformed, this many in a row, end the turn.
+const MAX_MALFORMED_ROUNDS: u64 = 3
+
+/// Failure identity: name + arguments (fx failureDigest; blake3 stands in for
+/// sha256 — collision resistance is all that matters here). Counting is a
+/// linear Vec scan: n is tiny per turn (guard stops at 3), so no hash-flooding
+/// surface even though keys come from the model.
+fn failure_key(call: view gateway.ToolCall) -> str {
+    let h = std.hash.Blake3.new()
+    h.update(std.bytes.of_str("blood-code.identical-failure.v1\u{0}").view_of())
+    h.update(std.bytes.of_str(call.name).view_of())
+    h.update(std.bytes.of_str("\u{0}").view_of())
+    h.update(std.bytes.of_str(call.arguments).view_of())
+    let digest = h.finish()
+    let b = std.bytes.Bytes.new()
+    for x in digest { b.push_hex(x.to_u64(), 2u64, .Lower) }
+    return b.to_str() ?? ""
 }
 
