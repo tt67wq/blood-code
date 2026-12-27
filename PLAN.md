@@ -107,6 +107,9 @@ T-32 /skills <name> 启用 skill ✅（199 测试绿）：payload 非空按名�
 T-33 codemode 显示 UI 参考 PI ✅（201 测试绿）：ToolStart 出头部（codemode）+ 脚本源码预览（10 行），
 ToolDone 出嵌套调用行（✓/✗ 名称 参数 耗时）+ 输出预览（5 行）+ Took 耗时；engine 的 ToolRun 记录
 NestedCall{name,args,ok,ms} 与 ms（std.perf.now_ns），vt.Ev 镜像同步扩展。
+T-34 codemode 左侧竖线卡片（方案 A，201 测试绿）：ToolStart 出 ╭─ 头部 + │ 脚本预览（10 行），
+ToolDone 出 │ 嵌套调用行（绿✓/红✗、粗体名、暗色耗时）+ │ 输出预览（5 行）+ ╰─ Took 尾部；
+头尾 visible 宽 40 列、加 dim 色；同名 ANSI 常量 DIM/RESET/BOLD/GREEN/RED 在 vt/main.blood。
 wave-2 候选（自用撞到再做）：blobs 外置、二进制回放缓存、JSONL 治理、
 fx 31% 比例压缩策略对齐、网关 /models 能力查询。
 
