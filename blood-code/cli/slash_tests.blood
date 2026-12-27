@@ -158,3 +158,39 @@ test "slash effort_levels returns lexicographically sorted levels" {
     assert levels[3] == "none"
     assert cli.effort_levels(Map.new<str, str>()).len() == 0
 }
+
+// ---- T-28: Tab 自动补全（前缀匹配 + 多匹配轮换 + 带参命令尾加空格） ----
+
+test "slash complete_command completes a unique prefix with trailing space for arg commands" {
+    // 唯一匹配：/eff → /effort（带参命令，尾加空格）
+    assert cli.complete_command("/eff", 0) == "/effort "
+    // 唯一匹配且无参：/comp → /compact（不加空格）
+    assert cli.complete_command("/comp", 0) == "/compact"
+    // 精确已是命令：/help → /help（不加空格）
+    assert cli.complete_command("/help", 0) == "/help"
+}
+
+test "slash complete_command cycles matches and reports count" {
+    // "/" 前缀多个匹配，index 轮换
+    let seen = Vec.new<str>()
+    let n = cli.complete_count("/")
+    assert n >= 5
+    for i in 0..n {
+        let c = cli.complete_command("/", i)
+        assert c.starts_with("/")
+        seen.push(c.clone())
+    }
+    // 轮换一圈回到起点
+    assert cli.complete_command("/", 0) == seen[0]
+    // 不同 Prefix 的匹配数不同
+    assert cli.complete_count("/e") >= 1
+}
+
+test "slash complete_command leaves non-commands and no-match untouched" {
+    // 不以 / 开头：不补全
+    assert cli.complete_command("hello", 0) == ""
+    // 带参命令后已有 payload：不再补命令名（并在已有参数时保持原样）
+    assert cli.complete_command("/effort ", 0) == ""
+    // 无匹配前缀：不补全
+    assert cli.complete_command("/zzz", 0) == ""
+}
