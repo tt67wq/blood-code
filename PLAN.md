@@ -102,7 +102,6 @@ wave-2 候选（自用撞到再做）：blobs 外置、二进制回放缓存、J
 fx 31% 比例压缩策略对齐、网关 /models 能力查询。
 bug（closed）：ISSUE-2 resume 回放历史时 Markdown 渲染丢失（T-45 修：prefill 走 MarkdownStream）。
 
-功能 plan（待排期）：
 提示词骨架（已实现于 cli/prompt.blood，五段：身份/唯一工具 codemode/沙箱规则/行为纪律/回复格式）。
 
 ## 8. 速查与活页
