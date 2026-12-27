@@ -94,11 +94,12 @@ T-31..T-40（全绿，当前 242）：
 - T-39 `/copy`：复制本进程最近一条 assistant 回复原文（`spawn_stdin` 管道喂 pbcopy/xclip；`/reset` `/new` 清空），fx 三句提示
 - T-40 退出打印 resume 提示：`exit_notice(id)` = `Continue session with: blood-code --resume <id>`，raw（leave_seq 后）与 cooked 退出都打；242 测试绿
 - T-41 输入历史 Up/Down（raw 自绘路径）：`LineState` history/hist_idx/hist_draft + record_history/history_prev/history_next；相邻去重、草稿恢复、busy 吞掉；cooked 终端 canonical 收不到按键只记历史；260 测试绿
+- T-45（原 T-44 + ISSUE-2）：user 行 cyan+bold `you:` 前缀（`S_YOU`/`user_line`、实时与 prefill 共用），assistant 前缀 dim（`S_MD`），prefill 经 MarkdownStream 渲染（修 resume 丢渲染）；summary 行 dim；262 测试绿
 
 收官门（未过）：双版本跑同一任务集，行为一致后 Blood 版转正。
 wave-2 候选（自用撞到再做）：blobs 外置、二进制回放缓存、JSONL 治理、
 fx 31% 比例压缩策略对齐、网关 /models 能力查询。
-bug（open）：ISSUE-2 resume 回放历史时 Markdown 渲染丢失（prefill_lines 原文透传，未走 MarkdownStream）。
+bug（closed）：ISSUE-2 resume 回放历史时 Markdown 渲染丢失（T-45 修：prefill 走 MarkdownStream）。
 
 功能 plan（待排期）：
 - T-43 输入栏 Cmd+V 粘贴图片（对齐 fx `/paste` + 粘贴图片附件）：
@@ -108,16 +109,6 @@ bug（open）：ISSUE-2 resume 回放历史时 Markdown 渲染丢失（prefill_l
   - 最小版：先只做「存图 + 占位 + 提交带 image_url」；不做缩略图渲染、不做 `/paste` 命令补齐、不做多图裁剪缩放。
   - 依赖：gateway `ChatMessage.content` 目前是 str，需要扩成可带 image parts（改动面：gateway/main、session 帧、compactor 估算、resume 回放显示）。
   - 测试：`paste_image` 命令构造纯函数；gateway 请求体带 image_url 的 golden；pty 实测 Cmd+V 后提交请求体含图片。
-- T-44 UI 区分用户输入与模型输出（视觉）：
-  - 现状：both 都是纯文本一行 `you: <text>` / `blood-code: <text>`（`cli/vt.blood:833` 与 `vt/main.blood:276`），无颜色/样式区分。
-  - 方案（对齐 T-34 卡片语言，最小）：
-    - user 行：一行 `❯ <text>`（或 `you` 前缀 dim + 正文默认色），整行 cyan/bold 前缀；多行输入缩进沿用。
-    - assistant 输出保留 MarkdownStream 渲染（T-35 已做），不加前缀，段落之间加空行与 user 块视觉分开。
-    - 可选：user 行上下留白一行；`╭─ you` 卡片不做（卡片留给 codemode）。
-    - prefill（resume 回放）同样应用 user/assistant 样式，避免两套显示（与 ISSUE-2 一起改）。
-  - 测试：vt 层行样式纯函数断言（ANSI 前缀）；pty 实测 user 输入与回复有明显颜色/符号差异。
-  - 不做：主题配置、用户自定义配色。
-
 提示词骨架（已实现于 cli/prompt.blood，五段：身份/唯一工具 codemode/沙箱规则/行为纪律/回复格式）。
 
 ## 8. 速查与活页
