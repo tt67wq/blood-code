@@ -681,3 +681,37 @@ test "engine: second compaction checkpoint covers only its own prefix; newest ch
     }
 }
 
+
+test "engine: done stream with empty text warns instead of silent no-reply" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks } {
+        let port: u16 = 39823
+        let replies = [ sse_reply([finish_chunk()], true) ]
+        let td = std.r#test.TempDir.with_prefix("t17e1")?
+        defer td.close()?
+        let dir = td.join("e1")?
+        let t0 = turn_with_log(dir, "t17e1")?
+        let src = std.tasks.CancelSource.new()
+        defer src.close()
+        scope {
+            let server = fork { fake_gateway(port, replies, src.token())? }
+            try {
+                let t = t0
+                let events = Vec.new<str>()
+                let outcome: Option<TurnOutcome> = try run_turn(settings_for(port), mut t, mut base_messages(), 128_000, { ev => events.push(event_line(ev)) })
+                src.cancel()
+                let joined = server.join()
+                let served = joined?
+                let .Some(out) = outcome else { fail std.sys.IoError { path: "run_turn failed", kind: .Other { code: 1 } } }
+                assert served == 1
+                assert events.len() == 1
+                assert events[0].contains("warning: model returned an empty reply")
+                assert out.done
+                assert !out.hit_limit
+                assert out.final_text.is_empty()
+                // 空 assistant 帧照落盘（只追加不涂改），但用户必须看到警告
+                let frames = session.replay("${dir}/log.jsonl")?
+                assert frames[frames.len() - 1].item_type == "assistant"
+            } catch { e => { src.cancel(); fail e } }
+        }
+    }
+}

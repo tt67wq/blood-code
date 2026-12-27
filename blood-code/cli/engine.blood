@@ -74,6 +74,10 @@ pub fn run_turn(settings: config.Settings, mut t: Turn, mut messages: Vec<gatewa
                 hit_limit = false
                 break
             }
+            if r.done && r.text.is_empty() {
+                // 网关正常收尾但零内容（模型空回复）：不能静默，用户必须看到原因
+                on_event(.Warning { text: "warning: model returned an empty reply; nothing to show for this turn" })
+            }
             final_text = r.text
             hit_limit = false
             break
