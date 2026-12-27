@@ -111,6 +111,15 @@ bug（open）：ISSUE-2 resume 回放历史时 Markdown 渲染丢失（prefill_l
   - 最小版：先只做「存图 + 占位 + 提交带 image_url」；不做缩略图渲染、不做 `/paste` 命令补齐、不做多图裁剪缩放。
   - 依赖：gateway `ChatMessage.content` 目前是 str，需要扩成可带 image parts（改动面：gateway/main、session 帧、compactor 估算、resume 回放显示）。
   - 测试：`paste_image` 命令构造纯函数；gateway 请求体带 image_url 的 golden；pty 实测 Cmd+V 后提交请求体含图片。
+- T-44 UI 区分用户输入与模型输出（视觉）：
+  - 现状：both 都是纯文本一行 `you: <text>` / `blood-code: <text>`（`cli/vt.blood:833` 与 `vt/main.blood:276`），无颜色/样式区分。
+  - 方案（对齐 T-34 卡片语言，最小）：
+    - user 行：一行 `❯ <text>`（或 `you` 前缀 dim + 正文默认色），整行 cyan/bold 前缀；多行输入缩进沿用。
+    - assistant 输出保留 MarkdownStream 渲染（T-35 已做），不加前缀，段落之间加空行与 user 块视觉分开。
+    - 可选：user 行上下留白一行；`╭─ you` 卡片不做（卡片留给 codemode）。
+    - prefill（resume 回放）同样应用 user/assistant 样式，避免两套显示（与 ISSUE-2 一起改）。
+  - 测试：vt 层行样式纯函数断言（ANSI 前缀）；pty 实测 user 输入与回复有明显颜色/符号差异。
+  - 不做：主题配置、用户自定义配色。
 
 提示词骨架（已实现于 cli/prompt.blood，五段：身份/唯一工具 codemode/沙箱规则/行为纪律/回复格式）。
 
