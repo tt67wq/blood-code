@@ -1,0 +1,79 @@
+namespace vt
+
+// ---- T-46 OSC 7501 program status（红阶段先行）----
+// 协议字节与 fx program_status.zig 行为规格对齐（形态迁移非翻译）：
+// 前缀 \x1b]7501;、ST 终止；每份报告带 app=blood-code；clear 不带 app。
+// Reporter 语义：同报告去重；新回合清 settled_reported，
+// 新结果即使与上次同文本也要再写。
+
+/// 出现次数（去重断言用）。
+fn count_of(hay: str, needle: str) -> u64 {
+    let n: u64 = 0
+    let from: u64 = 0
+    loop {
+        let at: Option<u64> = try { .Some(hay.find_from(needle, from)?) } catch { NotFound {} => .None }
+        let .Some(i) = at else { break }
+        n += 1
+        from = i + needle.len()
+    }
+    return n
+}
+
+test "vt t46: report bytes for working/done/error/idle carry app" {
+    assert report("working") == "\u{1b}]7501;state=working:app=blood-code\u{1b}\\"
+    assert report("done") == "\u{1b}]7501;state=done:app=blood-code\u{1b}\\"
+    assert report("error") == "\u{1b}]7501;state=error:app=blood-code\u{1b}\\"
+    assert report("idle") == "\u{1b}]7501;state=idle:app=blood-code\u{1b}\\"
+}
+
+test "vt t46: clear_seq exact bytes without app" {
+    assert clear_seq() == "\u{1b}]7501;state=clear\u{1b}\\"
+}
+
+test "vt t46: reporter dedups identical consecutive reports" {
+    let r = Reporter.new()
+    assert Reporter.note_working(mut r) is .Some(s) && s == report("working")
+    // 同状态连发只写一次
+    assert Reporter.note_working(mut r) is .None
+    assert Reporter.note_working(mut r) is .None
+}
+
+test "vt t46: reporter settled result reported once, then falls back to idle" {
+    let r = Reporter.new()
+    let _ = Reporter.note_working(mut r)
+    assert Reporter.note_finished(mut r, "done") is .Some(s) && s == report("done")
+    // 结果已报过：再 settle 只回 idle（不重复播结果）
+    assert Reporter.note_finished(mut r, "done") is .Some(s2) && s2 == report("idle")
+    assert Reporter.note_finished(mut r, "done") is .None
+}
+
+test "vt t46: reporter new turn re-reports the same settled text" {
+    let r = Reporter.new()
+    let _ = Reporter.note_working(mut r)
+    assert Reporter.note_finished(mut r, "done") is .Some(_)
+    // 新回合开始清 settled_reported：working 再来、同文本 done 也要再写
+    assert Reporter.note_working(mut r) is .Some(s) && s == report("working")
+    assert Reporter.note_finished(mut r, "done") is .Some(s2) && s2 == report("done")
+    // 连续两次失败同理：第二次 error 是新结果，必须再写
+    let _ = Reporter.note_working(mut r)
+    assert Reporter.note_finished(mut r, "error") is .Some(_)
+    let _ = Reporter.note_working(mut r)
+    assert Reporter.note_finished(mut r, "error") is .Some(s3) && s3 == report("error")
+}
+
+test "vt t46: reporter turn state machine working->done / working->error / working->idle" {
+    // working→done
+    let r1 = Reporter.new()
+    assert Reporter.note_working(mut r1) is .Some(a1) && a1 == report("working")
+    assert Reporter.note_finished(mut r1, "done") is .Some(b1) && b1 == report("done")
+    // working→error
+    let r2 = Reporter.new()
+    assert Reporter.note_working(mut r2) is .Some(a2) && a2 == report("working")
+    assert Reporter.note_finished(mut r2, "error") is .Some(b2) && b2 == report("error")
+    // working→idle（中断）
+    let r3 = Reporter.new()
+    assert Reporter.note_working(mut r3) is .Some(a3) && a3 == report("working")
+    assert Reporter.note_finished(mut r3, "idle") is .Some(b3) && b3 == report("idle")
+    // 中断后的 idle 再 settle 去重
+    assert Reporter.note_finished(mut r3, "idle") is .None
+}
