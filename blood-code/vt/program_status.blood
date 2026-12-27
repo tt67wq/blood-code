@@ -1,0 +1,69 @@
+namespace vt
+
+// ---- T-46 OSC 7501 program status（rex com.superlogical.terminal.program_status）----
+// 行为规格对照 fx program_status.zig（形态迁移非翻译）。不支持该协议的
+// 终端会忽略此序列，无需探测。协议字节：前缀 \x1b]7501;、ST（\x1b\\）终止；
+// 每份报告替换终端记录，故都带 app=blood-code；clear 移除所有程序记录、不带 app。
+// blood-code 无审批/提问阻塞态：不发 blocked（契约声明）。
+
+/// 单份状态报告（state: idle/working/done/error）。
+pub fn report(state: str) -> str {
+    return "\u{1b}]7501;state=${state}:app=blood-code\u{1b}\\"
+}
+
+/// 退出/挂起清空：移除终端上所有程序的记录。
+pub fn clear_seq() -> str {
+    return "\u{1b}]7501;state=clear\u{1b}\\"
+}
+
+/// 去重报告器（fx Reporter 语义）：记住上一份报告，相同不重写；
+/// settled_reported 标记「本回合结果已报过」——新回合开始清掉，
+/// 新结果即使与上次同文本也要再写；结果报过后再 settle 回 idle。
+pub struct Reporter {
+    /// 最近一次已落终端的报告全文（"" = 尚未写过）。
+    last: str = "",
+    /// 最近一个回合的收尾状态（idle/working/done/error）。
+    settled: str = "idle",
+    /// 收尾结果是否已报告过（新回合开始清掉）。
+    settled_reported: bool = false,
+}
+
+pub fn Reporter.new() -> Reporter {
+    return Reporter {}
+}
+
+fn Reporter.settle(mut r: Reporter, next: str) {
+    r.settled = next.clone()
+    r.settled_reported = false
+}
+
+/// 活动 → 待写报告；.None = 与上次相同（去重）。
+/// working：若上个结果已报过，settled 归 idle（不重播旧结果）。
+/// finished：新结果（未报过且非 idle）即使同文本也写；报过后回 idle。
+fn Reporter.update(mut r: Reporter, working: bool, outcome: str) -> Option<str> {
+    let new_result = false
+    if working {
+        if r.settled_reported { Reporter.settle(mut r, "idle") }
+    } else {
+        new_result = !r.settled_reported && r.settled != "idle"
+        r.settled_reported = true
+    }
+    let state = if working { "working" } else { r.settled.clone() }
+    let text = report(state)
+    if !new_result && text == r.last { return .None }
+    r.last = text.clone()
+    return .Some(text)
+}
+
+/// 回合开始（提交 user 消息后）：working。
+pub fn Reporter.note_working(mut r: Reporter) -> Option<str> {
+    return Reporter.update(mut r, true, "")
+}
+
+/// 回合收尾：done（成功）/ error（失败）/ idle（中断）。
+/// 同回合重复 settle：结果只报一次，之后回 idle 并去重。
+pub fn Reporter.note_finished(mut r: Reporter, outcome: str) -> Option<str> {
+    // 结果已报过：再 settle 只回 idle（不重播用户已见过的结果）
+    if r.settled_reported { r.settled = "idle" } else { Reporter.settle(mut r, outcome) }
+    return Reporter.update(mut r, false, outcome)
+}

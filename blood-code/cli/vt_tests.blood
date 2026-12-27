@@ -1515,3 +1515,166 @@ test "vt t43 paste: prompt placeholder shows pending image numbers" {
     let two = ["images/1.png", "images/2.png"]
     assert image_placeholder(two) == "[image #1] [image #2] "
 }
+// ---- T-46: OSC 7501 program status 接线（红阶段先行）----
+// tty 下 vt_turn 发 working→done/error；退出路径 leave_seq 后发 state=clear；
+// 非 tty（管道/单轮）不发。字节形态由 vt/program_status_tests.blood 锁定。
+
+/// 子串计数（T-46 去重/顺序断言用）。
+fn t46_count(hay: str, needle: str) -> u64 {
+    let n: u64 = 0
+    let from: u64 = 0
+    loop {
+        let at: Option<u64> = try { .Some(hay.find_from(needle, from)?) } catch { NotFound {} => .None }
+        let .Some(i) = at else { break }
+        n += 1
+        from = i + needle.len()
+    }
+    return n
+}
+
+test "vt t46 wiring: tty turn reports working then done into stdout" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+    provide { std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.set_tty(true)
+        let port: u16 = 39951
+        let replies = [sse_reply([delta_chunk("答")], true)]
+        let td = std.r#test.TempDir.with_prefix("t46w1")?
+        defer td.close()?
+        let dir = td.join("s1")?
+        let t0 = turn_with_log(dir, "s1")?
+        let t = Turn { msg: "", settings: settings_for(port), home: t0.home, id: t0.id, dir: t0.dir, log: t0.log }
+        let messages = Vec.new<gateway.ChatMessage>()
+        messages.push(gateway.ChatMessage { role: "system", content: "sys" })
+        let src = std.tasks.CancelSource.new()
+        defer src.close()
+        scope {
+            let server = fork { fake_gateway(port, replies, src.token())? }
+            try {
+                vt_turn(mut t, mut messages, 128_000, "问", mut BusyKeys.cooked(), mut VtContext {})
+                src.cancel()
+                let served = server.join()?
+                assert served == 1
+                let out = std.sys.Stdio.Capture.stdout_text()?
+                assert out.contains("\u{1b}]7501;state=working:app=blood-code\u{1b}\\")
+                assert out.contains("\u{1b}]7501;state=done:app=blood-code\u{1b}\\")
+                // working 在 done 之前
+                let w_at = out.find("state=working")?
+                let d_at = out.find("state=done")?
+                assert w_at < d_at
+            } catch { e => { src.cancel(); fail e } }
+        }
+    }
+    }
+}
+
+test "vt t46 wiring: two identical-success turns re-report done each turn" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+    provide { std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.set_tty(true)
+        let port: u16 = 39952
+        let replies = [sse_reply([delta_chunk("答")], true), sse_reply([delta_chunk("答")], true)]
+        let td = std.r#test.TempDir.with_prefix("t46w2")?
+        defer td.close()?
+        let dir = td.join("s2")?
+        let t0 = turn_with_log(dir, "s2")?
+        let t = Turn { msg: "", settings: settings_for(port), home: t0.home, id: t0.id, dir: t0.dir, log: t0.log }
+        let messages = Vec.new<gateway.ChatMessage>()
+        messages.push(gateway.ChatMessage { role: "system", content: "sys" })
+        let ctx = VtContext {}
+        let src = std.tasks.CancelSource.new()
+        defer src.close()
+        scope {
+            let server = fork { fake_gateway(port, replies, src.token())? }
+            try {
+                vt_turn(mut t, mut messages, 128_000, "一", mut BusyKeys.cooked(), mut ctx)
+                vt_turn(mut t, mut messages, 128_000, "二", mut BusyKeys.cooked(), mut ctx)
+                src.cancel()
+                let served = server.join()?
+                assert served == 2
+                let out = std.sys.Stdio.Capture.stdout_text()?
+                // 新回合的新结果即使同文本也要再写：working/done 各两次
+                assert t46_count(out, "\u{1b}]7501;state=working:app=blood-code\u{1b}\\") == 2
+                assert t46_count(out, "\u{1b}]7501;state=done:app=blood-code\u{1b}\\") == 2
+            } catch { e => { src.cancel(); fail e } }
+        }
+    }
+    }
+}
+
+test "vt t46 wiring: gateway failure reports error after working" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+    provide { std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.set_tty(true)
+        // 无监听端口 → 连接失败 → warning: turn failed 分支
+        let port: u16 = 39953
+        let td = std.r#test.TempDir.with_prefix("t46w3")?
+        defer td.close()?
+        let dir = td.join("s3")?
+        let t0 = turn_with_log(dir, "s3")?
+        let t = Turn { msg: "", settings: settings_for(port), home: t0.home, id: t0.id, dir: t0.dir, log: t0.log }
+        let messages = Vec.new<gateway.ChatMessage>()
+        messages.push(gateway.ChatMessage { role: "system", content: "sys" })
+        vt_turn(mut t, mut messages, 128_000, "问", mut BusyKeys.cooked(), mut VtContext {})
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        assert out.contains("\u{1b}]7501;state=working:app=blood-code\u{1b}\\")
+        assert out.contains("\u{1b}]7501;state=error:app=blood-code\u{1b}\\")
+        assert !out.contains("state=done")
+        let err = std.sys.Stdio.Capture.stderr_text()?
+        assert err.contains("warning: turn failed")
+    }
+    }
+}
+
+test "vt t46 wiring: non-tty turn emits no OSC 7501" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+    provide { std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.set_tty(false)
+        let port: u16 = 39954
+        let replies = [sse_reply([delta_chunk("答")], true)]
+        let td = std.r#test.TempDir.with_prefix("t46w4")?
+        defer td.close()?
+        let dir = td.join("s4")?
+        let t0 = turn_with_log(dir, "s4")?
+        let t = Turn { msg: "", settings: settings_for(port), home: t0.home, id: t0.id, dir: t0.dir, log: t0.log }
+        let messages = Vec.new<gateway.ChatMessage>()
+        messages.push(gateway.ChatMessage { role: "system", content: "sys" })
+        let src = std.tasks.CancelSource.new()
+        defer src.close()
+        scope {
+            let server = fork { fake_gateway(port, replies, src.token())? }
+            try {
+                vt_turn(mut t, mut messages, 128_000, "问", mut BusyKeys.cooked(), mut VtContext {})
+                src.cancel()
+                let served = server.join()?
+                assert served == 1
+                let out = std.sys.Stdio.Capture.stdout_text()?
+                assert !out.contains("7501")
+            } catch { e => { src.cancel(); fail e } }
+        }
+    }
+    }
+}
+
+test "vt t46 wiring: cooked loop exit writes state=clear before exit notice" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+        provide { std.sys.Stdio.Capture } {
+            std.sys.Stdio.Capture.set_tty(true)
+            let td = std.r#test.TempDir.with_prefix("t46w5")?
+            defer td.close()?
+            let dir = td.join("s5")?
+            let t = slash_turn_for(dir, "sid-t46", "cooked-model")?
+            let messages = slash_messages()
+            std.sys.Stdio.Capture.feed_text("q\n")
+            let code = vt_run_cooked(mut t, mut messages, 128_000, mut VtContext {})?
+            assert code == 0
+            let out = std.sys.Stdio.Capture.stdout_text()?
+            assert out.contains("\u{1b}]7501;state=clear\u{1b}\\")
+            // clear 在 resume 提示（exit_notice）之前
+            let c_at = out.find("state=clear")?
+            let n_at = out.find("Continue session with:")?
+            assert c_at < n_at
+            // 未跑回合：不发 working/done
+            assert !out.contains("state=working")
+        }
+    }
+}
