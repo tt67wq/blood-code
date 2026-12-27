@@ -81,6 +81,15 @@ pub fn BusyKeys.cooked() -> BusyKeys {
     return BusyKeys { raw: false, quit_pending: false, ahead: std.bytes.Bytes.new() }
 }
 
+/// T-38: vt 会话级显示口径上下文。只装上一回合实测的 prompt_tokens
+/// （0 = 无/未知，回退 compactor.estimate_tokens 估算）。只影响状态行与
+/// /status 的显示，不影响 should_compact/压缩阈值；不落盘（本次进程内存活）。
+@derive(Copy)
+pub struct VtContext {
+    /// 上一回合 SSE usage 尾块实测的输入 token 数（0 = 未知）。
+    pub last_prompt_tokens: u64 = 0,
+}
+
 /// 从 type-ahead 中剥掉退出字节（3=Ctrl+C、4=Ctrl+D），返回是否要求退出。
 /// 其余字节留在 ahead（\r 归一 \n 由取行处做）。
 pub fn scan_quit(mut ahead: std.bytes.Bytes) -> bool {
@@ -364,7 +373,7 @@ fn skill_names(home: str) -> Vec<str>
     return names
 }
 
-pub fn dispatch_slash(s: Slash, mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64) -> SlashOutcome
+pub fn dispatch_slash(s: Slash, mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, mut ctx: VtContext) -> SlashOutcome
     needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, std.tasks.Tasks }
     fails { std.sys.IoError, std.Malformed }
 {
@@ -379,7 +388,8 @@ pub fn dispatch_slash(s: Slash, mut t: Turn, mut messages: Vec<gateway.ChatMessa
                 return out
             }
             if s.name == "status" {
-                let used = compactor.estimate_tokens(messages.view_of())
+                // T-38: 实测优先（>0），否则回退 chars/4 估算（现行为）。
+                let used = if ctx.last_prompt_tokens > 0 { ctx.last_prompt_tokens } else { compactor.estimate_tokens(messages.view_of()) }
                 let window = if t.settings.context_window == 0 { budget } else { t.settings.context_window }
                 let effort = if t.settings.effort.is_empty() { "(unset)" } else { t.settings.effort.clone() }
                 out.line("session: ${t.id}")
@@ -466,6 +476,8 @@ pub fn dispatch_slash(s: Slash, mut t: Turn, mut messages: Vec<gateway.ChatMessa
         },
         .Reset => {
             reset_messages(mut messages)
+            // T-38: 历史已清空，旧实测计数不再代表当前上下文
+            ctx.last_prompt_tokens = 0
             out.line("context reset")
             return out
         },
@@ -480,6 +492,8 @@ pub fn dispatch_slash(s: Slash, mut t: Turn, mut messages: Vec<gateway.ChatMessa
             t.turn = 1
             t.msg = ""
             t.history.clear()
+            // T-38: 新会话无实测计数
+            ctx.last_prompt_tokens = 0
             messages.clear()
             messages.push(gateway.ChatMessage { role: "system", content: system_prompt() })
             out.line("new session ${nid}")
@@ -511,14 +525,14 @@ pub fn dispatch_slash(s: Slash, mut t: Turn, mut messages: Vec<gateway.ChatMessa
 /// T-27b: 提交点统一分流（classify_line 之后、引擎之前）：
 /// slash 行本地执行并落屏（raw=true 行尾 \r\n；/clear /quit 先写清屏序列），
 /// 普通文本原样返回 .Engine 交调用方进引擎。
-pub fn submit_slash_or_text(text: str, mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, raw: bool) -> SubmitNext
+pub fn submit_slash_or_text(text: str, mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, raw: bool, mut ctx: VtContext) -> SubmitNext
     needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, std.tasks.Tasks }
     fails { std.sys.IoError, std.Malformed }
 {
     match parse_slash(text) {
         .None => return .Engine { text: text.clone() },
         .Some(s) => {
-            let out = dispatch_slash(s, mut t, mut messages, budget)?
+            let out = dispatch_slash(s, mut t, mut messages, budget, mut ctx)?
             if out.clear {
                 std.sys.Stdio.write_out(b"\x1b[2J\x1b[H")?
             }
@@ -540,17 +554,19 @@ fn vt_run(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64) -> u
     fails { std.sys.IoError, std.Malformed }
 {
     let entered = std.os.term_exit_enter_raw(0, 1) == 0
+    // T-38: 显示口径上下文贯穿整个交互会话（slash 与回合共享）。
+    let ctx = VtContext {}
     if input_mode(entered) == "raw" {
-        let code = vt_run_raw(mut t, mut messages, budget)?
+        let code = vt_run_raw(mut t, mut messages, budget, mut ctx)?
         let _ = std.os.term_exit_finish_for(1, 1)
         return code
     }
-    return vt_run_cooked(mut t, mut messages, budget)?
+    return vt_run_cooked(mut t, mut messages, budget, mut ctx)?
 }
 
 /// raw 自绘主循环：enter_seq → 编辑/回合共用一个 Editor（type-ahead 字节
 /// 不丢：回合泵收集的 ahead 喂回同一解码器）→ leave_seq。
-fn vt_run_raw(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64) -> u8
+fn vt_run_raw(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, mut ctx: VtContext) -> u8
     needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, std.sys.Random, lua.LuaC, std.Unsafe, std.mem.Arena, std.os.Libc, std.tasks.Tasks, std.sys.ProcSys }
     fails { std.sys.IoError, std.Malformed }
 {
@@ -605,9 +621,9 @@ fn vt_run_raw(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64) 
                             // 提交先清提示符行再打 "you:" 行（vt_turn 内）
                             std.sys.Stdio.write_out(b"\r\x1b[K")?
                             // T-27b: slash 行本地执行（绝不进引擎）；普通文本走原回合路径。
-                            match submit_slash_or_text(tx, mut t, mut messages, budget, true)? {
+                            match submit_slash_or_text(tx, mut t, mut messages, budget, true, mut ctx)? {
                                 .Engine { text: input } => {
-                                    let busy = run_turn_held(mut t, mut messages, budget, input)
+                                    let busy = run_turn_held(mut t, mut messages, budget, input, mut ctx)
                                     // T-26: quit_pending 只表示「这一回合被 ESC/Ctrl+C 打断」，
                                     // 中断后回到提示符继续；只有 q / 空闲 Ctrl+C / Ctrl+D 才退出。
                                     if busy.quit_pending {
@@ -682,8 +698,8 @@ fn vt_run_raw(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64) 
             let tail = vt.Editor.text(ed)
             if vt.classify_line(tail) is .Submit { text } {
                 std.sys.Stdio.write_out(b"\r\x1b[K")?
-                match submit_slash_or_text(text, mut t, mut messages, budget, true)? {
-                    .Engine { text: input } => { let _ = run_turn_held(mut t, mut messages, budget, input) },
+                match submit_slash_or_text(text, mut t, mut messages, budget, true, mut ctx)? {
+                    .Engine { text: input } => { let _ = run_turn_held(mut t, mut messages, budget, input, mut ctx) },
                     .Handled => (),
                     .Quit => (),
                 }
@@ -699,7 +715,7 @@ fn vt_run_raw(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64) 
 }
 
 /// cooked fallback 主循环（T-16 原样：行编辑/回显交终端，回合临时 raw）。
-fn vt_run_cooked(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64) -> u8
+fn vt_run_cooked(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, mut ctx: VtContext) -> u8
     needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, std.sys.Random, lua.LuaC, std.Unsafe, std.mem.Arena, std.os.Libc, std.tasks.Tasks, std.sys.ProcSys }
     fails { std.sys.IoError, std.Malformed }
 {
@@ -712,10 +728,10 @@ fn vt_run_cooked(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u6
                 .Some(raw_line) => {
                     match vt.classify_line(raw_line) {
                         .Submit { text } => {
-                            match submit_slash_or_text(text, mut t, mut messages, budget, false)? {
+                            match submit_slash_or_text(text, mut t, mut messages, budget, false, mut ctx)? {
                                 .Engine { text: input } => {
                                     // T-26: 中断只结束本回合，回提示符继续（与 raw 一致）
-                                    let _ = run_turn_raw(mut t, mut messages, budget, input, mut pending)?
+                                    let _ = run_turn_raw(mut t, mut messages, budget, input, mut pending, mut ctx)?
                                 },
                                 .Handled => (),
                                 .Quit => return 0,
@@ -734,8 +750,8 @@ fn vt_run_cooked(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u6
                 if pending.len() > 0 {
                     let tail = pending.to_str() ?? ""
                     if vt.classify_line(tail) is .Submit { text } {
-                        match submit_slash_or_text(text, mut t, mut messages, budget, false)? {
-                            .Engine { text: input } => { let _ = run_turn_raw(mut t, mut messages, budget, input, mut pending)? },
+                        match submit_slash_or_text(text, mut t, mut messages, budget, false, mut ctx)? {
+                            .Engine { text: input } => { let _ = run_turn_raw(mut t, mut messages, budget, input, mut pending, mut ctx)? },
                             .Handled => (),
                             .Quit => (),
                         }
@@ -749,24 +765,24 @@ fn vt_run_cooked(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u6
 
 /// 全程 raw 下的一个回合：不再 enter/finish（外层 vt_run 已持有 raw），
 /// busy 泵/type-ahead/quit_pending 语义与 run_turn_raw 完全一致。
-fn run_turn_held(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, text: str) -> BusyKeys
+fn run_turn_held(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, text: str, mut ctx: VtContext) -> BusyKeys
     needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, std.sys.Random, lua.LuaC, std.Unsafe, std.mem.Arena, std.os.Libc, std.tasks.Tasks, std.sys.ProcSys }
 {
     let busy = BusyKeys { raw: true, quit_pending: false, ahead: std.bytes.Bytes.new() }
-    vt_turn(mut t, mut messages, budget, text, mut busy)
+    vt_turn(mut t, mut messages, budget, text, mut busy, mut ctx)
     return busy
 }
 
 /// 一次提交包 raw：进 raw（ISIG 关，Ctrl+C 变字节可延迟）→ 引擎回合 →
 /// 恢复 cooked → type-ahead 塞回行缓冲（下轮先处理）。enter 失败（异常
 /// 环境）退回 cooked 直跑，Ctrl+C 走默认 SIGINT。
-fn run_turn_raw(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, text: str, mut pending: std.bytes.Bytes) -> BusyKeys
+fn run_turn_raw(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, text: str, mut pending: std.bytes.Bytes, mut ctx: VtContext) -> BusyKeys
     needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, std.sys.Random, lua.LuaC, std.Unsafe, std.mem.Arena, std.os.Libc, std.tasks.Tasks, std.sys.ProcSys }
     fails { std.sys.IoError }
 {
     let entered = std.os.term_exit_enter_raw(0, 1) == 0
     let busy = BusyKeys { raw: entered, quit_pending: false, ahead: std.bytes.Bytes.new() }
-    vt_turn(mut t, mut messages, budget, text, mut busy)
+    vt_turn(mut t, mut messages, budget, text, mut busy, mut ctx)
     if entered {
         let _ = std.os.term_exit_finish_for(1, 1)
     }
@@ -795,7 +811,7 @@ priv fn emit_event(mut md: vt.MarkdownStream, ev: TurnEvent, raw: bool) needs { 
 /// 一次提交：user 行普通打印进 scrollback → 帧落盘 → 引擎回合（Delta 经
 /// vt.MarkdownStream 渲染 ANSI 行，⚙ 工具行，Warning 走 stderr）→ 收尾换行 + 状态行。
 /// 引擎失败不清空进程：一行 stderr 警告，已写帧留在盘上（T-13 泵同款语义）。
-fn vt_turn(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, text: str, mut busy: BusyKeys)
+fn vt_turn(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, text: str, mut busy: BusyKeys, mut ctx: VtContext)
     needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, std.sys.Random, lua.LuaC, std.Unsafe, std.mem.Arena, std.os.Libc, std.tasks.Tasks, std.sys.ProcSys }
 {
     let raw = busy.raw
@@ -859,7 +875,10 @@ fn vt_turn(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, tex
                 messages.push(gateway.ChatMessage { role: m.role.clone(), content: m.content.clone(), tool_calls_json: m.tool_calls_json.clone(), tool_call_id: m.tool_call_id.clone() })
             }
             t.turn += 1
-            let used = compactor.estimate_tokens(messages.view_of())
+            // T-38: used 优先实测 prompt_tokens（>0），否则回退估算。只改显示口径，
+            // should_compact/压缩阈值仍按 estimate 预算（本任务明确不动压缩）。
+            ctx.last_prompt_tokens = out.prompt_tokens
+            let used = if out.prompt_tokens > 0 { out.prompt_tokens } else { compactor.estimate_tokens(messages.view_of()) }
             emit_lines_raw([vt.Line { text: "${vt.status_line(used, budget, t.settings.context_window)}\n", err: false }], raw) ?? ()
         },
         .None => {

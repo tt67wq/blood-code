@@ -117,3 +117,52 @@ test "request_body_tools_effort carries effort plus the codemode tools; empty ef
     assert with == "${plain[0..plain.len() - 1]},\"reasoning_effort\":\"xhigh\"}"
 }
 
+
+// ---- T-38: SSE 尾块 usage.prompt_tokens 作为真实 token 计数 ----
+
+test "t38: acc_apply folds usage.prompt_tokens from the tail chunk" {
+    let acc = acc_new()
+    assert acc_apply(mut acc, "{\"choices\":[],\"usage\":{\"prompt_tokens\":307,\"completion_tokens\":28,\"total_tokens\":335}}") == ""
+    assert acc.prompt_tokens == 307
+}
+
+test "t38: acc_apply keeps the last read prompt_tokens across usage chunks" {
+    let acc = acc_new()
+    let _ = acc_apply(mut acc, "{\"choices\":[{\"delta\":{\"content\":\"x\"}}],\"usage\":{\"prompt_tokens\":100}}")
+    assert acc.prompt_tokens == 100
+    let _ = acc_apply(mut acc, "{\"choices\":[],\"usage\":{\"prompt_tokens\":307}}")
+    assert acc.prompt_tokens == 307
+}
+
+test "t38: missing usage / usage:null / non-number prompt_tokens stays 0" {
+    let acc = acc_new()
+    let _ = acc_apply(mut acc, "{\"choices\":[{\"delta\":{\"content\":\"x\"}}]}")
+    let _ = acc_apply(mut acc, "{\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":null}")
+    let _ = acc_apply(mut acc, "{\"choices\":[],\"usage\":{\"total_tokens\":273}}")
+    let _ = acc_apply(mut acc, "{\"choices\":[],\"usage\":{\"prompt_tokens\":\"307\"}}")
+    let _ = acc_apply(mut acc, "{\"choices\":[],\"usage\":{\"prompt_tokens\":-5}}")
+    let _ = acc_apply(mut acc, "{\"choices\":[],\"usage\":{\"prompt_tokens\":1.5}}")
+    let _ = acc_apply(mut acc, "{\"choices\":[],\"usage\":null}")
+    let _ = acc_apply(mut acc, "{\"choices\":[],\"usage\":42}")
+    assert acc.prompt_tokens == 0
+    assert acc.text == "x"
+}
+
+test "t38: invalid usage chunks never clobber a previously read prompt_tokens" {
+    let acc = acc_new()
+    let _ = acc_apply(mut acc, "{\"choices\":[],\"usage\":{\"prompt_tokens\":307}}")
+    let _ = acc_apply(mut acc, "{\"choices\":[],\"usage\":{\"prompt_tokens\":\"bad\"}}")
+    let _ = acc_apply(mut acc, "{\"choices\":[],\"usage\":null}")
+    let _ = acc_apply(mut acc, "not json")
+    assert acc.prompt_tokens == 307
+}
+
+test "t38: acc_apply_stream folds the usage tail too" {
+    let acc = acc_new()
+    let (d1, k1) = acc_apply_stream(mut acc, "{\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}")
+    assert d1 == "hi" && k1 == ""
+    assert acc.prompt_tokens == 0
+    let (d2, k2) = acc_apply_stream(mut acc, "{\"choices\":[],\"usage\":{\"prompt_tokens\":307,\"completion_tokens\":28,\"total_tokens\":335}}")
+    assert d2 == "" && k2 == ""
+    assert acc.prompt_tokens == 307
+}

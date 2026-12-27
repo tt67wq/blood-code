@@ -1278,3 +1278,102 @@ test "engine t33: ToolStart carries script, ToolDone records nested calls and ms
         }
     }
 }
+
+// ---- T-38: run_turn 把 SSE usage 尾块的 prompt_tokens 带进 TurnOutcome ----
+
+/// usage 尾块（真网关形态：choices:[] + usage 对象）。
+fn usage_chunk(prompt: u64) -> str {
+    return "{\"choices\":[],\"usage\":{\"prompt_tokens\":${prompt},\"completion_tokens\":28,\"total_tokens\":${prompt + 28}}}"
+}
+
+test "engine t38: run_turn reports the last non-zero prompt_tokens from the usage tail" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+        let port: u16 = 39931
+        let script_args = "{\"script\": \"text(\\\"usage-ok\\\")\"}"
+        let replies = [
+            sse_reply([tool_chunk("call_u1", script_args), finish_chunk(), usage_chunk(100)], true),
+            sse_reply([delta_chunk("答"), usage_chunk(307)], true),
+        ]
+        let td = std.r#test.TempDir.with_prefix("t38e1")?
+        defer td.close()?
+        let dir = td.join("u1")?
+        let t0 = turn_with_log(dir, "u1")?
+        let src = std.tasks.CancelSource.new()
+        defer src.close()
+        scope {
+            let server = fork { fake_gateway(port, replies, src.token())? }
+            try {
+                let t = t0
+                let outcome: Option<TurnOutcome> = try run_turn(settings_for(port), mut t, mut base_messages(), 128_000, .None, { _ev => () })
+                src.cancel()
+                let poke: Option<std.os.Fd> = try { .Some(std.sys.Net.connect(.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f00_0001 }, port: port }, .None)?) } catch { std.sys.IoError { .. } => .None }
+                match poke { .Some(pfd) => std.sys.Net.close_quiet(move pfd), .None => () }
+                let served = server.join()?
+                let .Some(out) = outcome else { fail std.sys.IoError { path: "run_turn failed", kind: .Other { code: 1 } } }
+                assert served == 2
+                assert out.done
+                // 取最后一轮非 0 值（第二轮 307 覆盖第一轮 100）
+                assert out.prompt_tokens == 307
+            } catch { e => { src.cancel(); fail e } }
+        }
+    }
+}
+
+test "engine t38: last round without usage keeps the earlier non-zero prompt_tokens" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+        let port: u16 = 39932
+        let script_args = "{\"script\": \"text(\\\"usage-ok\\\")\"}"
+        let replies = [
+            sse_reply([tool_chunk("call_u2", script_args), finish_chunk(), usage_chunk(228)], true),
+            sse_reply([delta_chunk("答")], true),
+        ]
+        let td = std.r#test.TempDir.with_prefix("t38e2")?
+        defer td.close()?
+        let dir = td.join("u2")?
+        let t0 = turn_with_log(dir, "u2")?
+        let src = std.tasks.CancelSource.new()
+        defer src.close()
+        scope {
+            let server = fork { fake_gateway(port, replies, src.token())? }
+            try {
+                let t = t0
+                let outcome: Option<TurnOutcome> = try run_turn(settings_for(port), mut t, mut base_messages(), 128_000, .None, { _ev => () })
+                src.cancel()
+                let poke: Option<std.os.Fd> = try { .Some(std.sys.Net.connect(.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f00_0001 }, port: port }, .None)?) } catch { std.sys.IoError { .. } => .None }
+                match poke { .Some(pfd) => std.sys.Net.close_quiet(move pfd), .None => () }
+                let served = server.join()?
+                let .Some(out) = outcome else { fail std.sys.IoError { path: "run_turn failed", kind: .Other { code: 1 } } }
+                assert served == 2
+                assert out.prompt_tokens == 228
+            } catch { e => { src.cancel(); fail e } }
+        }
+    }
+}
+
+test "engine t38: no usage anywhere keeps prompt_tokens 0" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+        let port: u16 = 39933
+        let replies = [sse_reply([delta_chunk("答")], true)]
+        let td = std.r#test.TempDir.with_prefix("t38e3")?
+        defer td.close()?
+        let dir = td.join("u3")?
+        let t0 = turn_with_log(dir, "u3")?
+        let src = std.tasks.CancelSource.new()
+        defer src.close()
+        scope {
+            let server = fork { fake_gateway(port, replies, src.token())? }
+            try {
+                let t = t0
+                let outcome: Option<TurnOutcome> = try run_turn(settings_for(port), mut t, mut base_messages(), 128_000, .None, { _ev => () })
+                src.cancel()
+                let poke: Option<std.os.Fd> = try { .Some(std.sys.Net.connect(.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f00_0001 }, port: port }, .None)?) } catch { std.sys.IoError { .. } => .None }
+                match poke { .Some(pfd) => std.sys.Net.close_quiet(move pfd), .None => () }
+                let served = server.join()?
+                let .Some(out) = outcome else { fail std.sys.IoError { path: "run_turn failed", kind: .Other { code: 1 } } }
+                assert served == 1
+                assert out.done
+                assert out.prompt_tokens == 0
+            } catch { e => { src.cancel(); fail e } }
+        }
+    }
+}

@@ -92,3 +92,23 @@ test "request body carries exactly one codemode tool with script parameter" {
     assert (params.get("required")?.at(0)?.as_str() ?? "") == "script"
     assert (tools.at(0)?.get("type")?.as_str() ?? "") == "function"
 }
+
+// ---- T-38: 真实录制流的 usage 尾块 ----
+
+test "t38: recorded tool-turn SSE tail carries prompt_tokens 228" {
+    provide { std.sys.Host } {
+        let raw = tool_fixture("tool_turn_sse.txt")?
+        let (acc, _events, done) = replay(raw)?
+        assert done
+        assert acc.prompt_tokens == 228
+    }
+}
+
+test "t38: recorded round2 SSE tail carries prompt_tokens 307" {
+    provide { std.sys.Host } {
+        let raw = tool_fixture("tool_turn_sse_round2.txt")?
+        let (acc, _events, done) = replay(raw)?
+        assert done
+        assert acc.prompt_tokens == 307
+    }
+}
