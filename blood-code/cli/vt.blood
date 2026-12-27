@@ -333,6 +333,19 @@ fn reset_messages(mut messages: Vec<gateway.ChatMessage>) {
 
 /// T-27b: slash 分发（提交点 parse_slash 之后）。所有命令都在本地完成：
 /// 只改 t/messages/输出行，不写 session 日志（/new 建新日志除外），不进引擎回合。
+/// T-32: 构造注入 messages 的 skill 启用消息（fx 风格 <skill_content> 包裹）。
+fn skill_content_message(sk: Skill, body: str) -> str {
+    let b = std.bytes.Bytes.new()
+    b.push_str("<skill_content name=\"")
+    b.push_str(sk.name)
+    b.push_str("\" location=\"")
+    b.push_str(sk.path)
+    b.push_str("\" resource=\"SKILL.md\" complete=\"true\">\n")
+    b.push_str(body)
+    b.push_str("\n</skill_content>")
+    return b.to_str() ?? ""
+}
+
 /// T-31: 供 Tab 补全用的 skill 名列表（4 个根发现；任何 IoError 兜底为空）。
 fn skill_names(home: str) -> Vec<str>
     needs { std.sys.Fs, std.sys.Env }
@@ -402,9 +415,26 @@ pub fn dispatch_slash(s: Slash, mut t: Turn, mut messages: Vec<gateway.ChatMessa
                 return out
             }
             if s.name == "skills" {
-                // T-30: 列出 4 个根下发现的 skill（name + description），无则一行提示
                 let cwd = std.sys.Env.var("PWD") ?? ""
                 let found = discover_skills(t.home, cwd)?
+                let want = s.payload.trim()
+                if !want.is_empty() {
+                    // T-32: /skills <name> 启用该 skill —— 读 SKILL.md 正文作为 user 消息
+                    // 注入 messages（跨回合常驻，等同 fx $skill 提及）。
+                    let hit: Option<Skill> = .None
+                    for sk in found.view_of() {
+                        if sk.name == want { hit = .Some(sk.clone()) }
+                    }
+                    let .Some(sk) = hit else {
+                        out.line("skill not found: ${want}")
+                        return out
+                    }
+                    let body = std.sys.Fs.read_text(sk.path)?
+                    let msg = skill_content_message(sk, body)
+                    messages.push(gateway.ChatMessage { role: "user", content: msg })
+                    out.line("skill enabled: ${sk.name} (${sk.path})")
+                    return out
+                }
                 if found.len() == 0u64 {
                     out.line("no skills found (checked .claude/skills, .agents/skills, ~/.claude/skills, ~/.agents/skills)")
                     return out
