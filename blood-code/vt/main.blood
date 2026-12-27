@@ -338,15 +338,15 @@ const GREEN: str = "\u{1b}[32m"
 const RED: str = "\u{1b}[31m"
 const CARD_WIDTH: u64 = 40
 
-// ---- T-45 user/assistant 行样式（红阶段 stub：暂为无样式旧形态）----
-/// 用户输入行前缀（目标：cyan+bold）。
-pub const S_YOU: str = "you: "
-/// assistant 前缀（目标：dim）。
-pub const S_MD: str = "blood-code: "
+// ---- T-45 user/assistant 行样式（对齐 T-34 ANSI 风格，不加卡片边框）----
+/// 用户输入行前缀：cyan+bold，正文默认色。实时输出与 prefill 同一形式。
+pub const S_YOU: str = "\u{1b}[1;36myou:\u{1b}[0m "
+/// assistant 前缀：dim。实时 Delta 正文仍走 MarkdownStream、不加前缀。
+pub const S_MD: str = "\u{1b}[2mblood-code:\u{1b}[0m "
 
-/// 用户输入整行（实时与 prefill 共用；不含 markdown 渲染）。
+/// 用户输入整行（实时 vt_turn 与 prefill 共用；不渲染 markdown）。
 pub fn user_line(text: str) -> str {
-    return "you: ${text}\n"
+    return "${S_YOU}${text}\n"
 }
 
 /// T-33: 毫秒 → "12ms" / "0.1s"（PI formatDuration 同口径）。
@@ -356,20 +356,45 @@ fn format_ms(ms: u64) -> str {
     return "${tenths / 10}.${tenths % 10}s"
 }
 
-/// resume 预填行：摘要行 + 历史 user/assistant 行（工具帧/空 assistant 不上屏）。
+/// resume 预填行：摘要行（dim）+ 历史 user/assistant 行（工具帧/空 assistant 不上屏）。
+/// T-45/ISSUE-2: user 行走 user_line（cyan 前缀）；assistant 行经 MarkdownStream
+/// 渲染（与实时 Delta 同一路径），只首行加 dim 前缀，后续渲染行不加前缀。
 pub fn prefill_lines(history: [HistMsg]) -> Vec<Line> {
     let out = Vec.new<Line>()
     for m in history {
         if m.role == "user" {
             if m.content.starts_with("[conversation summary]\n") {
                 let summary = m.content[23..m.content.len()]
-                out.push(Line { text: "· [conversation summary] ${summary}\n", err: false })
+                out.push(Line { text: "${DIM}· [conversation summary] ${summary}${RESET}\n", err: false })
             } else if !m.content.is_empty() {
-                out.push(Line { text: "you: ${m.content}\n", err: false })
+                out.push(Line { text: user_line(m.content), err: false })
             }
         } else if m.role == "assistant" && !m.content.is_empty() {
-            out.push(Line { text: "blood-code: ${m.content}\n", err: false })
+            for l in assistant_lines(m.content).view_of() {
+                out.push(Line { text: l.text.clone(), err: l.err })
+            }
         }
+    }
+    return out
+}
+
+/// assistant 历史正文 → 渲染行：feed+flush 全量渲染（围栏/粗体/行内 code/标题），
+/// 首行前加 S_MD 前缀；content 非空但渲染零行（如仅围栏标记）兜底一条前缀行。
+fn assistant_lines(content: str) -> Vec<Line> {
+    let md = MarkdownStream.new()
+    let rendered = md.feed(content)
+    let tail = md.flush()
+    for l in tail.view_of() {
+        rendered.push(Line { text: l.text.clone(), err: l.err })
+    }
+    let out = Vec.new<Line>()
+    if rendered.len() == 0 {
+        out.push(Line { text: "${S_MD}\n", err: false })
+        return out
+    }
+    out.push(Line { text: "${S_MD}${rendered[0].text}", err: rendered[0].err })
+    for i in 1..rendered.len() {
+        out.push(Line { text: rendered[i].text.clone(), err: rendered[i].err })
     }
     return out
 }
