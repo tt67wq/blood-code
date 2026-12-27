@@ -100,6 +100,8 @@ bug（closed）：ISSUE-2 resume 回放历史时 Markdown 渲染丢失（T-45 �
 功能 plan（待排期）：
 - T-46 rex 状态上报（OSC 7501）：`vt/program_status.blood`（report/clear_seq/Reporter 去重）；vt_turn 开始 working、成功 done、失败 error、中断 idle；退出在 leave_seq 后写 `state=clear`；仅 stdout 为 tty 时直写；rex `com.superlogical.terminal.program_status` 实测识别 app=blood-code（working/done）；289 测试绿
 
+- T-47 rex 会话命名：检测 `$REX_BLOCK`（rex 终端注入）；首条 user 消息后推导标题（同 fx `deriveFromHistory`：首个非空行、≤8 词/240 字节）或 `/rename <title>`，调 `rex session rename <title>`（`std.sys.Process`，无 REX_BLOCK/失败静默跳过）；顺带 OSC 2 终端标题（非 rex 终端标签也显示）。注：rex session label 不跟终端标题自动同步（实测），必须调 `session.set_label`/`rex session rename`；头像需 rex 内置 `block-glyph-blood-code`，本仓库无法改。
+
 活页（未做）：
 - [ ] 双版本同任务集对照 → 转正（M5 收官门）
 - [ ] 超长 JSONL 治理（SSD 紧张时再做）：闲置 N 天 zstd 归档（resume 透明解压）；红线=log.jsonl 只追加、派生物可重建
