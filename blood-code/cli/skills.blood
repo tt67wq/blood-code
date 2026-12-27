@@ -1,0 +1,134 @@
+namespace cli
+
+/// T-29: skill 发现（只认 4 个根，对齐用户指定的目录范围）：
+/// 全局 ~/.claude/skills、~/.agents/skills；工作区 .claude/skills、.agents/skills。
+/// 每个 skill 是一个子目录，内含 SKILL.md（YAML frontmatter 的 name/description）。
+pub struct Skill {
+    pub name: str,
+    pub description: str,
+    pub root: str,
+    pub path: str,
+}
+
+/// frontmatter 解析结果（缺省字段为空串；name 缺失时由调用方用目录名兜底）。
+pub struct SkillMeta {
+    pub name: str,
+    pub description: str,
+}
+
+/// 解析 SKILL.md 的 frontmatter（--- 包起来的 YAML 子集：name / description）。
+/// description 支持单行、引号包裹、以及 `>`/`|` 折叠块（后续缩进行拼成一行）。
+pub fn parse_skill_frontmatter(content: str) -> SkillMeta {
+    let lines = std.text.lines(content)
+    if lines.len() == 0 { return SkillMeta { name: "", description: "" } }
+    if lines[0].trim() != "---" { return SkillMeta { name: "", description: "" } }
+    let name = ""
+    let desc = ""
+    let desc_block = false
+    let collecting_desc = false
+    for i in 1..lines.len() {
+        let line = lines[i]
+        if line.trim() == "---" { break }
+        let t = line.trim()
+        if collecting_desc {
+            // 折叠块：缩进行继续收集；非缩进行到此为止
+            if line.starts_with(" ") || line.starts_with("\t") {
+                if t.len() > 0 {
+                    if desc.len() > 0 { desc = "${desc} ${t}" } else { desc = t.clone() }
+                }
+                continue
+            }
+            collecting_desc = false
+            desc_block = false
+        }
+        if t.starts_with("name:") {
+            name = parse_meta_value(t[5..])
+        } else if t.starts_with("description:") {
+            let v = parse_meta_value(t[12..])
+            if v == ">" || v == "|" || v == ">-" || v == "|-" {
+                collecting_desc = true
+                desc_block = true
+            } else {
+                desc = v
+            }
+        }
+    }
+    return SkillMeta { name: name, description: desc }
+}
+
+/// 取 `key: value` 的值：去空白、剥一层引号。
+fn parse_meta_value(raw: str) -> str {
+    let v = raw.trim()
+    if v.len() >= 2 {
+        let first = v.byte(0)
+        let last = v.byte(v.len() - 1)
+        if (first == '"' && last == '"') || (first == '\'' && last == '\'') {
+            return v[1..v.len() - 1].clone()
+        }
+    }
+    return v.clone()
+}
+
+/// 四个 skill 根（优先级顺序：工作区优先于全局？——按路径收集后按 name 去重，
+/// 先出现者胜：全局两个在前，工作区两个在后；工作区覆盖全局）。
+fn skill_roots(home: str, cwd: str) -> Vec<str> {
+    let roots = Vec.new<str>()
+    if !cwd.is_empty() {
+        roots.push("${cwd}/.claude/skills")
+        roots.push("${cwd}/.agents/skills")
+    }
+    if !home.is_empty() {
+        roots.push("${home}/.claude/skills")
+        roots.push("${home}/.agents/skills")
+    }
+    return roots
+}
+
+/// 发现全部 skill：遍历 4 个根下的一层子目录，读 <subdir>/SKILL.md。
+/// 目录不存在/读失败一律跳过（Best-effort）；同名 skill 只保留第一个（工作区优先）。
+pub fn discover_skills(home: str, cwd: str) -> Vec<Skill>
+    needs { std.sys.Fs }
+    fails { std.sys.IoError }
+{
+    let out = Vec.new<Skill>()
+    let seen = Vec.new<str>()
+    for root in skill_roots(home, cwd).view_of() {
+        // 不存在的根：Fs.list 会报 IoError，try 里用 ? 捕获后跳过
+        let entries = try { std.sys.Fs.list(root)? } catch { std.sys.IoError { .. } => continue }
+        for e in entries {
+            if e.kind != std.sys.FileKind.Dir { continue }
+            let dir = "${root}/${e.name}"
+            let md_path = "${dir}/SKILL.md"
+            let content = try { std.sys.Fs.read_text(md_path)? } catch { _ => continue }
+            let meta = parse_skill_frontmatter(content)
+            let name = if meta.name.is_empty() { e.name.clone() } else { meta.name }
+            if seen.contains(name) { continue }
+            seen.push(name.clone())
+            out.push(Skill { name: name, description: meta.description, root: root.clone(), path: md_path })
+        }
+    }
+    return out
+}
+
+/// 生成系统提示词里的 <available_skills> 段；没有任何 skill 时返回空串。
+pub fn skills_prompt_section(home: str, cwd: str) -> str
+    needs { std.sys.Fs }
+    fails { std.sys.IoError }
+{
+    let skills = discover_skills(home, cwd)?
+    if skills.len() == 0 { return "" }
+    let b = std.bytes.Bytes.new()
+    b.push_str("\n<available_skills>\n")
+    b.push_str("Skills provide task instructions. Use named skills and clearly matching skills before substantive work.\n")
+    b.push_str("Read selected skills completely, including required references. Descriptions may be shortened; metadata is not loaded instructions.\n")
+    let last_root = ""
+    for s in skills.view_of() {
+        if s.root != last_root {
+            b.push_str("Root: ${s.root}\n")
+            last_root = s.root.clone()
+        }
+        b.push_str("- ${s.name}: ${s.description}\n")
+    }
+    b.push_str("</available_skills>\n")
+    return b.to_str() ?? ""
+}

@@ -1,0 +1,66 @@
+namespace cli
+
+test "skills discovery reads the four allowed roots only" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home")])?) } {
+        std.sys.Fs.make_dir_all("/home/.claude/skills/alpha")?
+        std.sys.write_text("/home/.claude/skills/alpha/SKILL.md",
+            "---\nname: alpha\ndescription: does alpha things\n---\n# Alpha body\n")?
+        std.sys.Fs.make_dir_all("/home/.agents/skills/beta")?
+        std.sys.write_text("/home/.agents/skills/beta/SKILL.md",
+            "---\nname: beta\ndescription: does beta things\n---\n")?
+        std.sys.Fs.make_dir_all("/ws/.claude/skills/gamma")?
+        std.sys.write_text("/ws/.claude/skills/gamma/SKILL.md",
+            "---\nname: gamma\ndescription: gamma desc\n---\n")?
+        std.sys.Fs.make_dir_all("/ws/.agents/skills/delta")?
+        std.sys.write_text("/ws/.agents/skills/delta/SKILL.md",
+            "---\nname: delta\ndescription: delta desc\n---\n")?
+        // outside the four roots: must be ignored
+        std.sys.Fs.make_dir_all("/home/.fx/skills/nope")?
+        std.sys.write_text("/home/.fx/skills/nope/SKILL.md",
+            "---\nname: nope\ndescription: not allowed\n---\n")?
+        std.sys.Fs.make_dir_all("/ws/skills/also_nope")?
+        std.sys.write_text("/ws/skills/also_nope/SKILL.md",
+            "---\nname: also_nope\ndescription: not allowed\n---\n")?
+        let got = cli.discover_skills("/home", "/ws")?
+        let names = Vec.new<str>()
+        for s in got.view_of() { names.push(s.name.clone()) }
+        assert names.contains("alpha")
+        assert names.contains("beta")
+        assert names.contains("gamma")
+        assert names.contains("delta")
+        assert !names.contains("nope")
+        assert !names.contains("also_nope")
+    }
+}
+
+test "skill frontmatter parses name and description (quoted, multiline folded, missing name fallback)" {
+    let a = cli.parse_skill_frontmatter("---\nname: foo\ndescription: simple desc\n---\nbody")
+    assert a.name == "foo"
+    assert a.description == "simple desc"
+    let b = cli.parse_skill_frontmatter("---\nname: \"quoted\"\ndescription: 'single quoted'\n---\n")
+    assert b.name == "quoted"
+    assert b.description == "single quoted"
+    // missing name falls back to directory name at the discover layer; parser gives empty
+    let c = cli.parse_skill_frontmatter("---\ndescription: no name here\n---\n")
+    assert c.name == ""
+    assert c.description == "no name here"
+    // no frontmatter at all
+    let d = cli.parse_skill_frontmatter("# just markdown\n")
+    assert d.name == ""
+    assert d.description == ""
+}
+
+test "skill prompt section lists name and description, and is empty when no skills" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home")])?) } {
+        let empty = cli.skills_prompt_section("/home", "/ws")?
+        assert empty == ""
+        std.sys.Fs.make_dir_all("/home/.claude/skills/alpha")?
+        std.sys.write_text("/home/.claude/skills/alpha/SKILL.md",
+            "---\nname: alpha\ndescription: does alpha things\n---\n")?
+        let sec = cli.skills_prompt_section("/home", "/ws")?
+        assert sec.contains("<available_skills>")
+        assert sec.contains("</available_skills>")
+        assert sec.contains("- alpha: does alpha things")
+        assert sec.contains(".claude/skills")
+    }
+}

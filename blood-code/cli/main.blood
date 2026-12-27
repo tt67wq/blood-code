@@ -129,10 +129,13 @@ fn stdout_turn(mut t: Turn, mut messages: Vec<gateway.ChatMessage>) -> u8
     return round_status(out.hit_limit, out.done)
 }
 
-/// System prompt plus the best-effort runtime turn context.
+/// System prompt plus the best-effort runtime turn context (and T-29 skill catalog).
 fn system_prompt() -> str needs { std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Fs } {
-    let ctx = turn_context(std.sys.Env.var("PWD") ?? "", os_name(), today_utc(), git_branch())
-    return "${SYSTEM_PROMPT}${ctx}"
+    let cwd = std.sys.Env.var("PWD") ?? ""
+    let ctx = turn_context(cwd, os_name(), today_utc(), git_branch())
+    let home = std.sys.Env.var_non_empty("HOME") ?? ""
+    let skills = try { skills_prompt_section(home, cwd)? } catch { _ => "" }
+    return "${SYSTEM_PROMPT}${ctx}${skills}"
 }
 
 /// Compaction budget: env override (e2e parameter injection) or the default.
