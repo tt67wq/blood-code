@@ -947,7 +947,7 @@ test "engine: success between failures resets nothing but never counts; differen
         let src = std.tasks.CancelSource.new()
         defer src.close()
         scope {
-            let server = fork { fake_gateway(port, replies.view_of(), src.token())? }
+            let server = fork { fake_gateway(port, replies, src.token())? }
             try {
                 let t = t0
                 let events = Vec.new<str>()
