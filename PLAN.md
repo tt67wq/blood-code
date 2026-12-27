@@ -117,6 +117,9 @@ T-36 /skills <name> 注入消息落盘（217 测试绿）：dispatch_slash 成�
 t.log.append_user(t.turn, msg)? 再 push 进 messages（写帧失败走 ? 上报、不注入不打印），
 修掉 T-32 未落盘 skill user 消息导致 covered_seq 首条失配返回 0 → 压缩失效；
 回归测试 4 条（落盘帧、checkpoint covers>0、resume 只出现一次、失败不注入）。
+T-37 压缩预算读 settings（226 测试绿）：config.Settings 增 auto_compact_tokens/percent（fx 口径：
+percent 10..80、tokens≥50k、非法回退 0）；compactor.compact_at_tokens(usable,percent,tokens) 纯函数
+（窗口未知回退 128_000）；budget_for_settings 接线 cli/main + cli/vt（env 覆盖仍优先）。
 wave-2 候选（自用撞到再做）：blobs 外置、二进制回放缓存、JSONL 治理、
 fx 31% 比例压缩策略对齐、网关 /models 能力查询。
 
