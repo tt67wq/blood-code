@@ -69,10 +69,19 @@ pub enum Ev {
     Delta { text: str },
     /// T-18 思考增量（暗色展示，不落盘）
     Thinking { text: str },
-    ToolStart { name: str, id: str },
-    ToolDone { id: str, result: str },
+    ToolStart { name: str, id: str, script: str = "" },
+    ToolDone { id: str, result: str, calls: Vec<NestedCall> = Vec.new(), ms: u64 = 0 },
     Compacted { summary: str },
     Warning { text: str },
+}
+
+/// T-33: one nested tool call inside a codemode script (PI-style call row).
+@derive(std.Eq, std.Show)
+pub struct NestedCall {
+    pub name: str,
+    pub args: str,
+    pub ok: bool,
+    pub ms: u64,
 }
 
 /// 历史消息镜像（cli 侧从 gateway.ChatMessage 转来，只留预填所需字段）。
@@ -182,8 +191,9 @@ pub struct Line {
 }
 
 /// 事件 → 追加式输出行（无光标回跳）。Delta 原文透传（收尾换行由前端补）；
-/// ToolStart 一行 ⚙；ToolDone 一行 ⚙ + 结果首行预览；Compacted 一行提示；
-/// Warning 一行 stderr。
+/// T-33: codemode 工具调用按 PI 风格出卡片——ToolStart 出头部 + 脚本源码预览
+/// （至多 10 行），ToolDone 出嵌套调用行（✓/✗ 名称 参数 耗时）+ 输出预览
+/// （至多 5 行）+ Took 耗时；Compacted 一行提示；Warning 一行 stderr。
 pub fn event_lines(ev: view Ev) -> Vec<Line> {
     let out = Vec.new<Line>()
     match ev {
@@ -195,15 +205,52 @@ pub fn event_lines(ev: view Ev) -> Vec<Line> {
                 out.push(Line { text: "\u{1b}[2m${text}\u{1b}[0m", err: false })
             }
         },
-        .ToolStart { name, .. } => out.push(Line { text: "⚙ ${name} …\n", err: false }),
-        .ToolDone { result, .. } => {
-            let first = first_line(result)
-            out.push(Line { text: "⚙ codemode ✓ ${preview(first, 80)}\n", err: false })
+        .ToolStart { name, script, .. } => {
+            out.push(Line { text: "${name}\n", err: false })
+            if !script.is_empty() {
+                let lines = script.lines()
+                let shown = if lines.len() > CODE_PREVIEW_LINES { CODE_PREVIEW_LINES } else { lines.len() }
+                for i in 0..shown {
+                    out.push(Line { text: "  ${lines[i]}\n", err: false })
+                }
+                if lines.len() > shown {
+                    out.push(Line { text: "  … (${lines.len() - shown} more lines)\n", err: false })
+                }
+            }
+        },
+        .ToolDone { result, calls, ms, .. } => {
+            for c in calls {
+                let mark = if c.ok { "✓" } else { "✗" }
+                out.push(Line { text: "  ${mark} ${c.name} ${preview(c.args, 60)} ${format_ms(c.ms)}\n", err: false })
+            }
+            let body = if result == "(script ran ok; no text() output)" { "" } else { result }
+            if !body.is_empty() {
+                let lines = body.lines()
+                let shown = if lines.len() > OUTPUT_PREVIEW_LINES { OUTPUT_PREVIEW_LINES } else { lines.len() }
+                for i in 0..shown {
+                    out.push(Line { text: "  ${lines[i]}\n", err: false })
+                }
+                if lines.len() > shown {
+                    out.push(Line { text: "  … (${lines.len() - shown} more lines)\n", err: false })
+                }
+            }
+            out.push(Line { text: "  Took ${format_ms(ms)}\n", err: false })
         },
         .Compacted { .. } => out.push(Line { text: "· context compacted (history summarized)\n", err: false }),
         .Warning { text } => out.push(Line { text: "${text}\n", err: true }),
     }
     return out
+}
+
+/// T-33 预览行数上限（PI 参考同值）。
+const CODE_PREVIEW_LINES: u64 = 10
+const OUTPUT_PREVIEW_LINES: u64 = 5
+
+/// T-33: 毫秒 → "12ms" / "0.1s"（PI formatDuration 同口径）。
+fn format_ms(ms: u64) -> str {
+    if ms < 1000 { return "${ms}ms" }
+    let tenths = (ms + 50) / 100
+    return "${tenths / 10}.${tenths % 10}s"
 }
 
 /// resume 预填行：摘要行 + 历史 user/assistant 行（工具帧/空 assistant 不上屏）。

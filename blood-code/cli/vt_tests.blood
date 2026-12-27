@@ -42,8 +42,8 @@ test "vt wiring: non-tty stdin refuses interactive (usage), tty gate reads Stdio
 test "vt wiring: ev_of maps all five TurnEvent shapes to vt.Ev" {
     let d = ev_of(TurnEvent.Delta { text: "流式" })
     assert d is vt.Ev.Delta { text } && text == "流式"
-    let s = ev_of(TurnEvent.ToolStart { name: "codemode", id: "c1" })
-    assert s is vt.Ev.ToolStart { name, id } && name == "codemode" && id == "c1"
+    let s = ev_of(TurnEvent.ToolStart { name: "codemode", id: "c1", script: "x" })
+    assert s is vt.Ev.ToolStart { name, id, script } && name == "codemode" && id == "c1" && script == "x"
     let t = ev_of(TurnEvent.ToolDone { id: "c1", result: "ok" })
     assert t is vt.Ev.ToolDone { id, result } && id == "c1" && result == "ok"
     let c = ev_of(TurnEvent.Compacted { summary: "摘要" })
@@ -127,8 +127,9 @@ test "vt wiring: real engine turn streams append-only lines + status into Stdio"
                 let out = std.sys.Stdio.Capture.stdout_text()?
                 // user 行普通打印（进 scrollback），⚙ 两行，流式正文，收尾状态行
                 assert out.contains("you: 跑个工具\n")
-                assert out.contains("⚙ codemode …\n")
-                assert out.contains("⚙ codemode ✓ vt-e2e-ok\n")
+                assert out.contains("codemode\n")
+                assert out.contains("  vt-e2e-ok\n")
+                assert out.contains("  Took ")
                 assert out.contains("最终回答\n")
                 assert out.contains("[blood-code] context ")
                 // settings_for 无 context_window（0）→ 回退分母=budget（现行为）

@@ -100,19 +100,49 @@ test "vt: event_lines maps all five events append-only" {
     assert d[0] == Line { text: "流式", err: false }
     let s = event_lines(Ev.ToolStart { name: "codemode", id: "c1" })
     assert s.len() == 1
-    assert s[0].text == "⚙ codemode …\n" && !s[0].err
+    assert s[0].text == "codemode\n" && !s[0].err
     let t = event_lines(Ev.ToolDone { id: "c1", result: "ok" })
-    assert t.len() == 1
-    assert t[0].text == "⚙ codemode ✓ ok\n" && !t[0].err
-    // 多行工具结果只取首行预览
+    assert t.len() == 2
+    assert t[0].text == "  ok\n" && !t[0].err
+    assert t[1].text == "  Took 0ms\n"
+    // 多行工具结果只取前 5 行预览 + 省略提示
     let tm = event_lines(Ev.ToolDone { id: "c2", result: "first\nsecond" })
-    assert tm[0].text == "⚙ codemode ✓ first\n"
+    assert tm.len() == 3
+    assert tm[0].text == "  first\n" && tm[1].text == "  second\n"
     let c = event_lines(Ev.Compacted { summary: "摘要文本" })
     assert c.len() == 1
     assert c[0].text.contains("compacted") && !c[0].err
     let w = event_lines(Ev.Warning { text: "warning: x" })
     assert w.len() == 1
     assert w[0] == Line { text: "warning: x\n", err: true }
+}
+
+test "vt t33: codemode card shows script preview, nested calls and Took" {
+    let s = event_lines(Ev.ToolStart { name: "codemode", id: "c1", script: "local a = 1\nreturn a" })
+    assert s.len() == 3
+    assert s[0].text == "codemode\n"
+    assert s[1].text == "  local a = 1\n"
+    assert s[2].text == "  return a\n"
+    // 超过 10 行折叠成提示
+    let long = std.text.repeat("x\n", 12)
+    let sl = event_lines(Ev.ToolStart { name: "codemode", id: "c2", script: long })
+    assert sl.len() == 12
+    assert sl[11].text == "  … (2 more lines)\n"
+    // 嵌套调用行 + 输出预览 + Took
+    let calls = Vec.new<NestedCall>()
+    calls.push(NestedCall { name: "read_file", args: "{\"path\":\"a.md\"}", ok: true, ms: 3 })
+    let t = event_lines(Ev.ToolDone { id: "c1", result: "out", calls: calls, ms: 120 })
+    assert t.len() == 3
+    assert t[0].text == "  ✓ read_file {\"path\":\"a.md\"} 3ms\n"
+    assert t[1].text == "  out\n"
+    assert t[2].text == "  Took 120ms\n"
+    // 失败嵌套调用 ✗；>=1s 显示秒
+    let bad = Vec.new<NestedCall>()
+    bad.push(NestedCall { name: "run_command", args: "{}", ok: false, ms: 1234 })
+    let tb = event_lines(Ev.ToolDone { id: "c2", result: "(script ran ok; no text() output)", calls: bad, ms: 1234 })
+    assert tb.len() == 2
+    assert tb[0].text == "  ✗ run_command {} 1.2s\n"
+    assert tb[1].text == "  Took 1.2s\n"
 }
 
 test "vt: prefill_lines prints summary + user/assistant rows, skips tools" {

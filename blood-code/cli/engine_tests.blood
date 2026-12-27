@@ -84,8 +84,8 @@ fn event_line(ev: view TurnEvent) -> str {
     return match ev {
         .Delta { text } => "D:${text}",
         .Thinking { text } => "K:${text}",
-        .ToolStart { name, id } => "S:${name}:${id}",
-        .ToolDone { id, result } => "T:${id}:${result}",
+        .ToolStart { name, id, .. } => "S:${name}:${id}",
+        .ToolDone { id, result, .. } => "T:${id}:${result}",
         .Compacted { summary } => "C:${summary}",
         .Warning { text } => "W:${text}",
     }
@@ -1231,6 +1231,49 @@ test "engine: cancel during a busy script interrupts it; clean stop, no second r
                 assert frames.len() == 5
                 assert frames[3].item_type == "tool_result"
                 assert frames[3].text.contains("interrupted")
+            } catch { e => { src.cancel(); fail e } }
+        }
+    }
+}
+
+
+test "engine t33: ToolStart carries script, ToolDone records nested calls and ms" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+        let port: u16 = 39879
+        let lua_src = "local r = tools.call(\"glob_files\", { pattern = \"*.md\" })\ntext(r)"
+        let args_obj = "{\"script\":${std.json.encode(lua_src)}}"
+        let replies = [
+            sse_reply([tool_chunk("call_t33", args_obj), finish_chunk()], true),
+            sse_reply([delta_chunk("收到")], true),
+        ]
+        let td = std.r#test.TempDir.with_prefix("t33e")?
+        defer td.close()?
+        let dir = td.join("e33")?
+        let t0 = turn_with_log(dir, "e33")?
+        let src = std.tasks.CancelSource.new()
+        defer src.close()
+        scope {
+            let server = fork { fake_gateway(port, replies, src.token())? }
+            try {
+                let t = t0
+                let scripts = Vec.new<str>()
+                let done_calls = Vec.new<u64>()
+                let outcome: Option<TurnOutcome> = try run_turn(settings_for(port), mut t, mut base_messages(), 128_000, .None, { ev => {
+                    match ev {
+                        .ToolStart { script, .. } => scripts.push(script.clone()),
+                        .ToolDone { calls, .. } => done_calls.push(calls.len()),
+                        _ => (),
+                    }
+                } })
+                src.cancel()
+                let poke: Option<std.os.Fd> = try { .Some(std.sys.Net.connect(.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f00_0001 }, port: port }, .None)?) } catch { std.sys.IoError { .. } => .None }
+                match poke { .Some(pfd) => std.sys.Net.close_quiet(move pfd), .None => () }
+                let served = server.join()?
+                let .Some(out) = outcome else { fail std.sys.IoError { path: "run_turn failed", kind: .Other { code: 1 } } }
+                assert served == 2
+                assert out.final_text == "收到"
+                assert scripts.len() == 1
+                assert scripts[0] == lua_src
             } catch { e => { src.cancel(); fail e } }
         }
     }

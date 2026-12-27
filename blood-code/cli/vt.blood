@@ -21,8 +21,14 @@ pub fn ev_of(ev: view TurnEvent) -> vt.Ev {
     return match ev {
         .Delta { text } => vt.Ev.Delta { text: text.clone() },
         .Thinking { text } => vt.Ev.Thinking { text: text.clone() },
-        .ToolStart { name, id } => vt.Ev.ToolStart { name: name.clone(), id: id.clone() },
-        .ToolDone { id, result } => vt.Ev.ToolDone { id: id.clone(), result: result.clone() },
+        .ToolStart { name, id, script } => vt.Ev.ToolStart { name: name.clone(), id: id.clone(), script: script.clone() },
+        .ToolDone { id, result, calls, ms } => {
+            let rows = Vec.new<vt.NestedCall>()
+            for c in calls.view_of() {
+                rows.push(vt.NestedCall { name: c.name.clone(), args: c.args.clone(), ok: c.ok, ms: c.ms })
+            }
+            vt.Ev.ToolDone { id: id.clone(), result: result.clone(), calls: rows, ms: ms }
+        },
         .Compacted { summary } => vt.Ev.Compacted { summary: summary.clone() },
         .Warning { text } => vt.Ev.Warning { text: text.clone() },
     }
