@@ -390,6 +390,21 @@ pub fn dispatch_slash(s: Slash, mut t: Turn, mut messages: Vec<gateway.ChatMessa
                 out.line("resume with: blood-code --resume ${t.id}")
                 return out
             }
+            if s.name == "skills" {
+                // T-30: 列出 4 个根下发现的 skill（name + description），无则一行提示
+                let cwd = std.sys.Env.var("PWD") ?? ""
+                let found = discover_skills(t.home, cwd)?
+                if found.len() == 0u64 {
+                    out.line("no skills found (checked .claude/skills, .agents/skills, ~/.claude/skills, ~/.agents/skills)")
+                    return out
+                }
+                out.line("skills (${found.len()}):")
+                for sk in found.view_of() {
+                    let desc = if sk.description.is_empty() { "(no description)" } else { sk.description }
+                    out.line("  ${sk.name}: ${desc}")
+                }
+                return out
+            }
             return out
         },
         .Clear => {

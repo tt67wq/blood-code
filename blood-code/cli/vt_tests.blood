@@ -719,3 +719,48 @@ test "vt t27b slash: /compact failure emits warning and keeps full history" {
         }
     }
 }
+
+
+test "vt t30 slash: /skills lists discovered skills and never reaches the engine" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+      provide { std.sys.Stdio.Capture } {
+        let td = std.r#test.TempDir.with_prefix("t30s")?
+        defer td.close()?
+        let home = td.path()
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("PWD", "/ws"), ("HOME", home.clone())])?) } {
+            let skdir = "${home}/.claude/skills/alpha"
+            std.sys.Fs.make_dir_all(skdir.clone())?
+            std.sys.write_text("${skdir}/SKILL.md", "---\nname: alpha\ndescription: does alpha things\n---\n")?
+            let dir = td.join("s1")?
+            let t0 = slash_turn_for(dir, "sid-skills", "fake-model")?
+            let t = Turn { msg: "", settings: t0.settings, home: home.clone(), id: t0.id, dir: t0.dir, log: t0.log }
+            let messages = slash_messages()
+            let next = submit_slash_or_text("/skills", mut t, mut messages, 128_000, true)?
+            assert next is .Handled
+            let out = std.sys.Stdio.Capture.stdout_text()?
+            assert out.contains("skills (1):")
+            assert out.contains("alpha: does alpha things")
+            assert messages.len() == 1
+        }
+      }
+    }
+}
+
+test "vt t30 slash: /skills with no skills prints a friendly line" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+      provide { std.sys.Stdio.Capture } {
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("PWD", "/ws"), ("HOME", "/home")])?) } {
+            let td = std.r#test.TempDir.with_prefix("t30z")?
+            defer td.close()?
+            let dir = td.join("s1")?
+            let t = slash_turn_for(dir, "sid-noskills", "fake-model")?
+            let messages = slash_messages()
+            let next = submit_slash_or_text("/skills", mut t, mut messages, 128_000, true)?
+            assert next is .Handled
+            let out = std.sys.Stdio.Capture.stdout_text()?
+            assert out.contains("no skills found")
+            assert messages.len() == 1
+        }
+      }
+    }
+}

@@ -68,7 +68,7 @@ test "slash classify_action help returns the help lines" {
         return
     }
     let want = cli.help_lines()
-    assert want.len() == 9
+    assert want.len() == 10
     assert lines.len() == want.len()
     for i in 0..lines.len() {
         assert lines[i] == want[i]
@@ -109,7 +109,7 @@ test "slash classify_action unknown command yields one guidance line" {
 
 test "slash help_lines lists fx commands in fx order with padded columns" {
     let lines = cli.help_lines()
-    let cmds = ["/help", "/clear", "/new", "/reset", "/resume", "/status", "/effort [level]", "/compact", "/quit"]
+    let cmds = ["/help", "/clear", "/new", "/reset", "/resume", "/status", "/effort [level]", "/skills", "/compact", "/quit"]
     let descs = [
         "show available slash commands",
         "start a fresh conversation while keeping managed processes",
@@ -118,6 +118,7 @@ test "slash help_lines lists fx commands in fx order with padded columns" {
         "resume a saved session",
         "show runtime configuration and the session ID",
         "choose the reasoning effort for the current model",
+        "list available skills",
         "summarize context into a fresh window",
         "exit the interactive shell",
     ]
@@ -199,4 +200,26 @@ test "slash complete_command leaves non-commands and no-match untouched" {
     assert cli.complete_command("/effort ", 0) == ""
     // 无匹配前缀：不补全
     assert cli.complete_command("/zzz", 0) == ""
+}
+
+// ---- T-30: /skills slash command ----
+
+test "slash classify_action routes skills to Output stub and completes /skills" {
+    let action = cli.classify_action(cli.Slash { name: "skills", payload: "" })
+    let .Output { lines } = action else {
+        assert false
+        return
+    }
+    assert lines.len() == 0
+    assert cli.complete_command("/ski", 0) == "/skills"
+    assert cli.complete_count("/skills") == 1
+}
+
+test "slash help_lines includes the skills command" {
+    let lines = cli.help_lines()
+    let hit = false
+    for l in lines.view_of() {
+        if l.starts_with("/skills") { hit = true }
+    }
+    assert hit
 }

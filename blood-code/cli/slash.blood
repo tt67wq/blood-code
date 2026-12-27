@@ -78,6 +78,7 @@ pub fn help_lines() -> Vec<str> {
     out.push(help_line("/resume", "resume a saved session"))
     out.push(help_line("/status", "show runtime configuration and the session ID"))
     out.push(help_line("/effort [level]", "choose the reasoning effort for the current model"))
+    out.push(help_line("/skills", "list available skills"))
     out.push(help_line("/compact", "summarize context into a fresh window"))
     out.push(help_line("/quit", "exit the interactive shell"))
     return out
@@ -106,7 +107,7 @@ pub fn classify_action(s: Slash) -> Action {
         return Action.Output { lines: help_lines() }
     }
     // status / effort / resume 的行由 T-27b 填；分类层不校验 payload
-    if s.name == "status" || s.name == "effort" || s.name == "resume" {
+    if s.name == "status" || s.name == "effort" || s.name == "resume" || s.name == "skills" {
         let lines = Vec.new<str>()
         return Action.Output { lines: lines }
     }
@@ -139,6 +140,7 @@ pub fn completable_commands() -> Vec<(str, bool)> {
     out.push(("help", false))
     out.push(("status", false))
     out.push(("effort", true))
+    out.push(("skills", false))
     out.push(("compact", false))
     out.push(("clear", false))
     out.push(("reset", false))
