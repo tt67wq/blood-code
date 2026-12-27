@@ -1196,3 +1196,28 @@ test "vt t38 wiring: /reset drops the measured count, /status falls back to esti
         }
     }
 }
+
+// ---- T-40: 退出时打印 resume 提示（session id） ----
+
+
+test "vt t40 exit_notice: fx-style Continue session line names the session id" {
+    assert cli.exit_notice("abc123") == "Continue session with: blood-code --resume abc123\n"
+}
+
+test "vt t40 cooked loop prints the resume notice on quit" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+        provide { std.sys.Stdio.Capture } {
+            std.sys.Stdio.Capture.set_tty(true)
+            let td = std.r#test.TempDir.with_prefix("t40q")?
+            defer td.close()?
+            let dir = td.join("q1")?
+            let t = slash_turn_for(dir, "sid-t40quit", "fake-model")?
+            let messages = slash_messages()
+            std.sys.Stdio.Capture.feed_text("/quit\n")
+            let code = vt_run_cooked(mut t, mut messages, 128_000, mut VtContext {})?
+            assert code == 0
+            let out = std.sys.Stdio.Capture.stdout_text()?
+            assert out.contains("Continue session with: blood-code --resume sid-t40quit\n")
+        }
+    }
+}

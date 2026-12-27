@@ -95,6 +95,7 @@ T-31..T-38（全绿，当前 240）：
 收官门（未过）：双版本跑同一任务集，行为一致后 Blood 版转正。
 wave-2 候选（自用撞到再做）：blobs 外置、二进制回放缓存、JSONL 治理、
 fx 31% 比例压缩策略对齐、网关 /models 能力查询。
+bug（open）：ISSUE-2 resume 回放历史时 Markdown 渲染丢失（prefill_lines 原文透传，未走 MarkdownStream）。
 
 提示词骨架（已实现于 cli/prompt.blood，五段：身份/唯一工具 codemode/沙箱规则/行为纪律/回复格式）。
 

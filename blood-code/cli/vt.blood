@@ -549,6 +549,11 @@ pub fn submit_slash_or_text(text: str, mut t: Turn, mut messages: Vec<gateway.Ch
 /// 模式配对：raw 成功时全程 raw 一次进/出（回合不再二次 enter）；
 /// cooked fallback 时回合临时 enter/finish（T-16 原样）。
 /// 提交点是内联单点闭包——std.mem.Arena 不能被非内联闭包参数捕获。
+/// T-40: 退出时打印的 resume 提示（fx 口径 `Continue session with: fx --resume <id>`）。
+pub fn exit_notice(id: str) -> str {
+    return "Continue session with: blood-code --resume ${id}\n"
+}
+
 fn vt_run(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64) -> u8
     needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, std.sys.Random, lua.LuaC, std.Unsafe, std.mem.Arena, std.os.Libc, std.tasks.Tasks, std.sys.ProcSys }
     fails { std.sys.IoError, std.Malformed }
@@ -559,6 +564,8 @@ fn vt_run(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64) -> u
     if input_mode(entered) == "raw" {
         let code = vt_run_raw(mut t, mut messages, budget, mut ctx)?
         let _ = std.os.term_exit_finish_for(1, 1)
+        // T-40: 退出提示要在终端回到 cooked 之后打（raw 下 \n 不回车）
+        std.sys.Stdio.write_out(std.bytes.of_str(exit_notice(t.id)).view_of())?
         return code
     }
     return vt_run_cooked(mut t, mut messages, budget, mut ctx)?
@@ -720,7 +727,9 @@ fn vt_run_cooked(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u6
     fails { std.sys.IoError, std.Malformed }
 {
     let pending = std.bytes.Bytes.new()
+    let quitting = false
     loop {
+        if quitting { break }
         std.sys.Stdio.write_out(b"> ")?
         loop {
             let line = take_line(mut pending)
@@ -734,17 +743,18 @@ fn vt_run_cooked(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u6
                                     let _ = run_turn_raw(mut t, mut messages, budget, input, mut pending, mut ctx)?
                                 },
                                 .Handled => (),
-                                .Quit => return 0,
+                                .Quit => quitting = true,
                             }
                         },
                         .Ignore => (),
-                        .Quit => return 0,
-                        .Eof => return 0,
+                        .Quit => quitting = true,
+                        .Eof => quitting = true,
                     }
                     break
                 },
                 .None => (),
             }
+            if quitting { break }
             let n = std.sys.Stdio.read_in(mut pending)?
             if n == 0 {
                 if pending.len() > 0 {
@@ -757,10 +767,14 @@ fn vt_run_cooked(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u6
                         }
                     }
                 }
-                return 0
+                quitting = true
+                break
             }
         }
     }
+    // T-40: cooked 路径退出也打印 resume 提示（vt_run 的 raw 路径另打）
+    std.sys.Stdio.write_out(std.bytes.of_str(exit_notice(t.id)).view_of())?
+    return 0
 }
 
 /// 全程 raw 下的一个回合：不再 enter/finish（外层 vt_run 已持有 raw），
