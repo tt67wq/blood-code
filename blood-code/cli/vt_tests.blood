@@ -375,3 +375,344 @@ test "vt t24 wiring: scan_quit treats a lone ESC byte as interrupt, keeps ESC se
     assert !scan_quit(mut seq)
     assert seq.to_str()? == "\x1b[A"
 }
+// ---- T-27b: VT slash commands 接线（红阶段先行）----
+// 提交点 slash 拦截：parse_slash → dispatch_slash / submit_slash_or_text；
+// 本地执行，绝不进引擎回合（session 日志帧数不变作证）。
+
+fn slash_turn_for(dir: str, id: str, model: str) -> Turn needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(dir)?
+    let log = session.Log.create(dir, id, "/ws")?
+    let settings = config.Settings { provider: "magpie", base_url: "http://127.0.0.1:1/v1", model: model.clone() }
+    return Turn { msg: "", settings: settings, home: "/home", id: id.clone(), dir: dir.clone(), log: log }
+}
+
+fn slash_messages() -> Vec<gateway.ChatMessage> {
+    let m = Vec.new<gateway.ChatMessage>()
+    m.push(gateway.ChatMessage { role: "system", content: "sys" })
+    return m
+}
+
+fn slash_req(line: str) -> Slash {
+    match parse_slash(line) {
+        .Some(s) => return s,
+        .None => return Slash { name: "__none__", payload: "" },
+    }
+}
+
+fn slash_text(out: SlashOutcome) -> str {
+    let text = ""
+    for l in out.lines.view_of() {
+        text.push_str(l.text)
+    }
+    return text
+}
+
+fn slash_efforts() -> Map<str, str> {
+    let m = Map.new<str, str>()
+    m.insert("high", "high")
+    m.insert("low", "low")
+    m.insert("xhigh", "xhigh")
+    return m
+}
+
+test "vt t27b slash: /help prints the help table to raw output and leaves the engine idle" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+        provide { std.sys.Stdio.Capture } {
+            let td = std.r#test.TempDir.with_prefix("t27bh")?
+            defer td.close()?
+            let dir = td.join("h1")?
+            let t = slash_turn_for(dir, "sid-help", "fake-model")?
+            let messages = slash_messages()
+            let before = session.replay("${t.dir}/log.jsonl")?
+            let next = submit_slash_or_text("/help", mut t, mut messages, 128_000, true)?
+            assert next is .Handled
+            let out = std.sys.Stdio.Capture.stdout_text()?
+            assert out.contains("/help")
+            assert out.contains("\r\n")
+            assert messages.len() == 1
+            let after = session.replay("${t.dir}/log.jsonl")?
+            assert after.len() == before.len()
+            let err = std.sys.Stdio.Capture.stderr_text()?
+            assert err.is_empty()
+        }
+    }
+}
+
+test "vt t27b slash: /status reports session id, model, provider, effort and context budget" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+        provide { std.sys.Stdio.Capture } {
+            let td = std.r#test.TempDir.with_prefix("t27bs")?
+            defer td.close()?
+            let dir = td.join("s1")?
+            let t0 = slash_turn_for(dir, "sid-status-7", "dewu/status-model")?
+            let settings = config.Settings { provider: "magpie", base_url: "http://127.0.0.1:1/v1", model: "dewu/status-model", efforts: slash_efforts(), effort: "high", context_window: 1_000_000 }
+            let t = Turn { msg: "", settings: settings, home: t0.home, id: t0.id, dir: t0.dir, log: t0.log }
+            let messages = slash_messages()
+            messages.push(gateway.ChatMessage { role: "user", content: "hi" })
+            let next = submit_slash_or_text("/status", mut t, mut messages, 128_000, false)?
+            assert next is .Handled
+            let out = std.sys.Stdio.Capture.stdout_text()?
+            assert out.contains("sid-status-7")
+            assert out.contains("dewu/status-model")
+            assert out.contains("magpie")
+            assert out.contains("effort: high")
+            assert out.contains("context:")
+            assert out.contains("1 used")
+            assert out.contains("1000000")
+            assert out.contains("128000")
+        }
+    }
+}
+
+test "vt t27b slash: unknown /zzz prints unknown and never reaches engine; plain text routes to engine" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+        provide { std.sys.Stdio.Capture } {
+            let td = std.r#test.TempDir.with_prefix("t27bu")?
+            defer td.close()?
+            let dir = td.join("u1")?
+            let t = slash_turn_for(dir, "sid-unknown", "fake-model")?
+            let messages = slash_messages()
+            let plain = submit_slash_or_text("hello /help", mut t, mut messages, 128_000, false)?
+            assert plain is .Engine { text } && text == "hello /help"
+            let out0 = std.sys.Stdio.Capture.stdout_text()?
+            assert out0.is_empty()
+            let slash = submit_slash_or_text("/", mut t, mut messages, 128_000, false)?
+            assert slash is .Engine { text } && text == "/"
+            let before = session.replay("${t.dir}/log.jsonl")?
+            let next = submit_slash_or_text("/zzz", mut t, mut messages, 128_000, false)?
+            assert next is .Handled
+            let out = std.sys.Stdio.Capture.stdout_text()?
+            assert out.contains("unknown command /zzz; try /help")
+            assert messages.len() == 1
+            let after = session.replay("${t.dir}/log.jsonl")?
+            assert after.len() == before.len()
+        }
+    }
+}
+
+test "vt t27b slash: /quit, /exit and /clear clear the screen; quit requests loop exit" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+        provide { std.sys.Stdio.Capture } {
+            let td = std.r#test.TempDir.with_prefix("t27bq")?
+            defer td.close()?
+            let dir = td.join("q1")?
+            let t = slash_turn_for(dir, "sid-quit", "fake-model")?
+            let messages = slash_messages()
+            let next = submit_slash_or_text("/quit", mut t, mut messages, 128_000, true)?
+            assert next is .Quit
+            let out = std.sys.Stdio.Capture.stdout_text()?
+            assert out.contains("\u{1b}[2J\u{1b}[H")
+        }
+        provide { std.sys.Stdio.Capture } {
+            let td = std.r#test.TempDir.with_prefix("t27bq2")?
+            defer td.close()?
+            let dir = td.join("q2")?
+            let t = slash_turn_for(dir, "sid-exit", "fake-model")?
+            let messages = slash_messages()
+            let next = submit_slash_or_text("/exit", mut t, mut messages, 128_000, false)?
+            assert next is .Quit
+            let out = std.sys.Stdio.Capture.stdout_text()?
+            assert out.contains("\u{1b}[2J\u{1b}[H")
+        }
+        provide { std.sys.Stdio.Capture } {
+            let td = std.r#test.TempDir.with_prefix("t27bq3")?
+            defer td.close()?
+            let dir = td.join("q3")?
+            let t = slash_turn_for(dir, "sid-clear", "fake-model")?
+            let messages = slash_messages()
+            let next = submit_slash_or_text("/clear", mut t, mut messages, 128_000, true)?
+            assert next is .Handled
+            let out = std.sys.Stdio.Capture.stdout_text()?
+            assert out.contains("\u{1b}[2J\u{1b}[H")
+        }
+    }
+}
+
+test "vt t27b slash: /effort high sets wire effort; unknown level errors and keeps previous" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+        provide { std.sys.Stdio.Capture } {
+            let td = std.r#test.TempDir.with_prefix("t27be")?
+            defer td.close()?
+            let dir = td.join("e1")?
+            let t0 = slash_turn_for(dir, "sid-effort", "fake-model")?
+            let settings = config.Settings { provider: "magpie", base_url: "http://127.0.0.1:1/v1", model: "fake-model", efforts: slash_efforts(), effort: "" }
+            let t = Turn { msg: "", settings: settings, home: t0.home, id: t0.id, dir: t0.dir, log: t0.log }
+            let messages = slash_messages()
+            let out1 = dispatch_slash(slash_req("/effort high"), mut t, mut messages, 128_000)?
+            assert slash_text(out1).contains("effort set to high")
+            assert t.settings.effort == "high"
+            let out2 = dispatch_slash(slash_req("/effort turbo"), mut t, mut messages, 128_000)?
+            let txt2 = slash_text(out2)
+            assert txt2.contains("unknown effort level turbo; available: high, low, xhigh")
+            assert t.settings.effort == "high"
+            let out3 = dispatch_slash(slash_req("/effort"), mut t, mut messages, 128_000)?
+            let txt3 = slash_text(out3)
+            assert txt3.contains("current effort: high")
+            assert txt3.contains("high") && txt3.contains("low") && txt3.contains("xhigh")
+        }
+    }
+}
+
+test "vt t27b slash: /reset keeps only the system message and preserves the session log" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+        provide { std.sys.Stdio.Capture } {
+            let td = std.r#test.TempDir.with_prefix("t27br")?
+            defer td.close()?
+            let dir = td.join("r1")?
+            let t = slash_turn_for(dir, "sid-reset", "fake-model")?
+            let messages = slash_messages()
+            messages.push(gateway.ChatMessage { role: "user", content: "u1" })
+            messages.push(gateway.ChatMessage { role: "assistant", content: "a1" })
+            let before = session.replay("${t.dir}/log.jsonl")?
+            let out = dispatch_slash(slash_req("/reset"), mut t, mut messages, 128_000)?
+            assert slash_text(out).contains("context reset")
+            assert messages.len() == 1
+            assert messages[0].role == "system" && messages[0].content == "sys"
+            let after = session.replay("${t.dir}/log.jsonl")?
+            assert after.len() == before.len()
+        }
+    }
+}
+
+test "vt t27b slash: /new opens a new session log; /resume prints id and resume hint" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+        provide { std.sys.Stdio.Capture } {
+            let td = std.r#test.TempDir.with_prefix("t27bn")?
+            defer td.close()?
+            let home = td.join("home")?
+            let old_dir = td.join("old")?
+            let t0 = slash_turn_for(old_dir, "old-session", "fake-model")?
+            let before = session.replay("${old_dir}/log.jsonl")?
+            let settings = config.Settings { provider: "magpie", base_url: "http://127.0.0.1:1/v1", model: "fake-model" }
+            let t = Turn { msg: "", settings: settings, home: home.clone(), id: t0.id, dir: t0.dir, log: t0.log }
+            let messages = slash_messages()
+            messages.push(gateway.ChatMessage { role: "user", content: "hi" })
+            let out = dispatch_slash(slash_req("/new"), mut t, mut messages, 128_000)?
+            let txt = slash_text(out)
+            assert t.id != "old-session"
+            assert t.dir == "${sessions_dir(t.home)}/${t.id}"
+            assert txt.contains("new session ${t.id}")
+            assert messages.len() == 1
+            assert messages[0].role == "system"
+            assert !messages[0].content.is_empty()
+            assert std.sys.Fs.exists("${t.dir}/log.jsonl")?
+            let fresh = session.replay("${t.dir}/log.jsonl")?
+            assert fresh.len() == 1
+            assert fresh[0].kind == "session_created"
+            let old_after = session.replay("${old_dir}/log.jsonl")?
+            assert old_after.len() == before.len()
+            let out2 = dispatch_slash(slash_req("/resume"), mut t, mut messages, 128_000)?
+            let txt2 = slash_text(out2)
+            assert txt2.contains(t.id)
+            assert txt2.contains("blood-code --resume ${t.id}")
+        }
+    }
+}
+
+test "vt t27b slash: cooked loop executes slash locally and /quit exits 0" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+        provide { std.sys.Stdio.Capture } {
+            std.sys.Stdio.Capture.set_tty(true)
+            let td = std.r#test.TempDir.with_prefix("t27bcl")?
+            defer td.close()?
+            let dir = td.join("c1")?
+            let t = slash_turn_for(dir, "sid-cooked", "cooked-model")?
+            let messages = slash_messages()
+            let before = session.replay("${t.dir}/log.jsonl")?
+            std.sys.Stdio.Capture.feed_text("/help\n/status\n/zzz\n/quit\n")
+            let code = vt_run_cooked(mut t, mut messages, 128_000)?
+            assert code == 0
+            let out = std.sys.Stdio.Capture.stdout_text()?
+            assert out.contains("/help")
+            assert out.contains("sid-cooked")
+            assert out.contains("cooked-model")
+            assert out.contains("unknown command /zzz; try /help")
+            assert out.contains("> ")
+            let after = session.replay("${t.dir}/log.jsonl")?
+            assert after.len() == before.len()
+            assert messages.len() == 1
+        }
+    }
+}
+
+test "vt t27b slash: /compact forces summary, writes checkpoint and prints context compacted" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+        provide { std.sys.Stdio.Capture } {
+            let port: u16 = 39861
+            let replies = [sse_reply([delta_chunk("压缩摘要")], true)]
+            let td = std.r#test.TempDir.with_prefix("t27bk")?
+            defer td.close()?
+            let dir = td.join("k1")?
+            std.sys.Fs.make_dir_all(dir)?
+            let log = session.Log.create(dir, "k1", "/ws")?
+            log.append_user(1u64, "hello")?
+            log.append_assistant(1u64, "world")?
+            let t = Turn { msg: "", settings: settings_for(port), home: "/home", id: "k1", dir: dir, log: log }
+            let messages = Vec.new<gateway.ChatMessage>()
+            messages.push(gateway.ChatMessage { role: "system", content: "sys" })
+            messages.push(gateway.ChatMessage { role: "user", content: "hello" })
+            messages.push(gateway.ChatMessage { role: "assistant", content: "world" })
+            messages.push(gateway.ChatMessage { role: "user", content: "t" })
+            let src = std.tasks.CancelSource.new()
+            defer src.close()
+            scope {
+                let server = fork { fake_gateway(port, replies, src.token())? }
+                try {
+                    let out = dispatch_slash(slash_req("/compact"), mut t, mut messages, 4)?
+                    src.cancel()
+                    let served = server.join()?
+                    assert served == 1
+                    let txt = slash_text(out)
+                    assert txt.contains("context compacted")
+                    assert messages.len() == 3
+                    assert messages[1].role == "user"
+                    assert messages[1].content.contains("压缩摘要")
+                    assert messages[2].role == "user" && messages[2].content == "t"
+                    let frames = session.replay("${t.dir}/log.jsonl")?
+                    assert frames.len() == 4
+                    assert frames[3].item_type == "context_checkpoint"
+                    assert frames[3].covers_through_seq == 3u64
+                    assert frames[3].summary.contains("压缩摘要")
+                } catch { e => { src.cancel(); fail e } }
+            }
+        }
+    }
+}
+
+test "vt t27b slash: /compact failure emits warning and keeps full history" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+        provide { std.sys.Stdio.Capture } {
+            let port: u16 = 39862
+            let replies = ["HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"]
+            let td = std.r#test.TempDir.with_prefix("t27bkf")?
+            defer td.close()?
+            let dir = td.join("k2")?
+            std.sys.Fs.make_dir_all(dir)?
+            let log = session.Log.create(dir, "k2", "/ws")?
+            log.append_user(1u64, "hello")?
+            log.append_assistant(1u64, "world")?
+            let t = Turn { msg: "", settings: settings_for(port), home: "/home", id: "k2", dir: dir, log: log }
+            let messages = Vec.new<gateway.ChatMessage>()
+            messages.push(gateway.ChatMessage { role: "system", content: "sys" })
+            messages.push(gateway.ChatMessage { role: "user", content: "hello" })
+            messages.push(gateway.ChatMessage { role: "assistant", content: "world" })
+            messages.push(gateway.ChatMessage { role: "user", content: "t" })
+            let src = std.tasks.CancelSource.new()
+            defer src.close()
+            scope {
+                let server = fork { fake_gateway(port, replies, src.token())? }
+                try {
+                    let out = dispatch_slash(slash_req("/compact"), mut t, mut messages, 4)?
+                    src.cancel()
+                    let served = server.join()?
+                    assert served == 1
+                    let txt = slash_text(out)
+                    assert txt.contains("warning: compaction summary request failed")
+                    assert messages.len() == 4
+                    let frames = session.replay("${t.dir}/log.jsonl")?
+                    assert frames.len() == 3
+                } catch { e => { src.cancel(); fail e } }
+            }
+        }
+    }
+}
