@@ -1,0 +1,131 @@
+namespace cli
+
+/// 解析后的 slash 行：name = 斜杠后第一个词，payload = 其余 trim
+@derive(std.Eq, std.Show)
+pub struct Slash {
+    pub name: str,
+    pub payload: str,
+}
+
+/// 命令解析后的动作（无副作用，可单测）
+@derive(std.Eq, std.Show)
+pub enum Action {
+    /// 打印这些行，回提示符
+    Output { lines: Vec<str> },
+    /// 清屏
+    Clear,
+    /// 清空当前会话上下文（messages 只留 system），session 日志不删
+    Reset,
+    /// 新建会话：id 由调用方填（"" 占位），新日志由调用方建
+    New { id: str },
+    /// 立即压缩
+    Compact,
+    /// 退出进程
+    Quit,
+}
+
+/// line 以 '/' 开头且 name 非空 → Some(Slash)；否则 None（按普通文本处理）。
+/// 先把行 trim；'/' 后第一个词（到空格/tab 或行尾）为 name，其余 trim 为 payload。
+pub fn parse_slash(line: str) -> Option<Slash> {
+    let t = line.trim()
+    if !t.starts_with("/") {
+        return .None
+    }
+    let body = t[1..]
+    if body.is_empty() {
+        return .None
+    }
+    let cut = body.len()
+    loop (i: u64 = 0) {
+        if i >= body.len() { break }
+        let b = body.byte(i)
+        if b == ' ' || b == '\t' {
+            cut = i
+            break
+        }
+        continue(i + 1)
+    }
+    // "/" 或 "/ x"：斜杠后第一个词为空 → 不是命令
+    if cut == 0 {
+        return .None
+    }
+    let name = body[0..cut].clone()
+    let payload = body[cut..].trim().clone()
+    return .Some(Slash { name: name, payload: payload })
+}
+
+/// /help 输出行的命令列宽：最宽条目 "/effort [level]" 为 15 字节，
+/// 之后跟两个空格再接 description（对齐 fx 的 usage_width + 2 列布局）。
+const HELP_CMD_WIDTH: u64 = 15
+
+fn help_line(cmd: str, desc: str) -> str {
+    let line = cmd.clone()
+    while line.len() < HELP_CMD_WIDTH {
+        line.push(" ")
+    }
+    line.push("  ")
+    line.push(desc)
+    return line
+}
+
+/// /help 输出行（fx 命令清单，按 fx 顺序），每行 "<cmd padded>  <description>"
+pub fn help_lines() -> Vec<str> {
+    let out = Vec.new<str>()
+    out.push(help_line("/help", "show available slash commands"))
+    out.push(help_line("/clear", "start a fresh conversation while keeping managed processes"))
+    out.push(help_line("/new", "start a fresh session"))
+    out.push(help_line("/reset", "reset the current session context"))
+    out.push(help_line("/resume", "resume a saved session"))
+    out.push(help_line("/status", "show runtime configuration and the session ID"))
+    out.push(help_line("/effort [level]", "choose the reasoning effort for the current model"))
+    out.push(help_line("/compact", "summarize context into a fresh window"))
+    out.push(help_line("/quit", "exit the interactive shell"))
+    return out
+}
+
+/// /effort <level> 的校验：efforts 映射里有该 level → .Some(wire)（wire 是 settings 侧映射值）；
+/// 空 payload 或映射里没有 → .None
+pub fn resolve_effort(efforts: Map<str, str>, level: str) -> Option<str> {
+    let l = level.trim()
+    if l.is_empty() {
+        return .None
+    }
+    return efforts.lookup(l)
+}
+
+/// /effort 无参时列可选 level（排序稳定：字典序）
+pub fn effort_levels(efforts: Map<str, str>) -> Vec<str> {
+    let out = efforts.keys()
+    out.sort()
+    return out
+}
+
+/// 纯决策：slash 解析结果 → Action（不碰 IO，unknown → Output 一行 "unknown command /X; try /help"）
+pub fn classify_action(s: Slash) -> Action {
+    if s.name == "help" {
+        return Action.Output { lines: help_lines() }
+    }
+    // status / effort / resume 的行由 T-27b 填；分类层不校验 payload
+    if s.name == "status" || s.name == "effort" || s.name == "resume" {
+        let lines = Vec.new<str>()
+        return Action.Output { lines: lines }
+    }
+    if s.name == "compact" {
+        return Action.Compact
+    }
+    if s.name == "clear" {
+        return Action.Clear
+    }
+    if s.name == "reset" {
+        return Action.Reset
+    }
+    if s.name == "new" {
+        return Action.New { id: "" }
+    }
+    if s.name == "quit" || s.name == "exit" {
+        return Action.Quit
+    }
+    let lines = Vec.new<str>()
+    lines.push("unknown command /${s.name}; try /help")
+    return Action.Output { lines: lines }
+}
