@@ -98,6 +98,20 @@ wave-2 候选（自用撞到再做）：blobs 外置、二进制回放缓存、J
 fx 31% 比例压缩策略对齐、网关 /models 能力查询。
 bug（open）：ISSUE-2 resume 回放历史时 Markdown 渲染丢失（prefill_lines 原文透传，未走 MarkdownStream）。
 
+功能 plan（待排期）：
+- T-41 输入历史 Up/Down：输入栏按 Up/Down 翻查本会话 user 输入（含 slash 原文）。
+  - 落点：`vt/main.blood` `Edit` 加 `.HistPrev/.HistNext`（或 LineState.feed 出 `.Up/.Down`），`cli/vt.blood` raw 循环与 cooked 循环共用一份 ring（按提交顺序存，去重相邻重复；翻到最旧后 Up 不动，翻回最新后 Down 回到空行/草稿；切到 history 时保存当前草稿）。
+  - 只存本进程本次会话的 user 输入（不读磁盘历史，resume 不预载）；`/quit` 等不进入。Tab 补全与 history 互斥（编辑键入后退出 history 模式）。
+  - 键位确认：keys.blood 已有 `Key.Up/Down`；先确认 TextInputState 默认是否吃掉了 Up/Down（若已处理成移动光标需在 feed 前拦截）。
+  - 测试：vt 层 feed 喂 `\x1b[A`/`\x1b[B`；raw 循环 pty 实测 Up 回填、Down 还原草稿；cooked 同样有效。
+- T-43 输入栏 Cmd+V 粘贴图片（对齐 fx `/paste` + 粘贴图片附件）：
+  - fx 参照：macOS 用 `osascript` 取剪贴板 PNG（`the clipboard as «class PNGf»`）写临时 png → 生成 image attachment；只 macos 支持，其它平台报不支持。
+  - blood-code 形态：`VtContext` 或输入层加 `pending_images: Vec<str>`（临时 png 路径，放 `~/.blood-code/tmp/images/<id>.png` 或系统 temp）；
+    raw 循环检测 Cmd+V（CSI u 的 `61;9u`/mac 常见 `v`? 实际终端编码需实测：kitty keyboard protocol 下 Cmd+V = `[118;9u`，非 kitty 下是普通 `v`）→ 调 `paste_image` → 输入栏显示 `[image #N]` 占位；提交时把 image attachment 放进 user 消息（OpenAI 兼容 `content: [{type:"text"},{type:"image_url",...}]`，gateway 需支持）。
+  - 最小版：先只做「存图 + 占位 + 提交带 image_url」；不做缩略图渲染、不做 `/paste` 命令补齐、不做多图裁剪缩放。
+  - 依赖：gateway `ChatMessage.content` 目前是 str，需要扩成可带 image parts（改动面：gateway/main、session 帧、compactor 估算、resume 回放显示）。
+  - 测试：`paste_image` 命令构造纯函数；gateway 请求体带 image_url 的 golden；pty 实测 Cmd+V 后提交请求体含图片。
+
 提示词骨架（已实现于 cli/prompt.blood，五段：身份/唯一工具 codemode/沙箱规则/行为纪律/回复格式）。
 
 ## 8. 速查与活页
