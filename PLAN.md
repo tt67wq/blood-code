@@ -81,45 +81,17 @@ blood-code/
 | M3 能续命 | resume/--list、compaction、checkpoint 尾部回放 | 78 |
 | M4 能看 | T-11 引擎抽取 + T-13 接线（inline 单线程泵） | 110 |
 | M5 wave-1 | T-14 covers 收紧+硬路径 / T-15 busy 键盘泵 | 118 |
-| T-16 VT | 弃全屏改 VT 纯终端：scrollback、状态行对齐 fx、9 退出路径 termios 恢复 | 137 |
-| T-17 中文退格 | 空闲输入 raw 自绘（grapheme 一下一簇） | 152 |
-| T-19 状态行真窗口 | 分母=settings context_window，compact at 显真实 budget | 157 |
-| T-20 轮数上限 | 默认不限轮，BLOOD_CODE_MAX_ROUNDS 可设帽（对齐 fx） | 147 |
-| T-21 防失控检测 | 同参失败第 2 次指引、第 3 次干净收尾；畸形参数单独停 | 150 |
-| T-22 优雅中断 | CancelToken 贯穿 gateway→engine→VT，流沉默期可醒 | 153 |
-| T-23 工具期中断 | lua_sethook 每 65536 指令查 cancel（C hook） | 158 |
-| T-24 全程可中断 | 回合全程 keyboard_pump 任务；bridge.dispatch_cancel；ESC 加入中断键 | 162 |
-| T-25 ESC 真机补洞 | kitty 键盘协议 `ESC[27u` 也认（真终端编码差异） | 164 |
-| T-26 中断后不退进程 | quit_pending 只表示「本回合被打断」；Editor.busy | 165 |
-| T-27 slash commands | 行式子集 /help /status /effort /compact /clear /reset /new /resume /quit | 184 |
-| T-28 slash 自动补全 | Tab 前缀匹配、多匹配轮换、带参命令尾加空格 | 188 |
-| T-29 skill 支持 | 4 根扫描（.claude/.agents skills），<available_skills> 注入提示词 | 191 |
-| T-30 /skills slash | 列出发现的 skill（name: description） | 195 |
+| T-16..T-30 | VT 纯终端（弃全屏）、中文退格、状态行真窗口、轮数上限、防失控、T-22..T-26 中断（头/工具期/全程/ESC/退出语义）、T-27 slash、T-28 补全、T-29/T-30 skill | 195 |
+
+T-31..T-37（全绿，当前 226）：
+- T-31/32 `/skills` 参数 Tab 补全 + `<name>` 启用（注入 `<skill_content>` user 消息）
+- T-33 codemode PI 风格显示：脚本预览、嵌套调用 ✓/✗+耗时、输出预览、Took
+- T-34 codemode 左侧竖线卡片（40 列 `╭─`/`╰─`、绿✓红✗、粗体名、dim 耗时/输出）
+- T-35 流式 Markdown：`vt/markdown.blood` `MarkdownStream`（行缓冲、围栏、标题/粗斜/code/链接）
+- T-36 `/skills` 注入消息落盘（修 `covered_seq=0`：先 `append_user` 再 push messages）
+- T-37 压缩预算读 settings（`auto_compact_tokens/percent`、`compact_at_tokens`、`budget_for_settings`）
 
 收官门（未过）：双版本跑同一任务集，行为一致后 Blood 版转正。
-T-31 /skills 参数补全 ✅（197 测试绿）：/skills 标记 has_args（补全后带空格），/skills <prefix> + Tab
-按发现的 skill 名补全 /skills <name>（大小写不敏感，多匹配连续 Tab 轮换）；payload 已有空格（第二词）不补。
-cli/slash.blood 新增 skill_arg_prefix / complete_skill_arg；vt_run_raw Complete 先试 skill 名再回退命令名。
-pty 实测 /skills con<Tab> → /skills conductor。
-T-32 /skills <name> 启用 skill ✅（199 测试绿）：payload 非空按名精确查 skill → 读 SKILL.md →
-以 fx 风格 <skill_content name=... location=... complete="true"> 包裹成一条 user 消息注入 messages
-（跨回合常驻，等同 fx $skill 提及）；未知名一行 "skill not found: X" 不注入；空 payload 仍列全表。
-T-33 codemode 显示 UI 参考 PI ✅（201 测试绿）：ToolStart 出头部（codemode）+ 脚本源码预览（10 行），
-ToolDone 出嵌套调用行（✓/✗ 名称 参数 耗时）+ 输出预览（5 行）+ Took 耗时；engine 的 ToolRun 记录
-NestedCall{name,args,ok,ms} 与 ms（std.perf.now_ns），vt.Ev 镜像同步扩展。
-T-34 codemode 左侧竖线卡片（方案 A，201 测试绿）：ToolStart 出 ╭─ 头部 + │ 脚本预览（10 行），
-ToolDone 出 │ 嵌套调用行（绿✓/红✗、粗体名、暗色耗时）+ │ 输出预览（5 行）+ ╰─ Took 尾部；
-头尾 visible 宽 40 列、加 dim 色；同名 ANSI 常量 DIM/RESET/BOLD/GREEN/RED 在 vt/main.blood。
-T-35 流式 Markdown 渲染（方案 A 最小版，213 测试绿）：vt/markdown.blood 新 MarkdownStream
-（按行缓冲、跨 chunk 保持 ``` 围栏）；标题加粗、**粗**/*斜*、`code` cyan、[text](url)→text (url)；
-围栏内原样 dim；cli/vt.blood 的 vt_turn 事件回调接 md.feed，非 Delta 事件前与回合收尾 flush。
-T-36 /skills <name> 注入消息落盘（217 测试绿）：dispatch_slash 成功启用时先
-t.log.append_user(t.turn, msg)? 再 push 进 messages（写帧失败走 ? 上报、不注入不打印），
-修掉 T-32 未落盘 skill user 消息导致 covered_seq 首条失配返回 0 → 压缩失效；
-回归测试 4 条（落盘帧、checkpoint covers>0、resume 只出现一次、失败不注入）。
-T-37 压缩预算读 settings（226 测试绿）：config.Settings 增 auto_compact_tokens/percent（fx 口径：
-percent 10..80、tokens≥50k、非法回退 0）；compactor.compact_at_tokens(usable,percent,tokens) 纯函数
-（窗口未知回退 128_000）；budget_for_settings 接线 cli/main + cli/vt（env 覆盖仍优先）。
 wave-2 候选（自用撞到再做）：blobs 外置、二进制回放缓存、JSONL 治理、
 fx 31% 比例压缩策略对齐、网关 /models 能力查询。
 
