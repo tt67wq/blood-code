@@ -206,6 +206,7 @@ M2 实现时按桥面实际能力裁剪，不引入未实现的工具名。
 - 教训（ISSUE-1）：磁盘格式测试必须覆盖每种帧形态（平铺+嵌套 JSON）；seal 入参=不含顶层闭括号的前缀，别用 ends_with 猜；worker 自报校验不可信，conductor 用标准解析器独立复核
 
 活页：
+- [ ] T-17 中文退格修复已派 fx1：根因=cooked 行编辑内核按字节 erase（汉字 3 字节删 3 下留白格，IUTF8 macOS 无效已实测）；解法=空闲输入切 T-16 备好的 LineState（grapheme 退格）+redraw_seq 自绘，回合中路径不动。注意：conductor 已迁新 rex session（01a2b4dc），回报命令已更新
 - [x] M0/M1/M2 完成，已推 GitHub；**M2 收官：blood-code 能干活**（51 测试绿，模型写 Lua 经 tools.* 桥读写文件/跑命令）
 - [x] M2 wave-1：T-5 Lua 宿主（prelude+coroutine 桥，无 C 回调过 FFI）+ T-6 工具桥（7 工具）双评审 pass 已合并
 - [x] T-7 协议接线评审 pass 已合并：codemode 全链路（SSE tool_call fold→lua 沙箱→role:tool 回传→循环≤16 轮）；conductor+评审双独立真网关 e2e
