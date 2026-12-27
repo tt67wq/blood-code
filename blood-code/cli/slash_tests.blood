@@ -1,0 +1,160 @@
+namespace cli
+
+// T-27a: slash 命令核心模块测试（纯函数，不接线）。
+// 组 1：parse_slash 的切词/trim/边界；组 2：classify_action 的分支与行数。
+
+test "slash parse_slash splits name and trims payload" {
+    let .Some(effort) = cli.parse_slash("/effort high") else {
+        assert false
+        return
+    }
+    assert effort.name == "effort"
+    assert effort.payload == "high"
+    assert cli.parse_slash("/effort high") == .Some(cli.Slash { name: "effort", payload: "high" })
+
+    let .Some(help) = cli.parse_slash("  /help  ") else {
+        assert false
+        return
+    }
+    assert help.name == "help"
+    assert help.payload == ""
+    assert cli.parse_slash("  /help  ") == .Some(cli.Slash { name: "help", payload: "" })
+
+    // payload 内部空白保留，首尾 trim
+    let .Some(rename) = cli.parse_slash("/rename   two words  ") else {
+        assert false
+        return
+    }
+    assert rename.name == "rename"
+    assert rename.payload == "two words"
+}
+
+test "slash parse_slash rejects non-commands and keeps name case" {
+    assert cli.parse_slash("") is .None
+    assert cli.parse_slash("   ") is .None
+    assert cli.parse_slash("/") is .None
+    assert cli.parse_slash("   /   ") is .None
+    assert cli.parse_slash("/ x") is .None
+    assert cli.parse_slash("/\tx") is .None
+    assert cli.parse_slash("hello /help") is .None
+    assert cli.parse_slash("hello") is .None
+
+    // name 大小写敏感：/New 解析出 "New"（classify 时算 unknown）
+    let .Some(upper) = cli.parse_slash("/New") else {
+        assert false
+        return
+    }
+    assert upper.name == "New"
+    assert upper.payload == ""
+    assert cli.parse_slash("/New") != cli.parse_slash("/new")
+}
+
+test "slash classify_action maps quit exit clear reset compact new" {
+    assert cli.classify_action(cli.Slash { name: "quit", payload: "" }) == cli.Action.Quit
+    assert cli.classify_action(cli.Slash { name: "exit", payload: "" }) == cli.Action.Quit
+    assert cli.classify_action(cli.Slash { name: "clear", payload: "" }) == cli.Action.Clear
+    assert cli.classify_action(cli.Slash { name: "reset", payload: "" }) == cli.Action.Reset
+    assert cli.classify_action(cli.Slash { name: "compact", payload: "" }) == cli.Action.Compact
+    assert cli.classify_action(cli.Slash { name: "new", payload: "" }) == cli.Action.New { id: "" }
+    // payload 不影响简单命令的分支
+    assert cli.classify_action(cli.Slash { name: "quit", payload: "now" }) == cli.Action.Quit
+    assert cli.classify_action(cli.Slash { name: "new", payload: "title" }) == cli.Action.New { id: "" }
+}
+
+test "slash classify_action help returns the help lines" {
+    let action = cli.classify_action(cli.Slash { name: "help", payload: "" })
+    let .Output { lines } = action else {
+        assert false
+        return
+    }
+    let want = cli.help_lines()
+    assert want.len() == 9
+    assert lines.len() == want.len()
+    for i in 0..lines.len() {
+        assert lines[i] == want[i]
+    }
+    assert lines[0].starts_with("/help")
+    assert cli.classify_action(cli.Slash { name: "help", payload: "ignored" }) == cli.Action.Output { lines: cli.help_lines() }
+}
+
+test "slash classify_action stubs status effort resume as empty output" {
+    for name in ["status", "effort", "resume"] {
+        let action = cli.classify_action(cli.Slash { name: name.clone(), payload: "high" })
+        let .Output { lines } = action else {
+            assert false
+            return
+        }
+        assert lines.len() == 0
+    }
+}
+
+test "slash classify_action unknown command yields one guidance line" {
+    let action = cli.classify_action(cli.Slash { name: "zzz", payload: "whatever" })
+    let .Output { lines } = action else {
+        assert false
+        return
+    }
+    assert lines.len() == 1
+    assert lines[0] == "unknown command /zzz; try /help"
+
+    // /New 是 unknown（name 大小写敏感）
+    let upper = cli.classify_action(cli.Slash { name: "New", payload: "" })
+    let .Output { lines: upper_lines } = upper else {
+        assert false
+        return
+    }
+    assert upper_lines.len() == 1
+    assert upper_lines[0] == "unknown command /New; try /help"
+}
+
+test "slash help_lines lists fx commands in fx order with padded columns" {
+    let lines = cli.help_lines()
+    let cmds = ["/help", "/clear", "/new", "/reset", "/resume", "/status", "/effort [level]", "/compact", "/quit"]
+    let descs = [
+        "show available slash commands",
+        "start a fresh conversation while keeping managed processes",
+        "start a fresh session",
+        "reset the current session context",
+        "resume a saved session",
+        "show runtime configuration and the session ID",
+        "choose the reasoning effort for the current model",
+        "summarize context into a fresh window",
+        "exit the interactive shell",
+    ]
+    assert lines.len() == cmds.len()
+    for i in 0..lines.len() {
+        let line = lines[i]
+        assert line.starts_with(cmds[i])
+        // "<cmd padded>  <description>"：命令列宽 15 + 两空格 = 描述从第 17 字节起
+        assert line.len() == 17 + descs[i].len()
+        assert line[17..].clone() == descs[i]
+    }
+}
+
+test "slash resolve_effort validates levels against the mapping" {
+    let efforts = Map.new<str, str>()
+    efforts.insert("low", "low")
+    efforts.insert("high", "reasoning_high")
+    assert cli.resolve_effort(efforts, "high") == .Some("reasoning_high")
+    assert cli.resolve_effort(efforts, "low") == .Some("low")
+    // 空 payload / 未收录 level / 空映射 → None
+    assert cli.resolve_effort(efforts, "") is .None
+    assert cli.resolve_effort(efforts, "   ") is .None
+    assert cli.resolve_effort(efforts, "turbo") is .None
+    assert cli.resolve_effort(Map.new<str, str>(), "high") is .None
+}
+
+test "slash effort_levels returns lexicographically sorted levels" {
+    let efforts = Map.new<str, str>()
+    efforts.insert("medium", "medium")
+    efforts.insert("none", "none")
+    efforts.insert("high", "high")
+    efforts.insert("low", "low")
+    let levels = cli.effort_levels(efforts)
+    assert levels.len() == 4
+    assert levels[0] == "high"
+    assert levels[1] == "low"
+    assert levels[2] == "medium"
+    assert levels[3] == "none"
+    assert cli.effort_levels(Map.new<str, str>()).len() == 0
+}
