@@ -204,6 +204,7 @@ M2 实现时按桥面实际能力裁剪，不引入未实现的工具名。
 - Blood 语法：Option<T>；无 as 用 .to_u64()；! 非 not；try { expr? } catch { _ => ... }；${...} 内不转义引号；str 切片 s[a..b]（view 要 .clone()）
 - 测试：内存盘 provide { std.sim.SimDisk(), std.sys.SimFs, ... }；文件写走 std.sys.Fs.write_all（Libc 直通在 SimFs 里 ENOENT）
 - 教训（ISSUE-1）：磁盘格式测试必须覆盖每种帧形态（平铺+嵌套 JSON）；seal 入参=不含顶层闭括号的前缀，别用 ends_with 猜；worker 自报校验不可信，conductor 用标准解析器独立复核
+- **CRC 复核口径（conductor 三次踩坑，钉死）**：源码 session/main.blood:4 `payload_crc`（std.hash.crc32c Castagnoli）、:13 `seal`。整行 = `<payload>,"crc":"<8位小写hex>"}\n`，其中 **payload 是不含顶层闭括号的 JSON 前缀**（seal 负责补唯一的 `}`，嵌套括号不动）。独立复核正确做法：`i = line.rfind(b',"crc"')` → `crc32c(line[:i])`（**不加 b'}'**）与 `int(j['crc'], 16)` 比较（**hex 字符串非整数**）。禁止 json.dumps 重序列化后算 CRC（键序/空白会变）；帧类型字段是顶层 `type` 非 `item_type`。三次踩坑形态：①重序列化 ②误加闭括号 ③按 int 比 hex 字符串
 
 活页：
 - [x] T-19 状态行真实窗口合并（红 d3b8284→绿 f6830e2，157 测试绿）：分母=settings context_window（1M），pct 封顶 100，compact at 恒显真实触发 budget；window 0 回退与旧公式 17 组对拍逐字一致；坏 metadata 9 形态全 0 不报错；压缩判据零改动。评审预演 T-18 合并：仅 config/main.blood 2 hunk 同插入点冲突，union 机械可解（vt/cli/vt 自动干净）
