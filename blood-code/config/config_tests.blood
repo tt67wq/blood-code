@@ -128,3 +128,58 @@ test "config t19: context_window missing/bad values fall back to 0 without error
         }
     }
 }
+
+// ---- T-37: auto_compact_tokens / auto_compact_percent（fx 口径读取） ----
+
+fn settings_json_with_auto_compact(extra: str) -> str {
+    return "{\"provider\":\"magpie\",\"providers\":{\"magpie\":{\"base_url\":\"http://x/v1\"}},\"models\":{\"magpie\":\"m\"}${extra}}"
+}
+
+test "config t37: reads top-level auto_compact_tokens and auto_compact_percent" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home")])?) } {
+        std.sys.Fs.make_dir_all("/home/.blood-code")?
+        std.sys.write_text("/home/.blood-code/settings.json",
+            settings_json_with_auto_compact(",\"auto_compact_tokens\":300000,\"auto_compact_percent\":60"))?
+        let c = config.load()?
+        assert c.auto_compact_tokens == 300_000
+        assert c.auto_compact_percent == 60
+        // 既有字段不受影响
+        assert c.provider == "magpie" && c.model == "m"
+    }
+}
+
+test "config t37: invalid auto_compact values fall back to 0 without error" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home")])?) } {
+        std.sys.Fs.make_dir_all("/home/.blood-code")?
+        // 缺失 / 0（未设置）/ 负数 / 字符串 / 越界 percent / 低于 50k tokens → 一律 0，不报错
+        let extras = [
+            "",
+            ",\"auto_compact_tokens\":0,\"auto_compact_percent\":0",
+            ",\"auto_compact_tokens\":-1,\"auto_compact_percent\":-5",
+            ",\"auto_compact_tokens\":\"300000\",\"auto_compact_percent\":\"60\"",
+            ",\"auto_compact_percent\":9",
+            ",\"auto_compact_percent\":81",
+            ",\"auto_compact_tokens\":49999",
+            ",\"auto_compact_tokens\":1",
+            ",\"auto_compact_tokens\":true,\"auto_compact_percent\":null",
+        ]
+        for extra in extras {
+            std.sys.write_text("/home/.blood-code/settings.json", settings_json_with_auto_compact(extra))?
+            let c = config.load()?
+            assert c.auto_compact_tokens == 0
+            assert c.auto_compact_percent == 0
+            assert c.base_url == "http://x/v1"
+        }
+    }
+}
+
+test "config t37: percent boundary values 10 and 80 are valid" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home")])?) } {
+        std.sys.Fs.make_dir_all("/home/.blood-code")?
+        std.sys.write_text("/home/.blood-code/settings.json", settings_json_with_auto_compact(",\"auto_compact_percent\":10"))?
+        assert config.load()?.auto_compact_percent == 10
+        std.sys.write_text("/home/.blood-code/settings.json", settings_json_with_auto_compact(",\"auto_compact_percent\":80"))?
+        assert config.load()?.auto_compact_percent == 80
+    }
+}
+

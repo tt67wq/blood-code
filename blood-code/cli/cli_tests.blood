@@ -286,3 +286,23 @@ test "max_rounds_from_env: unset/0/junk unbounded, positive caps" {
     assert cli.max_rounds_from_env(.Some("junk")) == 0
     assert cli.max_rounds_from_env(.Some("")) == 0
 }
+
+test "budget_for_settings: env override wins, else settings, else default" {
+    let base = config.Settings { provider: "p", base_url: "http://x/v1", model: "m" }
+    // 无字段：回退 DEFAULT_BUDGET（现行为）
+    assert cli.budget_for_settings(.None, base) == compactor.DEFAULT_BUDGET
+    // settings 驱动：window 1M + tokens 300k → 300k；仅 percent → 600k
+    let s = config.Settings { provider: "p", base_url: "http://x/v1", model: "m", context_window: 1_000_000, auto_compact_tokens: 300_000 }
+    assert cli.budget_for_settings(.None, s) == 300_000
+    let sp = config.Settings { provider: "p", base_url: "http://x/v1", model: "m", context_window: 1_000_000, auto_compact_percent: 60 }
+    assert cli.budget_for_settings(.None, sp) == 600_000
+    // 仅有 auto_compact_*、无 context_window：仍回退 DEFAULT_BUDGET
+    let sw = config.Settings { provider: "p", base_url: "http://x/v1", model: "m", auto_compact_tokens: 300_000 }
+    assert cli.budget_for_settings(.None, sw) == compactor.DEFAULT_BUDGET
+    // env 有效 → 覆盖 settings；junk → 忽略 env 走 settings；空 → 同 junk
+    assert cli.budget_for_settings(.Some("300"), s) == 300
+    assert cli.budget_for_settings(.Some("junk"), s) == 300_000
+    assert cli.budget_for_settings(.Some(""), s) == 300_000
+    assert cli.budget_for_settings(.Some("junk"), base) == compactor.DEFAULT_BUDGET
+}
+

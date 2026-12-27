@@ -184,3 +184,40 @@ test "recorded session fixture plans a cut that never splits a tool turn" {
         }
     }
 }
+
+// ---- T-37: compact_at_tokens 纯函数（fx window.zig compactAtTokens 口径） ----
+
+test "compact_at_tokens: percent defaults to 80 and clamps to 10..80" {
+    // percent 未设置（0）/ 越界（5、90）→ 按 80 算
+    assert compact_at_tokens(1_000_000, 0, 0) == 800_000
+    assert compact_at_tokens(1_000_000, 5, 0) == 800_000
+    assert compact_at_tokens(1_000_000, 90, 0) == 800_000
+    // 合法 percent 直接用
+    assert compact_at_tokens(1_000_000, 60, 0) == 600_000
+    assert compact_at_tokens(1_000_000, 10, 0) == 100_000
+    assert compact_at_tokens(1_000_000, 80, 0) == 800_000
+}
+
+test "compact_at_tokens: valid tokens cap the percent point via min" {
+    // tokens 有效（>=50k）→ min(percentPoint, tokens)
+    assert compact_at_tokens(1_000_000, 80, 300_000) == 300_000
+    assert compact_at_tokens(200_000, 80, 300_000) == 160_000
+    // tokens < 50k（含 1）→ 忽略，仅 percentPoint
+    assert compact_at_tokens(1_000_000, 80, 49_999) == 800_000
+    assert compact_at_tokens(1_000_000, 80, 1) == 800_000
+    // tokens = 0 未设置
+    assert compact_at_tokens(1_000_000, 0, 0) == 800_000
+}
+
+test "compact_at_tokens: unknown window falls back to DEFAULT_BUDGET" {
+    assert compact_at_tokens(0, 0, 0) == DEFAULT_BUDGET
+    assert compact_at_tokens(0, 60, 300_000) == DEFAULT_BUDGET
+}
+
+test "compact_at_tokens: result never drops below 50_000" {
+    // 小窗口 percentPoint 只有 8_000 → 下限 50_000，防止每轮都压缩
+    assert compact_at_tokens(10_000, 80, 0) == 50_000
+    assert compact_at_tokens(10_000, 10, 0) == 50_000
+    assert compact_at_tokens(60_000, 10, 0) == 50_000
+}
+

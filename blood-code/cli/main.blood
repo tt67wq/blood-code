@@ -113,9 +113,9 @@ fn stdout_turn(mut t: Turn, mut messages: Vec<gateway.ChatMessage>) -> u8
     needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, std.sys.Random, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.Tasks, std.sys.ProcSys, std.os.Libc }
     fails { std.sys.IoError, std.Malformed, http.ClientError }
 {
-    // Test-only budget injection for e2e (T-10); the constant stays untouched.
-    let budget = budget_from_env(std.sys.Env.var("BLOOD_CODE_COMPACT_BUDGET"))
     let settings = t.settings.clone()
+    // T-37: env 覆盖（e2e 注入，T-10）优先，否则按 settings auto_compact_* 算。
+    let budget = budget_for_settings(std.sys.Env.var("BLOOD_CODE_COMPACT_BUDGET"), settings)
     let out = run_turn(settings, mut t, mut messages, budget, .None, { ev => match ev {
         .Delta { text } => std.sys.Stdio.write_out(text) ?? (),
         // T-18: thinking is VT-only; the one-shot stdout/stderr face stays byte-identical
@@ -140,11 +140,28 @@ fn system_prompt() -> str needs { std.sys.Env, std.sys.Process, std.sys.Clock, s
 
 /// Compaction budget: env override (e2e parameter injection) or the default.
 pub fn budget_from_env(v: Option<str>) -> u64 {
-    let .Some(s) = v else { return compactor.DEFAULT_BUDGET }
-    return try { std.num.parse_u64(s)? } catch {
-        std.Malformed { .. } => compactor.DEFAULT_BUDGET,
-        std.Overflow { .. } => compactor.DEFAULT_BUDGET,
+    return env_budget(v) ?? compactor.DEFAULT_BUDGET
+}
+
+/// env 覆盖值：非负整数才算有效；缺失/junk/溢出一律 None（调用方决定回退）。
+priv fn env_budget(v: Option<str>) -> Option<u64> {
+    let .Some(s) = v else { return .None }
+    return try { .Some(std.num.parse_u64(s)?) } catch {
+        std.Malformed { .. } => .None,
+        std.Overflow { .. } => .None,
     }
+}
+
+/// T-37 预算解析：BLOOD_CODE_COMPACT_BUDGET 有效 → 覆盖；否则 settings 的
+/// context_window / auto_compact_percent / auto_compact_tokens 走
+/// compactor.compact_at_tokens（fx 口径）；窗口未知 → 既有 env/default 路径。
+pub fn budget_for_settings(v: Option<str>, settings: config.Settings) -> u64 {
+    if env_budget(v) is .Some(n) { return n }
+    if settings.context_window != 0 {
+        return compactor.compact_at_tokens(settings.context_window, settings.auto_compact_percent, settings.auto_compact_tokens)
+    }
+    // 窗口未知：退回现行为（env 此处必为缺失/junk → DEFAULT_BUDGET）。
+    return budget_from_env(v)
 }
 
 /// Round cap from env: unset/0/junk -> 0 (unbounded, fx default); positive -> exact cap.
