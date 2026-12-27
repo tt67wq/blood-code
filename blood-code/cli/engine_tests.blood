@@ -877,3 +877,120 @@ test "engine: BLOOD_CODE_MAX_ROUNDS=3 caps rounds with limit warning" {
         }
     }
 }
+
+// ---- T-21 防失控：相同 codemode 调用反复失败即停（对齐 fx IdenticalFailureEscalation + MalformedArgumentsRetry）----
+
+fn failing_script_args(msg: str) -> str {
+    return "{\"script\": \"error(\\\"${msg}\\\")\"}"
+}
+
+test "engine: identical failing call 3x stops turn with anti-runaway warning; 2nd failure carries guidance" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Signals.Live, std.sys.SystemStdio, std.sys.Tty.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home")])?) } {
+        let port: u16 = 39883
+        let args = failing_script_args("boom")
+        let replies = Vec.new<str>()
+        for _ in 0..6 {
+            replies.push(sse_reply([tool_chunk("call_same", args), finish_chunk()], true))
+        }
+        let td = std.r#test.TempDir.with_prefix("t21e1")?
+        defer td.close()?
+        let dir = td.join("e1")?
+        let t0 = turn_with_log(dir, "e1")?
+        let src = std.tasks.CancelSource.new()
+        defer src.close()
+        scope {
+            let server = fork { fake_gateway(port, replies.view_of(), src.token())? }
+            try {
+                let t = t0
+                let events = Vec.new<str>()
+                let outcome: Option<TurnOutcome> = try run_turn(settings_for(port), mut t, mut base_messages(), 128_000, { ev => events.push(event_line(ev)) })
+                src.cancel()
+                let joined = server.join()
+                let served = joined?
+                let .Some(out) = outcome else { fail std.sys.IoError { path: "run_turn failed", kind: .Other { code: 1 } } }
+                // 第 3 次相同失败后停：恰 3 个请求，不是 6
+                assert served == 3
+                assert out.done
+                assert !out.hit_limit
+                assert round_status(out.hit_limit, out.done) == 0
+                // 第 2 次失败的 ToolDone 带升级指引；第 1 次不带
+                assert !events[1].contains("failed 2 times")
+                assert events[3].contains("already failed 2 times")
+                assert events[3].contains("Do not retry it unchanged")
+                // 收尾 Warning 说明防失控停止
+                assert events[events.len() - 1].contains("warning: stopped after 3 identical failed codemode calls")
+            } catch { e => { src.cancel(); fail e } }
+        }
+    }
+}
+
+test "engine: success between failures resets nothing but never counts; different args never stop" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Signals.Live, std.sys.SystemStdio, std.sys.Tty.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home")])?) } {
+        let port: u16 = 39884
+        // 失败A、失败B、成功、失败A、失败B、失败A(第3次A→停)。A 计 3 停；B 只 2 不停；成功零计数
+        let a = failing_script_args("aaa")
+        let b = failing_script_args("bbb")
+        let ok = "{\"script\": \"text(\\\"fine\\\")\"}"
+        let replies = [
+            sse_reply([tool_chunk("c1", a), finish_chunk()], true),
+            sse_reply([tool_chunk("c2", b), finish_chunk()], true),
+            sse_reply([tool_chunk("c3", ok), finish_chunk()], true),
+            sse_reply([tool_chunk("c4", a), finish_chunk()], true),
+            sse_reply([tool_chunk("c5", b), finish_chunk()], true),
+            sse_reply([tool_chunk("c6", a), finish_chunk()], true),
+            sse_reply([tool_chunk("c7", a), finish_chunk()], true),
+        ]
+        let td = std.r#test.TempDir.with_prefix("t21e2")?
+        defer td.close()?
+        let dir = td.join("e2")?
+        let t0 = turn_with_log(dir, "e2")?
+        let src = std.tasks.CancelSource.new()
+        defer src.close()
+        scope {
+            let server = fork { fake_gateway(port, replies.view_of(), src.token())? }
+            try {
+                let t = t0
+                let events = Vec.new<str>()
+                let outcome: Option<TurnOutcome> = try run_turn(settings_for(port), mut t, mut base_messages(), 128_000, { ev => events.push(event_line(ev)) })
+                src.cancel()
+                let joined = server.join()
+                let served = joined?
+                let .Some(out) = outcome else { fail std.sys.IoError { path: "run_turn failed", kind: .Other { code: 1 } } }
+                // A 第 3 次在 round6 停；成功与 B 不触发
+                assert served == 6
+                assert out.done
+            } catch { e => { src.cancel(); fail e } }
+        }
+    }
+}
+
+test "engine: 3 consecutive malformed-script rounds stop turn" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Signals.Live, std.sys.SystemStdio, std.sys.Tty.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home")])?) } {
+        let port: u16 = 39885
+        let replies = Vec.new<str>()
+        for _ in 0..5 {
+            replies.push(sse_reply([tool_chunk("call_bad", "not json at all"), finish_chunk()], true))
+        }
+        let td = std.r#test.TempDir.with_prefix("t21e3")?
+        defer td.close()?
+        let dir = td.join("e3")?
+        let t0 = turn_with_log(dir, "e3")?
+        let src = std.tasks.CancelSource.new()
+        defer src.close()
+        scope {
+            let server = fork { fake_gateway(port, replies.view_of(), src.token())? }
+            try {
+                let t = t0
+                let events = Vec.new<str>()
+                let outcome: Option<TurnOutcome> = try run_turn(settings_for(port), mut t, mut base_messages(), 128_000, { ev => events.push(event_line(ev)) })
+                src.cancel()
+                let joined = server.join()
+                let served = joined?
+                let .Some(out) = outcome else { fail std.sys.IoError { path: "run_turn failed", kind: .Other { code: 1 } } }
+                assert served == 3
+                assert out.done
+                assert events[events.len() - 1].contains("warning: stopped after 3 rounds of malformed tool arguments")
+            } catch { e => { src.cancel(); fail e } }
+        }
+    }
+}
