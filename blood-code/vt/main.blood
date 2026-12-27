@@ -211,6 +211,85 @@ fn preview(s: str, limit: u64) -> str {
     return s.clone()
 }
 
+
+// ---- T-17 自绘编辑器接线层（红阶段 stub；契约：空闲 raw + 自绘）----
+// Editor 包 LineState + terminal.InputStream + 原始字节缓冲：
+// feed_bytes 解码字节流喂 LineState，take_edits 取走 Submit/Quit/Clear 决策，
+// redraw 产出提示符行重绘序列（宽度感知光标）。
+
+/// 空闲自绘编辑器（LineState + 解码器 + 字节缓冲）。
+pub struct Editor {
+    pub line: LineState,
+    pub stream: terminal.InputStream,
+    pub buf: std.bytes.Bytes,
+    pub edits: Vec<Edit>,
+}
+
+pub fn Editor.new(cols: u16) -> Editor {
+    return Editor { line: LineState.new(cols), stream: terminal.input_stream(), buf: std.bytes.Bytes.new(), edits: Vec.new<Edit>() }
+}
+
+/// 喂一段原始字节（可为空 = 只到期检查），返回本次喂入产生的编辑决策数。
+/// 解码循环：terminal.decode 逐事件；None 且无消歧截止即本段耗尽。
+/// 到期检查（decoder_expire）由 stream.deadline 驱动，孤立 Esc 在 25ms
+/// 窗口后兑现 Clear。Span 事件（Paste/Unknown）在 compact 前拷贝成 str。
+pub fn Editor.feed_bytes(mut ed: Editor, bytes: [u8], now: u64) -> u64 {
+    ed.buf.push_bytes(bytes)
+    let start = ed.edits.len()
+    let stalled: u64 = 0
+    loop {
+        if ed.stream.deadline != 0 && now >= ed.stream.deadline {
+            terminal.decoder_expire(mut ed.stream.cursor, now)
+        }
+        let ev = terminal.decode(mut ed.stream, ed.buf.view_of(), now)
+        match ev {
+            .None => {
+                // decode 内部可推进游标后返回 None（文本子事件耗尽等）；
+                // 连续 8 轮无事件且无到期才认定本段喂尽
+                stalled += 1
+                if stalled >= 8 { break }
+            },
+            .Key { .. } => {
+                stalled = 0
+                let edit = LineState.feed(mut ed.line, ev, false)
+                if edit != Edit.Continue { ed.edits.push(edit) }
+            },
+            .Paste { span } => {
+                stalled = 0
+                let raw = std.bytes.Bytes.view_span(ed.buf, span).to_str() ?? ""
+                let _ = ed.line.input.paste(raw)
+            },
+            _ => stalled = 0,
+        }
+    }
+    terminal.compact_input(mut ed.stream, mut ed.buf)
+    return ed.edits.len() - start
+}
+
+/// 取走并清空累积的编辑决策（Submit/Quit/Clear；Continue 不入队）。
+pub fn Editor.take_edits(mut ed: Editor) -> Vec<Edit> {
+    return std.mem.replace(mut ed.edits, Vec.new<Edit>())
+}
+
+/// 当前编辑文本（EOF 残行提交用）。
+pub fn Editor.text(ed: Editor) -> str {
+    return ed.line.input.text()
+}
+
+/// 下一次 poll 的等待截止（0 = 无限等；有 ESC/粘贴消歧截止时收窄）。
+pub fn Editor.wait_ns(ed: Editor, deadline: u64) -> u64 {
+    return ed.stream.wait_deadline(deadline)
+}
+
+/// 当前提示符行重绘序列（\r + "> " + 文本 + ESC[K + 宽度感知光标回跳）。
+/// caret_cells = 光标前缀的显示宽度（汉字 2 列，str_width 按簇求和）。
+pub fn Editor.redraw(ed: Editor) -> std.bytes.Bytes {
+    let text = ed.line.input.text()
+    let caret = ed.line.input.caret()
+    let cells = std.text.str_width(text[0..caret])
+    return redraw_seq(text, cells, ed.line.cols.to_u64())
+}
+
 pub fn main() -> u8 {
     return 0
 }

@@ -155,3 +155,113 @@ test "vt: busy Enter is swallowed (text stays), Ctrl+D quits idle / defers busy"
     assert LineState.feed(mut b, terminal.Event.Key { code: 4, mods: 0, kind: terminal.KEY_PRESS }, true) == Edit.Continue
     assert b.quit_pending
 }
+// ---- T-17 自绘输入行（红阶段先行）----
+// 中文退格按 grapheme 一下一簇；接线层字节流（decode→feed→redraw）是
+// cooked 路径没有的面，stub 期真红。
+
+test "vt t17: hanzi backspace deletes one grapheme, no residue" {
+    let s = LineState.new(80)
+    let _ = s.input.insert("你好")
+    let a = LineState.feed(mut s, terminal.Event.Key { code: terminal.KEY_BACKSPACE, mods: 0, kind: terminal.KEY_PRESS }, false)
+    assert a == Edit.Continue
+    assert s.input.text() == "你"
+    let _ = LineState.feed(mut s, terminal.Event.Key { code: terminal.KEY_BACKSPACE, mods: 0, kind: terminal.KEY_PRESS }, false)
+    assert s.input.text() == ""
+}
+
+test "vt t17: emoji and combining marks delete per cluster" {
+    let s = LineState.new(80)
+    let _ = s.input.insert("x👍🏽")
+    let _ = LineState.feed(mut s, terminal.Event.Key { code: terminal.KEY_BACKSPACE, mods: 0, kind: terminal.KEY_PRESS }, false)
+    assert s.input.text() == "x"
+    let c = LineState.new(80)
+    let _ = c.input.insert("ae\u{301}")
+    let _ = LineState.feed(mut c, terminal.Event.Key { code: terminal.KEY_BACKSPACE, mods: 0, kind: terminal.KEY_PRESS }, false)
+    assert c.input.text() == "a"
+}
+
+test "vt t17: backspace mid-caret deletes previous cluster" {
+    let s = LineState.new(80)
+    let _ = s.input.insert("你好")
+    let _ = LineState.feed(mut s, terminal.Event.Key { code: terminal.KEY_LEFT, mods: 0, kind: terminal.KEY_PRESS }, false)
+    let _ = LineState.feed(mut s, terminal.Event.Key { code: terminal.KEY_BACKSPACE, mods: 0, kind: terminal.KEY_PRESS }, false)
+    assert s.input.text() == "好"
+}
+
+test "vt t17: redraw_seq caret column counts display width for hanzi" {
+    // 你好世 = 6 列，光标在「世」前（caret_cells=4）→ 回跳 2 列
+    let seq = redraw_seq("你好世", 4, 80).to_str()?
+    assert seq.starts_with("\r> 你好世")
+    assert seq.contains("\u{1b}[K")
+    assert seq.contains("\u{1b}[2D")
+    // 光标在末尾不回跳
+    let end = redraw_seq("你好", 4, 80).to_str()?
+    assert !end.contains("D")
+}
+
+test "vt t17: byte wiring — hanzi + one 0x7f redraws exactly the surviving text" {
+    let ed = Editor.new(80)
+    let buf = std.bytes.Bytes.new()
+    buf.push_str("你好")
+    buf.push_byte(127)
+    let evs = Editor.feed_bytes(mut ed, buf.view_of(), 1_000_000)
+    // 决策数只计 Submit/Quit/Clear（Continue 不入队）；退格效果看文本
+    assert evs == 0
+    let seq = Editor.redraw(ed).to_str()?
+    assert seq.starts_with("\r> 你")
+    assert seq.contains("\u{1b}[K")
+    assert ed.line.input.text() == "你"
+    // 再按一下删空
+    let _ = Editor.feed_bytes(mut ed, b"\x7f", 2_000_000)
+    assert ed.line.input.text() == ""
+}
+
+test "vt t17: byte wiring — Enter submits hanzi sentence intact" {
+    let ed = Editor.new(80)
+    let _ = Editor.feed_bytes(mut ed, "你好世界\r", 1_000_000)
+    let hit = false
+    for e in ed.take_edits().view_of() {
+        if e == (Edit.Submit { text: "你好世界" }) { hit = true }
+    }
+    assert hit
+    assert ed.line.input.is_empty()
+}
+
+test "vt t17: byte wiring — lone Esc clears within the 25ms window" {
+    let ed = Editor.new(80)
+    let _ = Editor.feed_bytes(mut ed, "abc\x1b", 1_000_000)
+    // 25ms 内未到期：不清空（消歧窗口）
+    assert ed.line.input.text() == "abc"
+    let due = Editor.wait_ns(ed, 0)
+    assert due != 0 && due <= 1_000_000 + 25_000_000
+    // 到期后 expire 兑现孤立 Esc → 清空
+    let _ = Editor.feed_bytes(mut ed, b"", due + 1)
+    let cleared = false
+    for e in ed.take_edits().view_of() {
+        if e == Edit.Clear { cleared = true }
+    }
+    assert cleared
+    assert ed.line.input.is_empty()
+}
+
+test "vt t17: byte wiring — bracketed paste inserts into composer" {
+    let ed = Editor.new(80)
+    let paste = "\u{1b}[200~第一行\n第二行\u{1b}[201~"
+    let _ = Editor.feed_bytes(mut ed, paste, 1_000_000)
+    let text = ed.line.input.text()
+    assert text.contains("第一行")
+    assert text.contains("第二行")
+}
+
+test "vt t17: byte wiring — arrow keys move caret, redraw jumps by width" {
+    let ed = Editor.new(80)
+    let _ = Editor.feed_bytes(mut ed, "你好", 1_000_000)
+    let _ = Editor.feed_bytes(mut ed, b"\x1b[D", 2_000_000)
+    let seq = Editor.redraw(ed).to_str()?
+    assert seq.starts_with("\r> 你好")
+    assert seq.contains("\u{1b}[2D")
+    // 退格删前一簇（你），剩「好」
+    let _ = Editor.feed_bytes(mut ed, b"\x7f", 3_000_000)
+    assert ed.line.input.text() == "好"
+}
+

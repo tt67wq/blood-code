@@ -165,3 +165,88 @@ test "vt wiring: busy scan_quit strips Ctrl+C/Ctrl+D, keeps type-ahead, CR->LF" 
     assert scan_quit(mut d)
     assert d.to_str()? == "x"
 }
+// ---- T-17 空闲 raw 自绘接线（红阶段先行）----
+// raw_loop：字节流 → decode → LineState.feed → redraw_seq；cooked 路径无此面。
+
+test "vt t17 wiring: raw_loop hanzi backspace redraw leaves no space residue" {
+    provide { std.sys.Stdio.Capture, std.os.Libc } {
+        std.sys.Stdio.Capture.set_tty(true)
+        // 你好 + 1x\x7f + Enter → 提交「你」；再 q 退出
+        std.sys.Stdio.Capture.feed_text("你好\x7f\rq\r")
+        let got = Vec.new<str>()
+        let code = raw_loop({ text => got.push(text.clone()) }, 1_000_000)?
+        assert code == 0
+        assert got.len() == 1
+        assert got[0] == "你"
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        // Capture 单次 read 吞整段字节（你好+\x7f+Enter+q 同批），中间态
+        // 不落屏是正确行为；「你好+\x7f → 重绘恰你」的逐键面由 vt 层
+        // Editor.feed_bytes 测试锁定。这里锁定：无 cooked erase 空格回填
+        assert !out.contains("\x08 \x08")
+        assert !out.contains("\r> 你好 ")
+        // 提交前清提示符行
+        assert out.contains("\r\u{1b}[K")
+        // enter_seq 已开（bracketed paste + kitty），退出写 leave_seq
+        assert out.contains("\u{1b}[?2004h")
+        assert out.contains("\u{1b}[?2004l")
+    }
+}
+
+test "vt t17 wiring: raw_loop Ctrl+C idle quits, Ctrl+D empty quits, q classifies" {
+    provide { std.sys.Stdio.Capture, std.os.Libc } {
+        std.sys.Stdio.Capture.set_tty(true)
+        std.sys.Stdio.Capture.feed_text("abc\x03")
+        let got = Vec.new<str>()
+        assert raw_loop({ text => got.push(text.clone()) }, 1_000_000)? == 0
+        assert got.is_empty()
+    }
+    provide { std.sys.Stdio.Capture, std.os.Libc } {
+        std.sys.Stdio.Capture.set_tty(true)
+        std.sys.Stdio.Capture.feed_text("\x04")
+        let got = Vec.new<str>()
+        assert raw_loop({ text => got.push(text.clone()) }, 1_000_000)? == 0
+        assert got.is_empty()
+    }
+}
+
+test "vt t17 wiring: raw_loop paste inserts, lone Esc clears on expiry" {
+    provide { std.sys.Stdio.Capture, std.os.Libc } {
+        std.sys.Stdio.Capture.set_tty(true)
+        // 粘贴两行（单行 composer 换行转空格）→ 孤立 Esc 收尾：
+        // 注入时钟每读推进 30ms，下一次（空）读兑现 25ms 消歧 → Clear
+        std.sys.Stdio.Capture.feed_text("\u{1b}[200~甲\n乙\u{1b}[201~\x1b")
+        let got = Vec.new<str>()
+        assert raw_loop({ text => got.push(text.clone()) }, 1_000_000)? == 0
+        assert got.is_empty()
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        assert out.contains("甲 乙")
+        // Esc 到期清空后的最终重绘是空提示符行
+        assert out.contains("\r> \u{1b}[K")
+    }
+}
+
+test "vt t17 wiring: raw_loop arrows+backspace mid-caret submits surviving hanzi" {
+    provide { std.sys.Stdio.Capture, std.os.Libc } {
+        std.sys.Stdio.Capture.set_tty(true)
+        // 你好 → 左移一簇 → 退格删「你」→ Enter 提交「好」→ q 退出
+        std.sys.Stdio.Capture.feed_text("你好\x1b[D\x7f\rq\r")
+        let got = Vec.new<str>()
+        assert raw_loop({ text => got.push(text.clone()) }, 1_000_000)? == 0
+        assert got.len() == 1
+        assert got[0] == "好"
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        // 批量喂入不落中间态；宽度回跳/逐键重绘由 vt 层测试锁定。
+        // 这里锁定提交行清场与序列开关
+        assert out.contains("\r\u{1b}[K")
+        assert !out.contains("\x08 \x08")
+    }
+}
+
+
+
+test "vt t17 wiring: mode choice — tty picks raw self-drawn, non-tty/piped keeps cooked" {
+    // fallback 判定纯函数：raw enter 失败（entered=false）→ cooked；成功 → raw
+    assert input_mode(true) == "raw"
+    assert input_mode(false) == "cooked"
+}
+

@@ -177,10 +177,119 @@ pub fn vt_session(id: str) -> u8
     return vt_run(mut t, mut messages, budget)?
 }
 
-/// 交互主循环：cooked 读行 → 引擎回合（事件即时追加打印）→ 状态行。
-/// 循环体与 cooked_loop 同构，但提交点是本函数内联的单点闭包——
-/// std.mem.Arena 不能被非内联闭包参数捕获（服务面限制），故不走高阶面。
+/// 交互主循环：T-17 空闲 raw 自绘（grapheme 退格，中文一下一簇）→
+/// 引擎回合（事件即时追加打印）→ 状态行。raw enter 失败退 cooked 旧路
+/// （fallback，行编辑交终端，中文退格缺陷在该环境仍在——声明）。
+/// 模式配对：raw 成功时全程 raw 一次进/出（回合不再二次 enter）；
+/// cooked fallback 时回合临时 enter/finish（T-16 原样）。
+/// 提交点是内联单点闭包——std.mem.Arena 不能被非内联闭包参数捕获。
 fn vt_run(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64) -> u8
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, lua.LuaC, std.Unsafe, std.mem.Arena, std.os.Libc }
+    fails { std.sys.IoError }
+{
+    let entered = std.os.term_exit_enter_raw(0, 1) == 0
+    if input_mode(entered) == "raw" {
+        let code = vt_run_raw(mut t, mut messages, budget)?
+        let _ = std.os.term_exit_finish_for(1, 1)
+        return code
+    }
+    return vt_run_cooked(mut t, mut messages, budget)?
+}
+
+/// raw 自绘主循环：enter_seq → 编辑/回合共用一个 Editor（type-ahead 字节
+/// 不丢：回合泵收集的 ahead 喂回同一解码器）→ leave_seq。
+fn vt_run_raw(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64) -> u8
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, lua.LuaC, std.Unsafe, std.mem.Arena, std.os.Libc }
+    fails { std.sys.IoError }
+{
+    let ed = vt.Editor.new(term_cols())
+    std.sys.Stdio.write_out(vt.enter_seq().view_of())?
+    std.sys.Stdio.write_out(vt.Editor.redraw(ed).view_of())?
+    let scratch: [u8; 1024] = [0; 1024]
+    let chunk = std.bytes.Bytes.new()
+    let quitting = false
+    loop {
+        chunk.clear()
+        let eof = false
+        // 阻塞等键；ESC/粘贴消歧截止收窄 poll（到期空转兑现 decoder_expire）
+        let now0 = std.perf.now_ns()
+        let due = vt.Editor.wait_ns(ed, 0)
+        let wait_ms: i32 = if due == 0 {
+            -1
+        } else if due <= now0 {
+            0
+        } else {
+            let left = (due - now0 + 999_999) / 1_000_000
+            if left > 2_147_483_647 { 2_147_483_647 } else { left.to_i64().to_i32() }
+        }
+        let ready = std.os.term_poll(0, std.os.POLLIN, wait_ms)
+        if ready > 0 {
+            let n = try { std.os.Libc.read(0, mut scratch)? } catch { std.os.Errno { .. } => 0 }
+            if n > 0 { chunk.push_bytes(scratch[0..n.to_u64()]) }
+            if n == 0 { eof = true }
+        }
+        let _ = vt.Editor.feed_bytes(mut ed, chunk.view_of(), std.perf.now_ns())
+        let edits = vt.Editor.take_edits(mut ed)
+        for e in edits.view_of() {
+            match e {
+                .Submit { text } => {
+                    match vt.classify_line(text) {
+                        .Submit { text: tx } => {
+                            // 提交先清提示符行再打 "you:" 行（vt_turn 内）
+                            std.sys.Stdio.write_out(b"\r\x1b[K")?
+                            let busy = run_turn_held(mut t, mut messages, budget, tx)
+                            if busy.quit_pending {
+                                quitting = true
+                            } else if busy.ahead.len() > 0 {
+                                // type-ahead 喂回同一编辑器（不丢字节，语义沿 T-16）
+                                let ahead = std.mem.replace(mut busy.ahead, std.bytes.Bytes.new())
+                                let _ = vt.Editor.feed_bytes(mut ed, ahead.view_of(), std.perf.now_ns())
+                                for e2 in vt.Editor.take_edits(mut ed).view_of() {
+                                    match e2 {
+                                        .Quit => quitting = true,
+                                        .Submit { text: t2 } => {
+                                            if vt.classify_line(t2) is .Submit { text: tx2 } {
+                                                std.sys.Stdio.write_out(b"\r\x1b[K")?
+                                                let b2 = run_turn_held(mut t, mut messages, budget, tx2)
+                                                if b2.quit_pending { quitting = true }
+                                            }
+                                        },
+                                        _ => (),
+                                    }
+                                }
+                            }
+                            std.sys.Stdio.write_out(vt.Editor.redraw(ed).view_of())?
+                        },
+                        .Ignore => std.sys.Stdio.write_out(vt.Editor.redraw(ed).view_of())?,
+                        .Quit => quitting = true,
+                        .Eof => quitting = true,
+                    }
+                },
+                .Quit => quitting = true,
+                .Clear => std.sys.Stdio.write_out(vt.Editor.redraw(ed).view_of())?,
+                .Continue => (),
+            }
+            if quitting { break }
+        }
+        if quitting { break }
+        if eof {
+            let tail = vt.Editor.text(ed)
+            if vt.classify_line(tail) is .Submit { text } {
+                std.sys.Stdio.write_out(b"\r\x1b[K")?
+                let _ = run_turn_held(mut t, mut messages, budget, text)
+            }
+            break
+        }
+        if chunk.len() > 0 || edits.len() > 0 || vt.Editor.wait_ns(ed, 0) != 0 {
+            std.sys.Stdio.write_out(vt.Editor.redraw(ed).view_of())?
+        }
+    }
+    std.sys.Stdio.write_out(vt.leave_seq().view_of())?
+    return 0
+}
+
+/// cooked fallback 主循环（T-16 原样：行编辑/回显交终端，回合临时 raw）。
+fn vt_run_cooked(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64) -> u8
     needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, lua.LuaC, std.Unsafe, std.mem.Arena, std.os.Libc }
     fails { std.sys.IoError }
 {
@@ -217,6 +326,16 @@ fn vt_run(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64) -> u
             }
         }
     }
+}
+
+/// 全程 raw 下的一个回合：不再 enter/finish（外层 vt_run 已持有 raw），
+/// busy 泵/type-ahead/quit_pending 语义与 run_turn_raw 完全一致。
+fn run_turn_held(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, text: str) -> BusyKeys
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, lua.LuaC, std.Unsafe, std.mem.Arena, std.os.Libc }
+{
+    let busy = BusyKeys { raw: true, quit_pending: false, ahead: std.bytes.Bytes.new() }
+    vt_turn(mut t, mut messages, budget, text, mut busy)
+    return busy
 }
 
 /// 一次提交包 raw：进 raw（ISIG 关，Ctrl+C 变字节可延迟）→ 引擎回合 →
@@ -286,6 +405,114 @@ fn vt_turn(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, tex
             std.sys.Stdio.eprintln("warning: turn failed (gateway or session log); partial frames stay on disk")
             let _ = messages.try_pop()
         },
+    }
+}
+
+
+// ---- T-17 空闲 raw 自绘输入 ----
+// 提示符期进 raw（term_exit_enter_raw 现成对，异常退出快照恢复已有实证），
+// 字节流 → vt.Editor（terminal 解码 + grapheme 级 LineState）→ redraw_seq
+// 重绘提示符行。中文退格一下删一簇、无残留空格（macOS cooked erase 按字节
+// 的内核缺陷由此绕开）。raw enter 失败退回 cooked_loop（fallback）。
+
+/// 输入路径判定：raw enter 成功走自绘；失败（非典型终端）退回 cooked。
+pub fn input_mode(raw_entered: bool) -> str {
+    if raw_entered { return "raw" }
+    return "cooked"
+}
+
+/// 终端列数（winsize 失败退 80；只影响 redraw_seq 的 cols 参数）。
+fn term_cols() -> u16 needs { std.os.Libc } {
+    let ws = try { std.os.term_winsize(1)? } catch { std.os.Errno { .. } => return 80 }
+    if ws.cols > 0 { return ws.cols }
+    return 80
+}
+
+/// 空闲 raw 自绘循环（Capture 可测面）：字节流 → vt.Editor → 重绘/提交。
+/// enter_seq/leave_seq 由此面写；raw enter/finish 由调用方管
+/// （真路径 vt_run 一次进 raw 覆盖全程；Capture 测试无 termios）。
+/// now_ns 非 0 = 测试注入起始时钟（read_in 喂入字节，每次读推进 30ms
+/// 让消歧截止自然到期，喂尽即退出）；
+/// 0 = 真终端 term_poll+read 阻塞等键（ESC 25ms 消歧截止收窄 poll）。
+priv fn raw_loop(on_submit: str -> (), now_ns: u64) -> u8 needs { std.sys.Stdio, std.os.Libc } fails { std.sys.IoError } {
+    let ed = vt.Editor.new(term_cols())
+    std.sys.Stdio.write_out(vt.enter_seq().view_of())?
+    let code = raw_edit_loop(mut ed, on_submit, now_ns)?
+    std.sys.Stdio.write_out(vt.leave_seq().view_of())?
+    return code
+}
+
+/// 编辑循环本体（enter/leave 序列外置；vt_run 真路径同款复用）。
+/// 返回值：0 正常退出（q/Ctrl+C/Ctrl+D/EOF）。
+priv fn raw_edit_loop(mut ed: vt.Editor, on_submit: str -> (), now_ns: u64) -> u8 needs { std.sys.Stdio, std.os.Libc } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out(vt.Editor.redraw(ed).view_of())?
+    let injected = now_ns != 0
+    let clock = now_ns
+    let scratch: [u8; 1024] = [0; 1024]
+    let chunk = std.bytes.Bytes.new()
+    loop {
+        chunk.clear()
+        let eof = false
+        if injected {
+            let n = std.sys.Stdio.read_in(mut chunk)?
+            if n == 0 { eof = true }
+        } else {
+            // 阻塞等键；消歧截止（孤立 Esc 25ms）收窄 poll，到期空转兑现 expire
+            let now = std.perf.now_ns()
+            let due = vt.Editor.wait_ns(ed, 0)
+            let wait_ms: i32 = if due == 0 {
+                -1
+            } else if due <= now {
+                0
+            } else {
+                let left = (due - now + 999_999) / 1_000_000
+                // left ≤ 2^31-1（i32 安全）；u64→i64→i32 收窄
+                if left > 2_147_483_647 { 2_147_483_647 } else { left.to_i64().to_i32() }
+            }
+            let ready = std.os.term_poll(0, std.os.POLLIN, wait_ms)
+            if ready > 0 {
+                let n = try { std.os.Libc.read(0, mut scratch)? } catch { std.os.Errno { .. } => 0 }
+                if n > 0 { chunk.push_bytes(scratch[0..n.to_u64()]) }
+                if n == 0 { eof = true }
+            }
+        }
+        if injected { clock += 30_000_000 }
+        let now = if injected { clock } else { std.perf.now_ns() }
+        let _ = vt.Editor.feed_bytes(mut ed, chunk.view_of(), now)
+        let edits = vt.Editor.take_edits(mut ed)
+        for e in edits.view_of() {
+            match e {
+                .Submit { text } => {
+                    match vt.classify_line(text) {
+                        .Submit { text: t } => {
+                            // 提交先清提示符行（"you:" 行由回合面打印）
+                            std.sys.Stdio.write_out(b"\r\x1b[K")?
+                            on_submit(t)
+                        },
+                        .Ignore => (),
+                        .Quit => return 0,
+                        .Eof => return 0,
+                    }
+                },
+                .Quit => return 0,
+                .Clear => (),
+                .Continue => (),
+            }
+        }
+        if eof {
+            // EOF：残行当最后一句（沿 cooked EOF 语义），然后退出
+            let tail = vt.Editor.text(ed)
+            if vt.classify_line(tail) is .Submit { text } {
+                std.sys.Stdio.write_out(b"\r\x1b[K")?
+                on_submit(text)
+            }
+            return 0
+        }
+        // 每次喂入后都重绘本行（含提交后空编辑器 → "\r> "，提示符不断档）；
+        // 有字节/有决策/有消歧到期才写，纯空转不刷屏
+        if chunk.len() > 0 || edits.len() > 0 || vt.Editor.wait_ns(ed, 0) != 0 {
+            std.sys.Stdio.write_out(vt.Editor.redraw(ed).view_of())?
+        }
     }
 }
 
