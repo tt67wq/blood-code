@@ -3,7 +3,9 @@ namespace vt
 // T-16 VT 纯终端交互模式（对齐 Zig fx terminal.zig 行为，功能迁移非翻译）。
 // 形态：正常终端滚屏（输出进 scrollback、可复制可选中、无 alternate screen），
 // 底部 "> " 提示符行 + 回合收尾状态行。契约声明（允许的选择）：
-// - 状态行分母 window：无网关能力查询，显示 compact 预算同值（分母 == compact at）。
+// - 状态行分母（T-19）：settings model_metadata 的 context_window（已知时分母=window、
+//   pct=used/window 封顶 100）；window 0=未知回退旧形态（分母=budget）。
+//   compact at 恒为真实触发预算（压缩判据零改动，诚实显示）。
 // - resume 预填：打印全部重建历史（checkpoint 摘要 + 尾部 user/assistant），不截断。
 // - --tui 改指 VT；旧全屏保留为 --full-tui。
 // - 输入：cooked 行编辑起步（契约首选；终端自带行编辑与 ISIG，进程零 termios
@@ -27,10 +29,18 @@ pub fn thousands(n: u64) -> str {
 }
 
 /// 回合收尾状态行（Zig orchestrator.zig:6715 格式，前缀 [blood-code]）。
-/// used = compactor.estimate_tokens(messages)；budget = compact 预算。
-pub fn status_line(used: u64, budget: u64) -> str {
-    let pct = if budget == 0 { 0 } else { (used * 100 + budget / 2) / budget }
-    return "[blood-code] context ${thousands(used)} / ${thousands(budget)} tokens (${pct}%), compact at ${thousands(budget)}"
+/// used = compactor.estimate_tokens(messages)；budget = compact 预算（真实触发点）；
+/// window = 模型真实 context window（0=未知）。
+/// T-19：window 已知 → 分母=window、pct=used/window（超窗封顶 100）、compact at=budget；
+/// window 0 → 现状原样（分母=budget、pct=used/budget，不封顶）。
+pub fn status_line(used: u64, budget: u64, window: u64) -> str {
+    if window == 0 {
+        let pct = if budget == 0 { 0 } else { (used * 100 + budget / 2) / budget }
+        return "[blood-code] context ${thousands(used)} / ${thousands(budget)} tokens (${pct}%), compact at ${thousands(budget)}"
+    }
+    let capped = std.num.min(used, window)
+    let pct = (capped * 100 + window / 2) / window
+    return "[blood-code] context ${thousands(used)} / ${thousands(window)} tokens (${pct}%), compact at ${thousands(budget)}"
 }
 
 /// 一行输入的去向。

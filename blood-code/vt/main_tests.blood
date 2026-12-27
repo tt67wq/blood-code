@@ -33,8 +33,8 @@ test "vt t19: status_line window 0 — fallback keeps legacy budget-denominator 
     assert status_line(169420, 1000000, 0) == "[blood-code] context 169,420 / 1,000,000 tokens (17%), compact at 1,000,000"
     assert status_line(0, 128000, 0) == "[blood-code] context 0 / 128,000 tokens (0%), compact at 128,000"
     assert status_line(128000, 128000, 0) == "[blood-code] context 128,000 / 128,000 tokens (100%), compact at 128,000"
-    // 回退路径超预算不封顶（现行为原样）
-    assert status_line(200000, 128000, 0) == "[blood-code] context 200,000 / 128,000 tokens (157%), compact at 128,000"
+    // 回退路径超预算不封顶（现行为原样；156.25% -> 156）
+    assert status_line(200000, 128000, 0) == "[blood-code] context 200,000 / 128,000 tokens (156%), compact at 128,000"
     // 预算 0 不除零
     assert status_line(5, 0, 0) == "[blood-code] context 5 / 0 tokens (0%), compact at 0"
 }
