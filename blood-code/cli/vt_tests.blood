@@ -127,9 +127,9 @@ test "vt wiring: real engine turn streams append-only lines + status into Stdio"
                 let out = std.sys.Stdio.Capture.stdout_text()?
                 // user 行普通打印（进 scrollback），⚙ 两行，流式正文，收尾状态行
                 assert out.contains("you: 跑个工具\n")
-                assert out.contains("codemode\n")
-                assert out.contains("  vt-e2e-ok\n")
-                assert out.contains("  Took ")
+                assert out.contains("\u{1b}[2m╭─\u{1b}[0m codemode ")
+                assert out.contains("\u{1b}[2m│\u{1b}[0m vt-e2e-ok\n")
+                assert out.contains("\u{1b}[2m╰─ Took ")
                 assert out.contains("最终回答\n")
                 assert out.contains("[blood-code] context ")
                 // settings_for 无 context_window（0）→ 回退分母=budget（现行为）
