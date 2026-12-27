@@ -16,6 +16,19 @@ pub fn interactive_ok() -> bool needs { std.sys.Stdio } {
     return std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(1)
 }
 
+/// T-46: OSC 7501 报告直写 stdout（不进 vt.Line——不入 history/回放，
+/// 非支持终端只会忽略）。只在 stdout 是终端时发；写失败静默（提示性协议，
+/// 不该打断回合）。
+fn status_write(text: str) needs { std.sys.Stdio } {
+    if !std.sys.Stdio.is_tty(1) { return }
+    std.sys.Stdio.write_out(std.bytes.of_str(text).view_of()) ?? ()
+}
+
+/// T-46: 退出清空（移除终端上所有程序的记录）。
+fn status_clear() needs { std.sys.Stdio } {
+    status_write(vt.clear_seq())
+}
+
 /// TurnEvent → vt.Ev 镜像（vt 不依赖 cli，方向单向）。
 pub fn ev_of(ev: view TurnEvent) -> vt.Ev {
     return match ev {
@@ -94,6 +107,8 @@ pub struct VtContext {
     /// /paste 或 raw Cmd+V 取图追加；提交 user 消息时随帧带走并清空；
     /// /reset /new 清空（图文件留在盘上，不删）。
     pub pending_images: Vec<str> = Vec.new(),
+    /// T-46: OSC 7501 状态报告器（同报告去重；新回合的新结果即使同文本也再写）。
+    pub status: vt.Reporter = vt.Reporter.new(),
 }
 
 /// 从 type-ahead 中剥掉退出字节（3=Ctrl+C、4=Ctrl+D），返回是否要求退出。
@@ -953,6 +968,8 @@ fn vt_run_raw(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, 
         }
     }
     std.sys.Stdio.write_out(vt.leave_seq().view_of())?
+    // T-46: 退出清空所有程序记录（leave_seq 之后）
+    status_clear()
     return 0
 }
 
@@ -1015,6 +1032,8 @@ fn vt_run_cooked(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u6
             }
         }
     }
+    // T-46: 退出清空所有程序记录
+    status_clear()
     // T-40: cooked 路径退出也打印 resume 提示（vt_run 的 raw 路径另打）
     std.sys.Stdio.write_out(std.bytes.of_str(exit_notice(t.id)).view_of())?
     return 0
@@ -1093,6 +1112,8 @@ fn vt_turn(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, tex
         return
     }
     messages.push(gateway.ChatMessage { role: "user", content: text.clone(), images: imgs_abs })
+    // T-46: 回合开始（user 消息已提交）→ working
+    if vt.Reporter.note_working(mut ctx.status) is .Some(rep) { status_write(rep) }
     let settings = t.settings.clone()
     // T-22: a per-turn cancel source lets busy Ctrl+C/Ctrl+D abort the model
     // stream mid-flight (fx requestTurnCancel parity), not just defer to turn end.
@@ -1156,6 +1177,9 @@ fn vt_turn(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, tex
             let _ = messages.try_pop()
         },
     }
+    // T-46: 回合收尾——中断（Ctrl+C/Ctrl+D/ESC）→ idle；成功 → done；失败 → error
+    let outcome = if busy.quit_pending { "idle" } else if run is .Some(_) { "done" } else { "error" }
+    if vt.Reporter.note_finished(mut ctx.status, outcome) is .Some(rep) { status_write(rep) }
     }
 }
 
