@@ -5,6 +5,9 @@ pub struct Settings {
     pub provider: str,
     pub base_url: str,
     pub model: str,
+    /// T-19: 模型真实 context window（settings model_metadata[model].context_window）。
+    /// 0 = 未知（metadata 缺失/坏值），状态行回退旧形态（分母=budget）。
+    pub context_window: u64 = 0,
 }
 
 pub struct MissingSettings { pub path: str }
@@ -27,5 +30,10 @@ pub fn load() -> Settings needs { std.sys.Fs, std.sys.Env } fails { MissingSetti
     let provider = cur.field("provider")?.as_str()?
     let base_url = cur.field("providers")?.field(provider)?.field("base_url")?.as_str()?
     let model = cur.field("models")?.field(provider)?.as_str()?
-    return Settings { provider: provider, base_url: base_url, model: model }
+    // T-19: providers.<provider>.model_metadata.<model>.context_window。
+    // 路径不存在/非正整数/类型不对 → 0（settings 兼容旧格式，不报错）。
+    let context_window = try { cur.field("providers")?.field(provider)?.field("model_metadata")?.field(model)?.field("context_window")?.as_u64()? } catch {
+        std.json.Bad { .. } => 0,
+    }
+    return Settings { provider: provider, base_url: base_url, model: model, context_window: context_window }
 }

@@ -15,15 +15,28 @@ test "vt: thousands groups by three" {
     assert thousands(309408) == "309,408"
 }
 
-test "vt: status_line matches the fx format with blood-code prefix" {
-    // window 分母 = 预算同值（声明：无网关能力查询）
-    assert status_line(169420, 1000000) == "[blood-code] context 169,420 / 1,000,000 tokens (17%), compact at 1,000,000"
-    assert status_line(0, 128000) == "[blood-code] context 0 / 128,000 tokens (0%), compact at 128,000"
-    assert status_line(128000, 128000) == "[blood-code] context 128,000 / 128,000 tokens (100%), compact at 128,000"
-    // 四舍五入：16.942% -> 17%；16.4% -> 16%
-    assert status_line(164000, 1000000) == "[blood-code] context 164,000 / 1,000,000 tokens (16%), compact at 1,000,000"
+test "vt t19: status_line window known — denominator=window, pct=used/window, compact at=budget" {
+    // 真实窗口 1M：分母=window，pct 按 window 四舍五入，compact at=真实触发预算
+    assert status_line(154914, 128000, 1000000) == "[blood-code] context 154,914 / 1,000,000 tokens (15%), compact at 128,000"
+    assert status_line(169420, 128000, 1000000) == "[blood-code] context 169,420 / 1,000,000 tokens (17%), compact at 128,000"
+    assert status_line(164000, 128000, 1000000) == "[blood-code] context 164,000 / 1,000,000 tokens (16%), compact at 128,000"
+    assert status_line(0, 128000, 1000000) == "[blood-code] context 0 / 1,000,000 tokens (0%), compact at 128,000"
+    assert status_line(1000000, 128000, 1000000) == "[blood-code] context 1,000,000 / 1,000,000 tokens (100%), compact at 128,000"
+}
+
+test "vt t19: status_line window known over-window — pct capped at 100" {
+    assert status_line(1500000, 128000, 1000000) == "[blood-code] context 1,500,000 / 1,000,000 tokens (100%), compact at 128,000"
+}
+
+test "vt t19: status_line window 0 — fallback keeps legacy budget-denominator form" {
+    // window 未知：现状原样（分母=budget、pct=used/budget、compact at=budget）
+    assert status_line(169420, 1000000, 0) == "[blood-code] context 169,420 / 1,000,000 tokens (17%), compact at 1,000,000"
+    assert status_line(0, 128000, 0) == "[blood-code] context 0 / 128,000 tokens (0%), compact at 128,000"
+    assert status_line(128000, 128000, 0) == "[blood-code] context 128,000 / 128,000 tokens (100%), compact at 128,000"
+    // 回退路径超预算不封顶（现行为原样；156.25% -> 156）
+    assert status_line(200000, 128000, 0) == "[blood-code] context 200,000 / 128,000 tokens (156%), compact at 128,000"
     // 预算 0 不除零
-    assert status_line(5, 0) == "[blood-code] context 5 / 0 tokens (0%), compact at 0"
+    assert status_line(5, 0, 0) == "[blood-code] context 5 / 0 tokens (0%), compact at 0"
 }
 
 test "vt: classify_line q / blank / text / trim" {
