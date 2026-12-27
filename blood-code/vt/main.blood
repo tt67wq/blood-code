@@ -211,6 +211,44 @@ fn preview(s: str, limit: u64) -> str {
     return s.clone()
 }
 
+
+// ---- T-17 自绘编辑器接线层（红阶段 stub；契约：空闲 raw + 自绘）----
+// Editor 包 LineState + terminal.InputStream + 原始字节缓冲：
+// feed_bytes 解码字节流喂 LineState，take_edits 取走 Submit/Quit/Clear 决策，
+// redraw 产出提示符行重绘序列（宽度感知光标）。
+
+/// 空闲自绘编辑器（LineState + 解码器 + 字节缓冲）。
+pub struct Editor {
+    pub line: LineState,
+    pub stream: terminal.InputStream,
+    pub buf: std.bytes.Bytes,
+    pub edits: Vec<Edit>,
+}
+
+pub fn Editor.new(cols: u16) -> Editor {
+    return Editor { line: LineState.new(cols), stream: terminal.input_stream(), buf: std.bytes.Bytes.new(), edits: Vec.new<Edit>() }
+}
+
+/// 喂一段原始字节（可为空 = 只到期检查），返回本次喂入产生的编辑决策数。
+pub fn Editor.feed_bytes(mut ed: Editor, bytes: [u8], now: u64) -> u64 {
+    return 0
+}
+
+/// 取走并清空累积的编辑决策（Submit/Quit/Clear；Continue 不入队）。
+pub fn Editor.take_edits(mut ed: Editor) -> Vec<Edit> {
+    return Vec.new<Edit>()
+}
+
+/// 下一次 poll 的等待截止（0 = 无限等；有 ESC/粘贴消歧截止时收窄）。
+pub fn Editor.wait_ns(ed: Editor, deadline: u64) -> u64 {
+    return deadline
+}
+
+/// 当前提示符行重绘序列（\r + "> " + 文本 + ESC[K + 宽度感知光标回跳）。
+pub fn Editor.redraw(ed: Editor) -> std.bytes.Bytes {
+    return std.bytes.Bytes.new()
+}
+
 pub fn main() -> u8 {
     return 0
 }

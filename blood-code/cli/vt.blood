@@ -289,6 +289,20 @@ fn vt_turn(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, tex
     }
 }
 
+
+// ---- T-17 空闲 raw 自绘输入（红阶段 stub）----
+
+/// 输入路径判定：raw enter 成功走自绘；失败（非典型终端）退回 cooked。
+pub fn input_mode(raw_entered: bool) -> str {
+    return "cooked"
+}
+
+/// 空闲 raw 自绘循环（Capture 可测面）：字节流 → vt.Editor → 重绘/提交。
+/// now_ns 为测试注入的起始时钟（真路径传 0 用 std.perf.now_ns）。
+pub fn raw_loop(on_submit: str -> (), now_ns: u64) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    return 0
+}
+
 /// busy 键盘泵（回合事件间隙，非阻塞）：poll(0) 有字节才 read；
 /// 3/4 → quit_pending，其余进 type-ahead。单线程分时，LuaC 不跨 worker。
 fn pump_keys(mut busy: BusyKeys) needs { std.os.Libc } {
