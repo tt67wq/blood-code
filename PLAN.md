@@ -91,6 +91,7 @@ T-31..T-40（全绿，当前 242）：
 - T-36 `/skills` 注入消息落盘（修 `covered_seq=0`：先 `append_user` 再 push messages）
 - T-37 压缩预算读 settings（`auto_compact_tokens/percent`、`compact_at_tokens`、`budget_for_settings`）
 - T-38 SSE usage 实测：`usage.prompt_tokens`→`ChunkAcc/Reply/TurnOutcome`→状态行+/status 优先实测，回退估算（不改压缩阈值）
+- T-39 `/copy`：复制本进程最近一条 assistant 回复原文（`spawn_stdin` 管道喂 pbcopy/xclip；`/reset` `/new` 清空），fx 三句提示
 - T-40 退出打印 resume 提示：`exit_notice(id)` = `Continue session with: blood-code --resume <id>`，raw（leave_seq 后）与 cooked 退出都打；242 测试绿
 
 收官门（未过）：双版本跑同一任务集，行为一致后 Blood 版转正。
