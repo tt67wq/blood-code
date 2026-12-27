@@ -338,6 +338,17 @@ const GREEN: str = "\u{1b}[32m"
 const RED: str = "\u{1b}[31m"
 const CARD_WIDTH: u64 = 40
 
+// ---- T-45 user/assistant 行样式（红阶段 stub：暂为无样式旧形态）----
+/// 用户输入行前缀（目标：cyan+bold）。
+pub const S_YOU: str = "you: "
+/// assistant 前缀（目标：dim）。
+pub const S_MD: str = "blood-code: "
+
+/// 用户输入整行（实时与 prefill 共用；不含 markdown 渲染）。
+pub fn user_line(text: str) -> str {
+    return "you: ${text}\n"
+}
+
 /// T-33: 毫秒 → "12ms" / "0.1s"（PI formatDuration 同口径）。
 fn format_ms(ms: u64) -> str {
     if ms < 1000 { return "${ms}ms" }
