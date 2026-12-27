@@ -48,3 +48,72 @@ test "request body encodes model, messages and stream:true with JSON escaping" {
     assert (m0.get("role")?.as_str() ?? "") == "user"
     assert (m0.get("content")?.as_str() ?? "") == "say \"hi\"\nnow"
 }
+
+// ---- T-18: reasoning 双字段折叠 + effort 上 wire ----
+
+test "acc folds reasoning_content deltas independently of content" {
+    let acc = acc_new()
+    let (d1, k1) = acc_apply_stream(mut acc, "{\"choices\":[{\"delta\":{\"reasoning_content\":\"先比较\"}}]}")
+    assert d1 == ""
+    assert k1 == "先比较"
+    let (d2, k2) = acc_apply_stream(mut acc, "{\"choices\":[{\"delta\":{\"reasoning_content\":\"整数部分\"}}]}")
+    assert d2 == ""
+    assert k2 == "整数部分"
+    let (d3, k3) = acc_apply_stream(mut acc, "{\"choices\":[{\"delta\":{\"content\":\"9.9\"}}]}")
+    assert d3 == "9.9"
+    assert k3 == ""
+    assert acc.text == "9.9"
+    assert acc.thinking == "先比较整数部分"
+}
+
+test "acc folds the reasoning field name too, and both fields in one chunk stay independent" {
+    let acc = acc_new()
+    let (d1, k1) = acc_apply_stream(mut acc, "{\"choices\":[{\"delta\":{\"reasoning\":\"甲\"}}]}")
+    assert d1 == "" && k1 == "甲"
+    // Zig test shape: both fields may appear in the same delta, each its own stream
+    let (d2, k2) = acc_apply_stream(mut acc, "{\"choices\":[{\"delta\":{\"reasoning\":\"乙\",\"reasoning_content\":\"丙\"}}]}")
+    assert d2 == ""
+    assert k2 == "乙丙"
+    let (d3, k3) = acc_apply_stream(mut acc, "{\"choices\":[{\"delta\":{\"content\":\"正文\",\"reasoning_content\":\"丁\"}}]}")
+    assert d3 == "正文" && k3 == "丁"
+    assert acc.text == "正文"
+    assert acc.thinking == "甲乙丙丁"
+}
+
+test "reasoning null / non-string / missing is a no-op; content path unchanged" {
+    let acc = acc_new()
+    let (d1, k1) = acc_apply_stream(mut acc, "{\"choices\":[{\"delta\":{\"reasoning\":null,\"reasoning_content\":null,\"content\":\"x\"}}]}")
+    assert d1 == "x" && k1 == ""
+    let (d2, k2) = acc_apply_stream(mut acc, "{\"choices\":[{\"delta\":{\"reasoning\":42,\"reasoning_content\":\"\"}}]}")
+    assert d2 == "" && k2 == ""
+    assert acc.text == "x"
+    assert acc.thinking == ""
+    // acc_apply keeps its old face: content delta only
+    assert acc_apply(mut acc, "{\"choices\":[{\"delta\":{\"reasoning_content\":\"丢弃面\",\"content\":\"y\"}}]}") == "y"
+    assert acc.text == "xy"
+}
+
+test "request_body_effort splices reasoning_effort; empty effort keeps the body byte-identical" {
+    let messages = [gateway.ChatMessage { role: "user", content: "9.11和9.9哪个大" }]
+    let plain = gateway.request_body("dewu/qwen4-max", messages)?
+    assert gateway.request_body_effort("dewu/qwen4-max", messages, "")? == plain
+    let with = gateway.request_body_effort("dewu/qwen4-max", messages, "high")?
+    let v = std.json.decode<std.json.Value>(with)?
+    assert (v.get("reasoning_effort")?.as_str() ?? "") == "high"
+    assert (v.get("model")?.as_str() ?? "") == "dewu/qwen4-max"
+    assert v.get("stream")?.as_bool() ?? false
+    // exact splice shape: field appended before the closing brace
+    assert with == "${plain[0..plain.len() - 1]},\"reasoning_effort\":\"high\"}"
+}
+
+test "request_body_tools_effort carries effort plus the codemode tools; empty effort byte-identical" {
+    let messages = [gateway.ChatMessage { role: "user", content: "问" }]
+    let plain = gateway.request_body_tools("dewu/qwen4-max", messages, "Run a Lua script.")?
+    assert gateway.request_body_tools_effort("dewu/qwen4-max", messages, "Run a Lua script.", "")? == plain
+    let with = gateway.request_body_tools_effort("dewu/qwen4-max", messages, "Run a Lua script.", "xhigh")?
+    let v = std.json.decode<std.json.Value>(with)?
+    assert (v.get("reasoning_effort")?.as_str() ?? "") == "xhigh"
+    assert v.get("tools")?.len() == 1
+    assert with == "${plain[0..plain.len() - 1]},\"reasoning_effort\":\"xhigh\"}"
+}
+

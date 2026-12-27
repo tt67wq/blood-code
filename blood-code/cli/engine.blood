@@ -5,6 +5,8 @@ namespace cli
 pub enum TurnEvent {
     /// 流式文本增量
     Delta { text: str },
+    /// T-18 思考增量（只展示：不落盘、不进 messages、不占压缩预算）
+    Thinking { text: str },
     /// 一个 tool_call 开始执行
     ToolStart { name: str, id: str },
     /// 工具结果（截断后的完整 result 文本，与喂回模型的 role:"tool" 内容一致）

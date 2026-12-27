@@ -5,6 +5,21 @@ pub struct Settings {
     pub provider: str,
     pub base_url: str,
     pub model: str,
+    /// T-18: model_metadata[model].reasoning_efforts, level -> wire reasoning_effort value.
+    /// Empty when the settings carry no mapping (then any --effort is a bad argument).
+    pub efforts: Map<str, str> = Map.new(),
+    /// T-18: the wire value selected by --effort ("" = field stays off the wire).
+    pub effort: str = "",
+}
+
+/// T-18 red stub: the raw --effort level from the process argument table. Stub: always None.
+pub fn effort_flag() -> Option<str> needs { std.sys.Env } {
+    return .None
+}
+
+/// T-18 red stub: level -> wire value through the settings mapping. Stub: always None.
+pub fn effort_wire(efforts: Map<str, str>, level: str) -> Option<str> {
+    return .None
 }
 
 pub struct MissingSettings { pub path: str }

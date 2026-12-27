@@ -83,6 +83,7 @@ fn content_length(head: str) -> u64 {
 fn event_line(ev: view TurnEvent) -> str {
     return match ev {
         .Delta { text } => "D:${text}",
+        .Thinking { text } => "K:${text}",
         .ToolStart { name, id } => "S:${name}:${id}",
         .ToolDone { id, result } => "T:${id}:${result}",
         .Compacted { summary } => "C:${summary}",
@@ -715,3 +716,94 @@ test "engine: done stream with empty text warns instead of silent no-reply" {
         }
     }
 }
+
+// ---- T-18: Thinking 只展示不落盘 ----
+
+fn reasoning_chunk(text: str) -> str {
+    return "{\"choices\":[{\"delta\":{\"reasoning_content\":${std.json.encode(text)}}}]}"
+}
+
+test "engine: reasoning stream emits Thinking before Delta, zero thinking frames on disk" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks } {
+        let port: u16 = 39871
+        let replies = [
+            sse_reply([reasoning_chunk("先比较整数"), reasoning_chunk("部分"), delta_chunk("9.9")], true),
+        ]
+        let td = std.r#test.TempDir.with_prefix("t18e1")?
+        defer td.close()?
+        let dir = td.join("e1")?
+        let t0 = turn_with_log(dir, "t18e1")?
+        let src = std.tasks.CancelSource.new()
+        defer src.close()
+        scope {
+            let server = fork { fake_gateway(port, replies, src.token())? }
+            try {
+                let t = t0
+                let events = Vec.new<str>()
+                let mut_settings = settings_for(port)
+                mut_settings.effort = "high"
+                let outcome: Option<TurnOutcome> = try run_turn(mut_settings, mut t, mut base_messages(), 128_000, { ev => events.push(event_line(ev)) })
+                src.cancel()
+                let joined = server.join()
+                let served = joined?
+                let .Some(out) = outcome else { fail std.sys.IoError { path: "run_turn failed", kind: .Other { code: 1 } } }
+                assert served == 1
+                // Thinking 增量逐条流出，正文在后；空 thinking 增量不触发
+                assert events.len() == 3
+                assert events[0] == "K:先比较整数"
+                assert events[1] == "K:部分"
+                assert events[2] == "D:9.9"
+                assert out.final_text == "9.9"
+                // messages 不含 thinking（不喂回）：system + user，final 只落盘
+                assert out.messages.len() == 2
+                // 落盘帧形态与不带 effort 完全一致：created + user + assistant final
+                let frames = session.replay("${dir}/log.jsonl")?
+                assert frames.len() == 3
+                assert frames[2].item_type == "assistant"
+                assert frames[2].text == "9.9"
+                let raw = std.sys.Fs.read_text("${dir}/log.jsonl")?
+                assert !raw.contains("先比较整数")
+                assert !raw.contains("thinking")
+                assert !raw.contains("reasoning")
+            } catch { e => { src.cancel(); fail e } }
+        }
+    }
+}
+
+test "engine: thinking-only reply still warns empty; effort rides the request body" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks } {
+        let port: u16 = 39872
+        let replies = [
+            sse_reply([reasoning_chunk("只想不答"), "{\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}"], true),
+        ]
+        let td = std.r#test.TempDir.with_prefix("t18e2")?
+        defer td.close()?
+        let dir = td.join("e2")?
+        let t0 = turn_with_log(dir, "t18e2")?
+        let src = std.tasks.CancelSource.new()
+        defer src.close()
+        scope {
+            let server = fork { fake_gateway(port, replies, src.token())? }
+            try {
+                let t = t0
+                let events = Vec.new<str>()
+                let mut_settings = settings_for(port)
+                mut_settings.effort = "high"
+                let outcome: Option<TurnOutcome> = try run_turn(mut_settings, mut t, mut base_messages(), 128_000, { ev => events.push(event_line(ev)) })
+                src.cancel()
+                let joined = server.join()
+                let served = joined?
+                let .Some(out) = outcome else { fail std.sys.IoError { path: "run_turn failed", kind: .Other { code: 1 } } }
+                assert served == 1
+                // thinking 不算回复：空正文仍触发 Warning
+                assert events.len() == 2
+                assert events[0] == "K:只想不答"
+                assert events[1] == "W:warning: model returned an empty reply; nothing to show for this turn"
+                assert out.final_text == ""
+                let raw = std.sys.Fs.read_text("${dir}/log.jsonl")?
+                assert !raw.contains("只想不答")
+            } catch { e => { src.cancel(); fail e } }
+        }
+    }
+}
+

@@ -10,6 +10,13 @@ pub struct Args {
     pub mode: str,
     pub id: str = "",
     pub message: str = "",
+    /// T-18: the raw --effort level ("" = flag absent); validated against settings.efforts.
+    pub effort: str = "",
+}
+
+/// T-18 red stub: validate a level against the settings mapping. Stub: always BadArgs.
+pub fn check_effort(level: str, efforts: Map<str, str>) -> str fails { BadArgs } {
+    fail BadArgs { why: "stub" }
 }
 
 pub fn parse_args(args: [str]) -> Args fails { BadArgs } {

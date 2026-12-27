@@ -118,6 +118,8 @@ fn stdout_turn(mut t: Turn, mut messages: Vec<gateway.ChatMessage>) -> u8
     let settings = t.settings.clone()
     let out = run_turn(settings, mut t, mut messages, budget, { ev => match ev {
         .Delta { text } => std.sys.Stdio.write_out(text) ?? (),
+        // T-18: thinking is VT-only; the one-shot stdout/stderr face stays byte-identical
+        .Thinking { .. } => (),
         .Warning { text } => std.sys.Stdio.eprintln(text),
         .ToolStart { .. } => (),
         .ToolDone { .. } => (),

@@ -23,3 +23,73 @@ test "config missing file fails with MissingSettings" {
         assert hit
     }
 }
+
+// ---- T-18: reasoning_efforts 映射读取 + --effort 解析 ----
+
+fn settings_json_with_efforts() -> str {
+    return "{\"provider\":\"magpie\",\"providers\":{\"magpie\":{\"base_url\":\"http://127.0.0.1:3425/v1\",\"model_metadata\":{\"dewu/qwen4-max\":{\"reasoning_efforts\":{\"none\":{\"reasoning_effort\":\"none\"},\"high\":{\"reasoning_effort\":\"high\"},\"xhigh\":{\"reasoning_effort\":\"xhigh\"}}}}}},\"models\":{\"magpie\":\"dewu/qwen4-max\"}}"
+}
+
+test "config reads the reasoning_efforts mapping for the selected model" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home")])?) } {
+        std.sys.Fs.make_dir_all("/home/.blood-code")?
+        std.sys.write_text("/home/.blood-code/settings.json", settings_json_with_efforts())?
+        let c = config.load()?
+        assert c.efforts.len() == 3
+        assert (c.efforts.lookup("high") ?? "") == "high"
+        assert (c.efforts.lookup("xhigh") ?? "") == "xhigh"
+        assert c.efforts.lookup("turbo") is .None
+        assert c.effort == ""
+    }
+}
+
+test "config without model_metadata gives an empty mapping and empty effort" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home")])?) } {
+        std.sys.Fs.make_dir_all("/home/.blood-code")?
+        std.sys.write_text("/home/.blood-code/settings.json",
+            "{\"provider\":\"magpie\",\"providers\":{\"magpie\":{\"base_url\":\"http://x/v1\"}},\"models\":{\"magpie\":\"m\"}}")?
+        let c = config.load()?
+        assert c.efforts.len() == 0
+        assert c.effort == ""
+    }
+}
+
+test "effort_flag reads --effort from the process argument table" {
+    provide { std.sim.SimEnvStore(), std.sim.SimSysEnv } {
+        assert config.effort_flag() is .None
+        std.sim.Env.push_arg("--tui")
+        std.sim.Env.push_arg("--effort")
+        std.sim.Env.push_arg("high")
+        let got = config.effort_flag()
+        assert got is .Some(v) && v == "high"
+    }
+    provide { std.sim.SimEnvStore(), std.sim.SimSysEnv } {
+        // dangling --effort with no level: no selection
+        std.sim.Env.push_arg("--effort")
+        assert config.effort_flag() is .None
+    }
+}
+
+test "effort_wire maps levels through settings; unknown level or empty mapping is None" {
+    let m = Map.new<str, str>()
+    m.insert("high", "high")
+    m.insert("xhigh", "wire-x")
+    let got = config.effort_wire(m, "xhigh")
+    assert got is .Some(v) && v == "wire-x"
+    assert config.effort_wire(m, "turbo") is .None
+    assert config.effort_wire(Map.new<str, str>(), "high") is .None
+}
+
+test "config.load resolves --effort argv through the mapping into settings.effort" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sim.SimEnvStore(), std.sim.SimSysEnv } {
+        std.sim.Env.set_var("HOME", "/home")
+        std.sim.Env.push_arg("--tui")
+        std.sim.Env.push_arg("--effort")
+        std.sim.Env.push_arg("xhigh")
+        std.sys.Fs.make_dir_all("/home/.blood-code")?
+        std.sys.write_text("/home/.blood-code/settings.json", settings_json_with_efforts())?
+        let c = config.load()?
+        assert c.effort == "xhigh"
+    }
+}
+

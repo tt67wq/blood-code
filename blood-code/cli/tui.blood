@@ -11,6 +11,7 @@ namespace cli
 pub fn msg_of(ev: view TurnEvent) -> shell.Msg {
     return match ev {
         .Delta { text } => .Delta { text: text.clone() },
+        .Thinking { .. } => .TurnBegin, // T-18 minimal branch: idempotent in-turn no-op (thinking ignored)
         .ToolStart { name, id } => .ToolStart { name: name.clone(), id: id.clone() },
         .ToolDone { id, result } => .ToolDone { id: id.clone(), result: result.clone() },
         .Compacted { summary } => .Compacted { summary: summary.clone() },

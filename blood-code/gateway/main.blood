@@ -59,6 +59,9 @@ pub struct ToolCall {
 /// Keys of the pending map are the wire "index" values as decimal strings.
 pub struct ChunkAcc {
     pub text: str,
+    /// Display-only thinking stream (reasoning/reasoning_content deltas).
+    /// Never persisted, never fed back; Reply carries no thinking (T-18).
+    pub thinking: str = "",
     pub ids: Map<str, str>,
     pub names: Map<str, str>,
     pub args: Map<str, str>,
@@ -152,6 +155,31 @@ pub fn request_body_tools(model: str, messages: [ChatMessage], tool_description:
     std.json.push_str_with(mut body, tool_description, std.json.PutStrOptions {})
     body.push_str(",\"parameters\":{\"type\":\"object\",\"properties\":{\"script\":{\"type\":\"string\"}},\"required\":[\"script\"]}}}]}")
     body.to_str()?
+}
+
+/// T-18 red stub: fold one chunk, returning (text delta, thinking delta).
+/// Stub: thinking always "" (reasoning fields still silently dropped).
+pub fn acc_apply_stream(mut acc: ChunkAcc, data: str) -> (str, str) {
+    let d = acc_apply(mut acc, data)
+    return (d, "")
+}
+
+/// T-18 red stub: plain request body with reasoning_effort. Stub: effort ignored.
+pub fn request_body_effort(model: str, messages: [ChatMessage], effort: str) -> str fails { std.Malformed } {
+    return request_body(model, messages)?
+}
+
+/// T-18 red stub: tools request body with reasoning_effort. Stub: effort ignored.
+pub fn request_body_tools_effort(model: str, messages: [ChatMessage], tool_description: str, effort: str) -> str fails { std.Malformed } {
+    return request_body_tools(model, messages, tool_description)?
+}
+
+/// T-18 red stub: chat_tools with effort + thinking callback. Stub: delegates, drops thinking.
+pub fn chat_tools_effort(base_url: str, model: str, messages: [ChatMessage], tool_description: str, effort: str, on_delta: |str| -> (), on_thinking: |str| -> ()) -> Reply
+    needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Stdio }
+    fails { http.ClientError, std.sys.IoError, std.Malformed }
+{
+    return chat_tools(base_url, model, messages, tool_description, on_delta)?
 }
 
 /// Parse one SSE data JSON chunk and return its text delta ("" when there is none).
