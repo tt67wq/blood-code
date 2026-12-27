@@ -171,19 +171,25 @@ test "slash complete_command completes a unique prefix with trailing space for a
 }
 
 test "slash complete_command cycles matches and reports count" {
-    // "/" 前缀多个匹配，index 轮换
+    // 空命令名（裸 "/"）不处于补全区
+    assert cli.complete_count("/") == 0
+    // "/c" 命中 clear/compact 两个，index 轮换
+    let n = cli.complete_count("/c")
+    assert n == 2
     let seen = Vec.new<str>()
-    let n = cli.complete_count("/")
-    assert n >= 5
     for i in 0..n {
-        let c = cli.complete_command("/", i)
-        assert c.starts_with("/")
+        let c = cli.complete_command("/c", i)
+        assert c.starts_with("/c")
         seen.push(c.clone())
     }
+    assert seen.contains("/clear")
+    assert seen.contains("/compact")
     // 轮换一圈回到起点
-    assert cli.complete_command("/", 0) == seen[0]
-    // 不同 Prefix 的匹配数不同
-    assert cli.complete_count("/e") >= 1
+    assert cli.complete_command("/c", 0) == seen[0]
+    assert cli.complete_command("/c", n) == seen[0]
+    // "/e" 命中 effort/exit
+    assert cli.complete_count("/e") == 2
+    assert seen.len() == 2
 }
 
 test "slash complete_command leaves non-commands and no-match untouched" {

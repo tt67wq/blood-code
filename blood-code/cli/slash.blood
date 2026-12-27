@@ -129,3 +129,70 @@ pub fn classify_action(s: Slash) -> Action {
     lines.push("unknown command /${s.name}; try /help")
     return Action.Output { lines: lines }
 }
+
+// ---- T-28: Tab 自动补全（对齐 fx：前缀匹配、多匹配轮换、带参命令尾加空格） ----
+
+/// 可补全的 slash 命令名清单（不含前导 /），按 fx 命令顺序。
+/// 元组第二个值：该命令是否有参数（补全后尾随空格）。
+pub fn completable_commands() -> Vec<(str, bool)> {
+    let out = Vec.new<(str, bool)>()
+    out.push(("help", false))
+    out.push(("status", false))
+    out.push(("effort", true))
+    out.push(("compact", false))
+    out.push(("clear", false))
+    out.push(("reset", false))
+    out.push(("new", false))
+    out.push(("resume", false))
+    out.push(("quit", false))
+    out.push(("exit", false))
+    return out
+}
+
+/// 输入行是否处于「命令名补全区」：trim 后以 / 开头且还没有后续空白（payload 未开始）。
+/// 返回命令名片段（不含前导 /）；不处于补全区 → None。
+fn complete_prefix(line: str) -> Option<str> {
+    // 不 trim 尾空白："/effort " 已经是「命令+参数区」，不能再补命令名；
+    // 只剥前导空白。
+    let t = line.trim_start()
+    if !t.starts_with("/") { return .None }
+    let body = t[1..]
+    if body.is_empty() { return .None }
+    for i in 0..body.len() {
+        let b = body.byte(i)
+        if b == ' ' || b == '\t' { return .None }
+    }
+    return .Some(body.clone())
+}
+
+/// 前缀命中项（按命令清单顺序，前缀大小写不敏感）。
+pub fn complete_count(line: str) -> u64 {
+    let .Some(p) = complete_prefix(line) else { return 0u64 }
+    let low = std.text.lower(p)
+    let n: u64 = 0
+    for (cmd, _) in completable_commands().view_of() {
+        if cmd.starts_with(low) { n = n + 1 }
+    }
+    return n
+}
+
+/// 第 index 个命中命令名（完整 /name，带参命令尾加空格）。
+/// 前缀细节：line 处于补全区且命中 → 返回 "/name" 或 "/name "；
+/// 否则 ""（调用方保持输入行不变）。
+pub fn complete_command(line: str, index: u64) -> str {
+    let .Some(p) = complete_prefix(line) else { return "" }
+    let low = std.text.lower(p)
+    let k: u64 = 0
+    for (cmd, has_args) in completable_commands().view_of() {
+        if !cmd.starts_with(low) { continue }
+        if k == index % complete_count(line) {
+            let out = std.bytes.Bytes.new()
+            out.push_str("/")
+            out.push_str(cmd)
+            if has_args { out.push_str(" ") }
+            return out.to_str() ?? ""
+        }
+        k = k + 1
+    }
+    return ""
+}

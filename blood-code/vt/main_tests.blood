@@ -331,3 +331,16 @@ test "vt t26: Editor busy feed turns ESC/Ctrl+C into quit_pending, never Quit or
     let e3 = Editor.take_edits(mut ed3)
     assert e3.len() == 1 && e3[0] == Edit.Quit
 }
+
+// ---- T-28: 空闲 Tab → Edit.Complete；busy Tab 吞掉 ----
+
+test "vt t28: idle Tab requests Complete, busy Tab is swallowed" {
+    let s = LineState.new(80)
+    let _ = LineState.feed(mut s, terminal.Event.Key { code: 'e', mods: 0, kind: terminal.KEY_PRESS }, false)
+    let tab = LineState.feed(mut s, terminal.Event.Key { code: terminal.KEY_TAB, mods: 0, kind: terminal.KEY_PRESS }, false)
+    assert tab == Edit.Complete
+    // busy：Tab 吞掉
+    let b = LineState.new(80)
+    let tb = LineState.feed(mut b, terminal.Event.Key { code: terminal.KEY_TAB, mods: 0, kind: terminal.KEY_PRESS }, true)
+    assert tb == Edit.Continue
+}

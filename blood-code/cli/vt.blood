@@ -492,6 +492,10 @@ fn vt_run_raw(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64) 
     let scratch: [u8; 1024] = [0; 1024]
     let chunk = std.bytes.Bytes.new()
     let quitting = false
+    let complete_idx: u64 = 0
+    // T-28: 一轮 Tab 轮换的「原前缀」——第一次 Tab 前输入行；文本被替换后
+    // 用它重算候选，连续 Tab 才能在多个命中间轮换（否则 /clear 只剩自身 1 候选）。
+    let complete_origin = std.bytes.Bytes.new()
     loop {
         chunk.clear()
         let eof = false
@@ -514,9 +518,20 @@ fn vt_run_raw(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64) 
         }
         let _ = vt.Editor.feed_bytes(mut ed, chunk.view_of(), std.perf.now_ns())
         let edits = vt.Editor.take_edits(mut ed)
+        // T-28: 有新键入（不是 Tab 触发的 Complete）→ 结束本轮 Tab 轮换
+        let has_complete = false
+        for e in edits.view_of() {
+            if e == .Complete { has_complete = true }
+        }
+        if chunk.len() > 0 && !has_complete {
+            complete_idx = 0
+            complete_origin.clear()
+        }
         for e in edits.view_of() {
             match e {
                 .Submit { text } => {
+                    complete_idx = 0
+                    complete_origin.clear()
                     match vt.classify_line(text) {
                         .Submit { text: tx } => {
                             // 提交先清提示符行再打 "you:" 行（vt_turn 内）
@@ -559,7 +574,29 @@ fn vt_run_raw(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64) 
                     }
                 },
                 .Quit => quitting = true,
-                .Clear => std.sys.Stdio.write_out(vt.Editor.redraw(ed).view_of())?,
+                .Clear => {
+                    complete_idx = 0
+                    complete_origin.clear()
+                    std.sys.Stdio.write_out(vt.Editor.redraw(ed).view_of())?
+                },
+                .Complete => {
+                    let cur = vt.Editor.text(ed)
+                    // 首次 Tab：记下原前缀；后续 Tab 用原前缀重算候选集合
+                    if complete_idx == 0 {
+                        complete_origin.clear()
+                        complete_origin.push_str(cur)
+                    }
+                    let origin = complete_origin.to_str() ?? ""
+                    let n = complete_count(origin)
+                    if n > 0 {
+                        let filled = complete_command(origin, complete_idx % n)
+                        if !filled.is_empty() {
+                            ed.line.input.set_text(filled)
+                            complete_idx = complete_idx + 1
+                        }
+                    }
+                    std.sys.Stdio.write_out(vt.Editor.redraw(ed).view_of())?
+                },
                 .Continue => (),
             }
             if quitting { break }
@@ -829,6 +866,14 @@ priv fn raw_edit_loop(mut ed: vt.Editor, on_submit: str -> (), now_ns: u64) -> u
                 },
                 .Quit => return 0,
                 .Clear => (),
+                .Complete => {
+                    let cur = vt.Editor.text(ed)
+                    let n = complete_count(cur)
+                    if n > 0 {
+                        let filled = complete_command(cur, 0)
+                        if !filled.is_empty() { ed.line.input.set_text(filled) }
+                    }
+                },
                 .Continue => (),
             }
         }

@@ -105,6 +105,8 @@ pub enum Edit {
     Quit,
     /// Esc：清空输入行
     Clear,
+    /// T-28: Tab 在空闲且命令名区：请求补全（调用方算候选并替换整行）
+    Complete,
 }
 
 /// 喂一个解码后的终端事件。busy 时 Ctrl+C 置 quit_pending（回合落盘后兑现）。
@@ -127,6 +129,11 @@ pub fn LineState.feed(mut s: LineState, ev: view terminal.Event, busy: bool) -> 
         }
         s.input.clear()
         return .Clear
+    }
+    if mods == 0 && code == terminal.KEY_TAB {
+        // T-28: busy 中 Tab 吞掉（不排队）；空闲请求命令补全
+        if busy { return .Continue }
+        return .Complete
     }
     if mods == 0 && code == terminal.KEY_ENTER {
         // busy 中 Enter 吞掉不排队（T-15 语义）：文本留在编辑器，回合结束再提交
