@@ -179,6 +179,7 @@ M2 实现时按桥面实际能力裁剪，不引入未实现的工具名。
 - Blood 语法：Option<T>；无 as 用 .to_u64()；! 非 not；try { expr? } catch { _ => ... }；${...} 内不转义引号；str 切片 s[a..b]（view 要 .clone()）
 - 测试：内存盘 provide { std.sim.SimDisk(), std.sys.SimFs, ... }；文件写走 std.sys.Fs.write_all（Libc 直通在 SimFs 里 ENOENT）
 - 教训（ISSUE-1）：磁盘格式测试必须覆盖每种帧形态（平铺+嵌套 JSON）；seal 入参=不含顶层闭括号的前缀，别用 ends_with 猜；worker 自报校验不可信，conductor 用标准解析器独立复核
+- **Channel/Sink 线性契约（T-24 钉死）**：Sink 进 fork 必须在 job 内 `ch.sink()`（外面 let 绑定再 move 进 fork 被 worker_violation 拒）；泵收尾用 `sink.release()` 非 `close()`（close 后 `Channel.into_vec` 排干掉尾字节）；`try_send` 的 Result 必须 match 消费，`let _ =` 不算消费；接收端 join 泵之后再 `into_vec` 排干（live_view 拒先排干后 join）。
 - **CRC 复核口径（conductor 三次踩坑，钉死）**：源码 session/main.blood:4 `payload_crc`（std.hash.crc32c Castagnoli）、:13 `seal`。整行 = `<payload>,"crc":"<8位小写hex>"}\n`，其中 **payload 是不含顶层闭括号的 JSON 前缀**（seal 负责补唯一的 `}`，嵌套括号不动）。独立复核正确做法：`i = line.rfind(b',"crc"')` → `crc32c(line[:i])`（**不加 b'}'**）与 `int(j['crc'], 16)` 比较（**hex 字符串非整数**）。禁止 json.dumps 重序列化后算 CRC（键序/空白会变）；帧类型字段是顶层 `type` 非 `item_type`。三次踩坑形态：①重序列化 ②误加闭括号 ③按 int 比 hex 字符串
 
 测量教训（conductor/评审反复踩，钉死）：
