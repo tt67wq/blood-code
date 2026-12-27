@@ -84,10 +84,12 @@ pub fn BusyKeys.cooked() -> BusyKeys {
 /// T-38: vt 会话级显示口径上下文。只装上一回合实测的 prompt_tokens
 /// （0 = 无/未知，回退 compactor.estimate_tokens 估算）。只影响状态行与
 /// /status 的显示，不影响 should_compact/压缩阈值；不落盘（本次进程内存活）。
-@derive(Copy)
+/// T-39: 另存最近一条 assistant 最终回复原文（/copy 用；"" = 本进程还没有回复）。
 pub struct VtContext {
     /// 上一回合 SSE usage 尾块实测的输入 token 数（0 = 未知）。
     pub last_prompt_tokens: u64 = 0,
+    /// 最近一条 assistant 最终回复原文（"" = 无；/reset /new 清空）。
+    pub last_reply: str = "",
 }
 
 /// 从 type-ahead 中剥掉退出字节（3=Ctrl+C、4=Ctrl+D），返回是否要求退出。
@@ -373,6 +375,54 @@ fn skill_names(home: str) -> Vec<str>
     return names
 }
 
+/// T-39: 把 text 写进 prog（args 追加参数）的 stdin 并等它退出：
+/// exit 0 → true；spawn/write 失败或非 0 退出 → false（不 fail）。
+/// 走 spawn_stdin 管道（Process.run 不支持写 stdin）。
+fn copy_via(prog: str, args: [str], text: str) -> bool needs { std.sys.Process } {
+    let cmd = std.sys.command(prog)
+    for a in args {
+        std.sys.arg(mut cmd, a)
+    }
+    let child = try { std.sys.spawn_stdin(cmd)? } catch { std.sys.IoError { .. } => return false }
+    let bytes = std.bytes.of_str(text)
+    let wrote = try { child.write_all(bytes.view_of())?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    if !wrote {
+        child.abort()
+        return false
+    }
+    let out = try { child.close()? } catch { std.sys.IoError { .. } => return false }
+    return match out.status {
+        .Code { code } => code == 0,
+        .Signal { .. } => false,
+        .Unknown => false,
+    }
+}
+
+/// T-39: 平台剪贴板命令：macOS pbcopy；Linux xclip -selection clipboard；
+/// 其它平台失败（false）。
+fn copy_to_clipboard(text: str) -> bool needs { std.sys.Process } {
+    if std.os.target_os() == 1 {
+        return copy_via("pbcopy", [], text)
+    }
+    if std.os.target_os() == 0 {
+        return copy_via("xclip", ["-selection", "clipboard"], text)
+    }
+    return false
+}
+
+/// T-39: /copy 的提示行（纯决策，fx 文案）：无回复优先，其次成败。
+fn copy_result_line(last_reply: str, copied: bool) -> str {
+    if last_reply.is_empty() {
+        return "No assistant reply to copy."
+    }
+    if copied {
+        return "Copied to clipboard."
+    }
+    return "Failed to copy to clipboard."
+}
+
 pub fn dispatch_slash(s: Slash, mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, mut ctx: VtContext) -> SlashOutcome
     needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, std.tasks.Tasks }
     fails { std.sys.IoError, std.Malformed }
@@ -478,6 +528,8 @@ pub fn dispatch_slash(s: Slash, mut t: Turn, mut messages: Vec<gateway.ChatMessa
             reset_messages(mut messages)
             // T-38: 历史已清空，旧实测计数不再代表当前上下文
             ctx.last_prompt_tokens = 0
+            // T-39: 旧回复不再属于当前上下文
+            ctx.last_reply = ""
             out.line("context reset")
             return out
         },
@@ -494,6 +546,8 @@ pub fn dispatch_slash(s: Slash, mut t: Turn, mut messages: Vec<gateway.ChatMessa
             t.history.clear()
             // T-38: 新会话无实测计数
             ctx.last_prompt_tokens = 0
+            // T-39: 新会话没有可复制的回复
+            ctx.last_reply = ""
             messages.clear()
             messages.push(gateway.ChatMessage { role: "system", content: system_prompt() })
             out.line("new session ${nid}")
@@ -512,6 +566,16 @@ pub fn dispatch_slash(s: Slash, mut t: Turn, mut messages: Vec<gateway.ChatMessa
             if !oc.compacted && !oc.summary_failed {
                 out.line("nothing to compact")
             }
+            return out
+        },
+        .Copy => {
+            // T-39: 只用本进程的 last_reply（不翻历史帧）；payload 忽略。
+            if ctx.last_reply.is_empty() {
+                out.line(copy_result_line("", false))
+                return out
+            }
+            let copied = copy_to_clipboard(ctx.last_reply)
+            out.line(copy_result_line(ctx.last_reply, copied))
             return out
         },
         .Quit => {
@@ -892,6 +956,8 @@ fn vt_turn(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, tex
             // T-38: used 优先实测 prompt_tokens（>0），否则回退估算。只改显示口径，
             // should_compact/压缩阈值仍按 estimate 预算（本任务明确不动压缩）。
             ctx.last_prompt_tokens = out.prompt_tokens
+            // T-39: 记住最近一条 assistant 最终回复原文（/copy 用，本进程内存活）
+            ctx.last_reply = out.final_text.clone()
             let used = if out.prompt_tokens > 0 { out.prompt_tokens } else { compactor.estimate_tokens(messages.view_of()) }
             emit_lines_raw([vt.Line { text: "${vt.status_line(used, budget, t.settings.context_window)}\n", err: false }], raw) ?? ()
         },
