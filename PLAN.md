@@ -129,6 +129,16 @@ T-25 ESC 真机补洞 ✅（164 测试绿）：T-24 的 ESC 只认「末尾孤�
 真序列（方向键/鼠标/paste）不误伤；未完成 CSI 等下一片补全；scan_quit 触发后 strip_esc 剥 ESC 键
 本体保留 type-ahead。真网关 pty（TERM=xterm-ghostty）：kitty 形态 ESC 流中 0.63s 停、孤立 ESC
 0.62s 停，均 exit 0。教训：**测中断键要用真终端的编码形态，pty 直写裸字节测不出协议差异**。
+
+T-26 ESC 中断后直接退进程 ✅（165 测试绿）：T-24/T-25 的 quit_pending 被 vt_run_raw 当成
+「退出程序」（沿用 T-13 busy-quit 的 deferred exit 语义）——ESC 打断一回合，进程就退出。
+修复：① vt_run_raw 里 quit_pending 只表示「本回合被打断」：收尾丢 type-ahead、重绘提示符、
+继续等输入（退出仍只认 q / 空闲 Ctrl+C / Ctrl+D）；cooked 路径同步去掉 return 0；
+② 回合残留 type-ahead 喂回同一编辑器时曾按空闲语义解码（ESC→Clear、Ctrl+C→Quit），
+Editor 加 busy 字段按 busy 语义解（出 quit_pending 不产生 Quit/Submit）；
+③ 测试：vt t26（busy Editor 解码 + 空闲 Ctrl+C 仍 Quit），全量 165 绿；
+真网关 pty（TERM=xterm-ghostty）：流中 kitty-ESC 中断 ~0.7-1.7s 后进程存活、提示符在、
+下一回合正常提交，空闲 ESC 仍清行。
 wave-2 候选（自用撞到再做）：blobs 外置、二进制回放缓存、JSONL 治理（见活页）、
 fx 31% 比例压缩策略对齐（现固定预算 128k，compact at 显示差异是策略不同非 bug）、网关 /models 能力查询（现读 settings metadata）。
 

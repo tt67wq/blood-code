@@ -314,3 +314,20 @@ test "vt t24: busy ESC sets quit_pending like Ctrl+C; idle ESC still clears" {
     assert esc_idle == Edit.Clear
     assert !i.quit_pending
 }
+
+// ---- T-26: 回合期 type-ahead 解码按 busy 语义；ESC 不产生 Quit ----
+
+test "vt t26: Editor busy feed turns ESC/Ctrl+C into quit_pending, never Quit or Submit" {
+    let ed = Editor.new(80)
+    ed.busy = true
+    // kitty 形态 ESC[27u（Ghostty 真实按键形态）
+    let _ = Editor.feed_bytes(mut ed, [27u8, 91u8, 50u8, 55u8, 117u8], 1_000_000)
+    let edits = Editor.take_edits(mut ed)
+    assert ed.line.quit_pending
+    assert edits.len() == 0
+    // 空闲 Ctrl+C 仍是 Quit 编辑决策
+    let ed3 = Editor.new(80)
+    let _ = Editor.feed_bytes(mut ed3, [3u8], 1_000_000)
+    let e3 = Editor.take_edits(mut ed3)
+    assert e3.len() == 1 && e3[0] == Edit.Quit
+}

@@ -5,7 +5,8 @@ namespace cli
 // 空闲 Ctrl+C 走终端 ISIG、Ctrl+D 即 EOF，进程零 termios 改动）。
 // 回合中切 raw（std.os.term_exit_enter_raw，ISIG 关、异常退出快照恢复），
 // on_event 钩子里非阻塞 poll+read 键盘（T-15 busy 泵同款分时）：
-// Ctrl+C/Ctrl+D 字节置 quit_pending，回合落盘收尾后兑现（T-13 busy-quit）；
+// Ctrl+C/Ctrl+D/ESC 字节置 quit_pending（T-26 起只表示「本回合被打断，回提示符」，
+// 不再退出进程；退出仍只认 q / 空闲 Ctrl+C / Ctrl+D）；
 // 其余字节进 type-ahead 缓冲不丢，回合结束恢复 cooked 后先于新输入处理
 // （\r 归一 \n；busy 中不回显，沿 T-13 缓存不丢语义）。raw 期 OPOST 关，
 // 输出行 \n 统一转 \r\n（scrollback 形态不变）。
@@ -349,24 +350,26 @@ fn vt_run_raw(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64) 
                             // 提交先清提示符行再打 "you:" 行（vt_turn 内）
                             std.sys.Stdio.write_out(b"\r\x1b[K")?
                             let busy = run_turn_held(mut t, mut messages, budget, tx)
+                            // T-26: quit_pending 只表示「这一回合被 ESC/Ctrl+C 打断」，
+                            // 中断后回到提示符继续；只有 q / 空闲 Ctrl+C / Ctrl+D 才退出。
                             if busy.quit_pending {
-                                quitting = true
+                                // 打断即收尾：不把 type-ahead 当新回合提交
+                                let _ = std.mem.replace(mut busy.ahead, std.bytes.Bytes.new())
                             } else if busy.ahead.len() > 0 {
-                                // type-ahead 喂回同一编辑器（不丢字节，语义沿 T-16）
+                                // type-ahead 喂回同一编辑器（不丢字节，语义沿 T-16）。
+                                // T-26: 这是回合残留，按 busy 语义解码——中断键出
+                                // quit_pending，不会变成 Quit 退出或 Submit 新回合。
+                                ed.busy = true
                                 let ahead = std.mem.replace(mut busy.ahead, std.bytes.Bytes.new())
                                 let _ = vt.Editor.feed_bytes(mut ed, ahead.view_of(), std.perf.now_ns())
-                                for e2 in vt.Editor.take_edits(mut ed).view_of() {
-                                    match e2 {
-                                        .Quit => quitting = true,
-                                        .Submit { text: t2 } => {
-                                            if vt.classify_line(t2) is .Submit { text: tx2 } {
-                                                std.sys.Stdio.write_out(b"\r\x1b[K")?
-                                                let b2 = run_turn_held(mut t, mut messages, budget, tx2)
-                                                if b2.quit_pending { quitting = true }
-                                            }
-                                        },
-                                        _ => (),
-                                    }
+                                let residual_quit = ed.line.quit_pending
+                                ed.line.quit_pending = false
+                                ed.busy = false
+                                let _ = vt.Editor.take_edits(mut ed)
+                                if residual_quit {
+                                    // 用户在回合收尾瞬间又按了中断键：丢弃残留输入，回提示符
+                                    std.sys.Stdio.write_out(vt.Editor.redraw(ed).view_of())?
+                                    continue
                                 }
                             }
                             std.sys.Stdio.write_out(vt.Editor.redraw(ed).view_of())?
@@ -413,8 +416,8 @@ fn vt_run_cooked(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u6
                 .Some(raw_line) => {
                     match vt.classify_line(raw_line) {
                         .Submit { text } => {
-                            let busy = run_turn_raw(mut t, mut messages, budget, text, mut pending)?
-                            if busy.quit_pending { return 0 }
+                            // T-26: 中断只结束本回合，回提示符继续（与 raw 一致）
+                            let _ = run_turn_raw(mut t, mut messages, budget, text, mut pending)?
                         },
                         .Ignore => (),
                         .Quit => return 0,
@@ -429,8 +432,7 @@ fn vt_run_cooked(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u6
                 if pending.len() > 0 {
                     let tail = pending.to_str() ?? ""
                     if vt.classify_line(tail) is .Submit { text } {
-                        let busy = run_turn_raw(mut t, mut messages, budget, text, mut pending)?
-                        if busy.quit_pending { return 0 }
+                        let _ = run_turn_raw(mut t, mut messages, budget, text, mut pending)?
                     }
                 }
                 return 0

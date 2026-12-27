@@ -247,10 +247,13 @@ pub struct Editor {
     pub stream: terminal.InputStream,
     pub buf: std.bytes.Bytes,
     pub edits: Vec<Edit>,
+    /// T-26: 回合期 type-ahead 复用同一编辑器解码时置 true——
+    /// ESC/Ctrl+C/Ctrl+D 出 quit_pending，不能当空闲按键产生 Quit/Submit。
+    pub busy: bool,
 }
 
 pub fn Editor.new(cols: u16) -> Editor {
-    return Editor { line: LineState.new(cols), stream: terminal.input_stream(), buf: std.bytes.Bytes.new(), edits: Vec.new<Edit>() }
+    return Editor { line: LineState.new(cols), stream: terminal.input_stream(), buf: std.bytes.Bytes.new(), edits: Vec.new<Edit>(), busy: false }
 }
 
 /// 喂一段原始字节（可为空 = 只到期检查），返回本次喂入产生的编辑决策数。
@@ -275,7 +278,7 @@ pub fn Editor.feed_bytes(mut ed: Editor, bytes: [u8], now: u64) -> u64 {
             },
             .Key { .. } => {
                 stalled = 0
-                let edit = LineState.feed(mut ed.line, ev, false)
+                let edit = LineState.feed(mut ed.line, ev, ed.busy)
                 if edit != Edit.Continue { ed.edits.push(edit) }
             },
             .Paste { span } => {
