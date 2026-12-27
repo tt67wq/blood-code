@@ -403,10 +403,15 @@ test "vt t41: record_history dedups adjacent and skips blanks; no preload" {
     // 非相邻重复保留
     s.record_history("a")
     assert s.history.len() == 4 && s.history[3] == "a"
-    // 空/空白不入库
+    // 空/空白（Ignore）不入库
     s.record_history("")
     s.record_history("   ")
     assert s.history.len() == 4
+    // q（Quit）不是 user 输入，不入库；"q what?" 是正常输入
+    s.record_history("q")
+    assert s.history.len() == 4
+    s.record_history("q what?")
+    assert s.history.len() == 5
 }
 
 test "vt t41: Up walks newest-first, Down returns to draft then stays empty" {
@@ -495,4 +500,5 @@ test "vt t41: history_prev/history_next pure cursor methods" {
     assert s.input.is_empty()
     assert !s.history_next() // 已不在历史：无效果
 }
+
 

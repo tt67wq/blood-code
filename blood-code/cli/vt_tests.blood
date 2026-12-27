@@ -1343,15 +1343,17 @@ test "vt t41 wiring: raw_loop Up refills last submit, Down walks back to empty" 
         std.sys.Stdio.Capture.set_tty(true)
         // one 提交、two 提交 → Up 回填 two 提交；Up Up 到 one 提交；
         // Down 回 two 提交；Down Down 越过最新 → 空行 Ignore（不提交）；q 退出
-        std.sys.Stdio.Capture.feed_text("one\rtwo\r\x1b[A\r\x1b[A\x1b[A\r\x1b[B\r\x1b[B\x1b[B\rq\r")
+        // 浏览中不提交（提交会退出浏览态）：Up Up Down 走到 two 再 Enter；
+        // Up Up 到 one 再 Enter；Down Down 越底回空行后空 Enter=Ignore；q 退出。
+        // 末尾补 \n：Capture 单次 read 吞整段，q 的 Quit 在下一轮空读 EOF 前兑现。
+        std.sys.Stdio.Capture.feed_text("one\rtwo\r\x1b[A\x1b[A\x1b[B\r\x1b[A\x1b[A\r\x1b[B\x1b[B\rq\r\n")
         let got = Vec.new<str>()
         assert raw_loop({ text => got.push(text.clone()) }, 1_000_000)? == 0
-        assert got.len() == 5
+        assert got.len() == 4
         assert got[0] == "one" && got[1] == "two"
-        assert got[2] == "two" // Up → 最新
-        assert got[3] == "one" // Up Up → 更旧（最旧再 Up 不动）
-        assert got[4] == "two" // Down → 前进回最新
-        // Down 越过最新回空行：Ignore 不提交（got 里没有第 6 条）
+        assert got[2] == "two" // Up→two Up→one Down→two：前进回最新后提交
+        assert got[3] == "one" // Up Up → 更旧（one）提交
+        // Down Down 越过最新回空行（草稿空）：空 Enter 是 Ignore（无第 5 条）
     }
 }
 
