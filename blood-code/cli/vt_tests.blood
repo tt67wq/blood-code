@@ -1019,3 +1019,29 @@ test "vt t36 slash: session log write failure aborts the enable without injectin
       }
     }
 }
+
+// ---- T-37: settings auto_compact_* → budget 接线（/status 显示新预算） ----
+
+test "vt t37 wiring: settings-derived budget feeds /status context line" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+        provide { std.sys.Stdio.Capture } {
+            let td = std.r#test.TempDir.with_prefix("t37s")?
+            defer td.close()?
+            let dir = td.join("s1")?
+            let t0 = slash_turn_for(dir, "sid-t37", "fake-model")?
+            let settings = config.Settings { provider: "magpie", base_url: "http://127.0.0.1:1/v1", model: "fake-model", context_window: 1_000_000, auto_compact_tokens: 300_000 }
+            let t = Turn { msg: "", settings: settings, home: t0.home, id: t0.id, dir: t0.dir, log: t0.log }
+            let messages = slash_messages()
+            messages.push(gateway.ChatMessage { role: "user", content: "hi" })
+            let budget = budget_for_settings(.None, t.settings)
+            assert budget == 300_000
+            let next = submit_slash_or_text("/status", mut t, mut messages, budget, false)?
+            assert next is .Handled
+            let out = std.sys.Stdio.Capture.stdout_text()?
+            assert out.contains("context:")
+            assert out.contains("300000")
+            assert out.contains("1000000")
+        }
+    }
+}
+
