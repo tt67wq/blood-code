@@ -68,7 +68,7 @@ test "slash classify_action help returns the help lines" {
         return
     }
     let want = cli.help_lines()
-    assert want.len() == 10
+    assert want.len() == 11
     assert lines.len() == want.len()
     for i in 0..lines.len() {
         assert lines[i] == want[i]
@@ -109,7 +109,7 @@ test "slash classify_action unknown command yields one guidance line" {
 
 test "slash help_lines lists fx commands in fx order with padded columns" {
     let lines = cli.help_lines()
-    let cmds = ["/help", "/clear", "/new", "/reset", "/resume", "/status", "/effort [level]", "/skills", "/compact", "/quit"]
+    let cmds = ["/help", "/clear", "/new", "/reset", "/resume", "/status", "/effort [level]", "/skills", "/copy", "/compact", "/quit"]
     let descs = [
         "show available slash commands",
         "start a fresh conversation while keeping managed processes",
@@ -119,6 +119,7 @@ test "slash help_lines lists fx commands in fx order with padded columns" {
         "show runtime configuration and the session ID",
         "choose the reasoning effort for the current model",
         "list available skills",
+        "copy the last assistant response",
         "summarize context into a fresh window",
         "exit the interactive shell",
     ]
@@ -174,9 +175,9 @@ test "slash complete_command completes a unique prefix with trailing space for a
 test "slash complete_command cycles matches and reports count" {
     // 空命令名（裸 "/"）不处于补全区
     assert cli.complete_count("/") == 0
-    // "/c" 命中 clear/compact 两个，index 轮换
+    // "/c" 命中 clear/compact/copy 三个，index 轮换
     let n = cli.complete_count("/c")
-    assert n == 2
+    assert n == 3
     let seen = Vec.new<str>()
     for i in 0..n {
         let c = cli.complete_command("/c", i)
@@ -185,12 +186,13 @@ test "slash complete_command cycles matches and reports count" {
     }
     assert seen.contains("/clear")
     assert seen.contains("/compact")
+    assert seen.contains("/copy")
     // 轮换一圈回到起点
     assert cli.complete_command("/c", 0) == seen[0]
     assert cli.complete_command("/c", n) == seen[0]
     // "/e" 命中 effort/exit
     assert cli.complete_count("/e") == 2
-    assert seen.len() == 2
+    assert seen.len() == 3
 }
 
 test "slash complete_command leaves non-commands and no-match untouched" {
@@ -250,4 +252,38 @@ test "slash completable_commands marks skills as has_args for trailing space" {
     }
     assert found
     assert cli.complete_command("/ski", 0) == "/skills "
+}
+
+// ---- T-39: /copy 复制最后一条 assistant 回复 ----
+
+test "slash classify_action routes copy to Action.Copy regardless of payload" {
+    assert cli.classify_action(cli.Slash { name: "copy", payload: "" }) == cli.Action.Copy
+    // 无参命令：payload 被忽略（与 quit 等一致）
+    assert cli.classify_action(cli.Slash { name: "copy", payload: "foo" }) == cli.Action.Copy
+}
+
+test "slash help_lines includes copy with the fx description" {
+    let lines = cli.help_lines()
+    let hit = false
+    for l in lines.view_of() {
+        if l.starts_with("/copy") {
+            hit = true
+            // 命令列宽 15 + 两空格 = 描述从第 17 字节起
+            assert l[17..].clone() == "copy the last assistant response"
+        }
+    }
+    assert hit
+}
+
+test "slash completable_commands lists copy as no-arg and /cop completes" {
+    let found = false
+    for (cmd, has_args) in cli.completable_commands().view_of() {
+        if cmd == "copy" {
+            found = true
+            assert !has_args
+        }
+    }
+    assert found
+    assert cli.complete_command("/cop", 0) == "/copy"
+    assert cli.complete_count("/cop") == 1
 }

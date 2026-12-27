@@ -1196,3 +1196,116 @@ test "vt t38 wiring: /reset drops the measured count, /status falls back to esti
         }
     }
 }
+
+// ---- T-39: /copy 复制最后一条 assistant 回复 ----
+// 剪贴板执行器走 std.sys.Process.Test（不碰机器剪贴板）：非空 program 恒成功；
+// 空 program → NotFound → 失败分支。真实 pbcopy/xclip 路径不在测试里跑。
+
+test "vt t39 copy: /copy with no reply prints the fx no-reply line" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+        provide { std.sys.Stdio.Capture, std.sys.Process.Test } {
+            let td = std.r#test.TempDir.with_prefix("t39a")?
+            defer td.close()?
+            let dir = td.join("a1")?
+            let t = slash_turn_for(dir, "sid-copy-a", "fake-model")?
+            let messages = slash_messages()
+            let ctx = VtContext {}
+            assert ctx.last_reply.is_empty()
+            let out = dispatch_slash(slash_req("/copy"), mut t, mut messages, 128_000, mut ctx)?
+            assert slash_text(out) == "No assistant reply to copy.\n"
+            // 不进引擎、不写日志
+            assert messages.len() == 1
+        }
+    }
+}
+
+test "vt t39 copy: /copy with a reply really runs the clipboard executor" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+        provide { std.sys.Stdio.Capture, std.sys.Process.Test } {
+            let td = std.r#test.TempDir.with_prefix("t39b")?
+            defer td.close()?
+            let dir = td.join("b1")?
+            let t = slash_turn_for(dir, "sid-copy-b", "fake-model")?
+            let messages = slash_messages()
+            let ctx = VtContext { last_reply: "最终回答原文\n第二行" }
+            // Process.Test 禁真 spawn（Denied）→ 执行器确定性失败：证明 dispatch
+            // 真调了复制路径而不是只打印成功提示；不碰机器剪贴板。
+            let out = dispatch_slash(slash_req("/copy"), mut t, mut messages, 128_000, mut ctx)?
+            assert slash_text(out) == "Failed to copy to clipboard.\n"
+            // payload 被忽略（无参命令，与 status 等一致）
+            let out2 = dispatch_slash(slash_req("/copy foo"), mut t, mut messages, 128_000, mut ctx)?
+            assert slash_text(out2) == "Failed to copy to clipboard.\n"
+            // 复制不消耗 last_reply
+            assert ctx.last_reply == "最终回答原文\n第二行"
+        }
+    }
+}
+
+test "vt t39 copy: copy_result_line locks the three fx prompt strings" {
+    // 无回复优先（copied 无关）
+    assert copy_result_line("", false) == "No assistant reply to copy."
+    assert copy_result_line("", true) == "No assistant reply to copy."
+    assert copy_result_line("回复", true) == "Copied to clipboard."
+    assert copy_result_line("回复", false) == "Failed to copy to clipboard."
+}
+
+test "vt t39 copy: clipboard executor maps spawn/write failures to false" {
+    provide { std.sys.Process.Test } {
+        // Test 层禁 native spawn（Denied）→ false；空 program（NotFound）同样 false
+        assert !copy_via("pbcopy", [], "hi")
+        assert !copy_via("xclip", ["-selection", "clipboard"], "hi")
+        assert !copy_via("", [], "hi")
+    }
+}
+
+test "vt t39 copy: /reset and /new clear last_reply like the measured count" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+        provide { std.sys.Stdio.Capture, std.sys.Process.Test } {
+            let td = std.r#test.TempDir.with_prefix("t39c")?
+            defer td.close()?
+            let dir = td.join("c1")?
+            let t0 = slash_turn_for(dir, "sid-copy-c", "fake-model")?
+            let home = td.join("home")?
+            let t = Turn { msg: "", settings: t0.settings.clone(), home: home.clone(), id: t0.id, dir: t0.dir, log: t0.log }
+            let messages = slash_messages()
+            let ctx = VtContext { last_reply: "旧回复" }
+            let out = dispatch_slash(slash_req("/reset"), mut t, mut messages, 128_000, mut ctx)?
+            assert slash_text(out).contains("context reset")
+            assert ctx.last_reply.is_empty()
+            ctx.last_reply = "又一条回复"
+            let out2 = dispatch_slash(slash_req("/new"), mut t, mut messages, 128_000, mut ctx)?
+            assert slash_text(out2).contains("new session ")
+            assert ctx.last_reply.is_empty()
+        }
+    }
+}
+
+test "vt t39 copy: vt_turn stores final_text into ctx.last_reply" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+    provide { std.sys.Stdio.Capture } {
+        let port: u16 = 39941
+        let replies = [sse_reply([delta_chunk("最终"), delta_chunk("回答")], true)]
+        let td = std.r#test.TempDir.with_prefix("t39d")?
+        defer td.close()?
+        let dir = td.join("d1")?
+        let t0 = turn_with_log(dir, "d1")?
+        let t = Turn { msg: "", settings: settings_for(port), home: t0.home, id: t0.id, dir: t0.dir, log: t0.log }
+        let messages = Vec.new<gateway.ChatMessage>()
+        messages.push(gateway.ChatMessage { role: "system", content: "sys" })
+        let ctx = VtContext {}
+        assert ctx.last_reply.is_empty()
+        let src = std.tasks.CancelSource.new()
+        defer src.close()
+        scope {
+            let server = fork { fake_gateway(port, replies, src.token())? }
+            try {
+                vt_turn(mut t, mut messages, 128_000, "复制我", mut BusyKeys.cooked(), mut ctx)
+                src.cancel()
+                let served = server.join()?
+                assert served == 1
+                assert ctx.last_reply == "最终回答"
+            } catch { e => { src.cancel(); fail e } }
+        }
+    }
+    }
+}
