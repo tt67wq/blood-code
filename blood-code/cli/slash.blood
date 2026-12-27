@@ -22,6 +22,8 @@ pub enum Action {
     Compact,
     /// T-39: 复制最后一条 assistant 回复到系统剪贴板（无参）
     Copy,
+    /// T-43: 取剪贴板图片挂到待发列表，随下条 user 消息发送（无参）
+    Paste,
     /// 退出进程
     Quit,
 }
@@ -82,6 +84,7 @@ pub fn help_lines() -> Vec<str> {
     out.push(help_line("/effort [level]", "choose the reasoning effort for the current model"))
     out.push(help_line("/skills", "list available skills"))
     out.push(help_line("/copy", "copy the last assistant response"))
+    out.push(help_line("/paste", "attach a clipboard image to the next message"))
     out.push(help_line("/compact", "summarize context into a fresh window"))
     out.push(help_line("/quit", "exit the interactive shell"))
     return out
@@ -120,6 +123,9 @@ pub fn classify_action(s: Slash) -> Action {
     if s.name == "copy" {
         return Action.Copy
     }
+    if s.name == "paste" {
+        return Action.Paste
+    }
     if s.name == "clear" {
         return Action.Clear
     }
@@ -148,6 +154,7 @@ pub fn completable_commands() -> Vec<(str, bool)> {
     out.push(("effort", true))
     out.push(("skills", true))
     out.push(("copy", false))
+    out.push(("paste", false))
     out.push(("compact", false))
     out.push(("clear", false))
     out.push(("reset", false))

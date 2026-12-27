@@ -39,14 +39,17 @@ test "delta_text yields empty on role-only, empty-delta and malformed chunks" {
 }
 
 test "request body encodes model, messages and stream:true with JSON escaping" {
-    let messages = [gateway.ChatMessage { role: "user", content: "say \"hi\"\nnow" }]
-    let body = gateway.request_body("dewu/qwen4-max", messages)?
-    let v = std.json.decode<std.json.Value>(body)?
-    assert (v.get("model")?.as_str() ?? "") == "dewu/qwen4-max"
-    assert v.get("stream")?.as_bool() ?? false
-    let m0 = v.get("messages")?.at(0)?
-    assert (m0.get("role")?.as_str() ?? "") == "user"
-    assert (m0.get("content")?.as_str() ?? "") == "say \"hi\"\nnow"
+    // T-43: request_body* now reads image attachments (needs std.sys.Fs)
+    provide { std.sys.Host } {
+        let messages = [gateway.ChatMessage { role: "user", content: "say \"hi\"\nnow" }]
+        let body = gateway.request_body("dewu/qwen4-max", messages)?
+        let v = std.json.decode<std.json.Value>(body)?
+        assert (v.get("model")?.as_str() ?? "") == "dewu/qwen4-max"
+        assert v.get("stream")?.as_bool() ?? false
+        let m0 = v.get("messages")?.at(0)?
+        assert (m0.get("role")?.as_str() ?? "") == "user"
+        assert (m0.get("content")?.as_str() ?? "") == "say \"hi\"\nnow"
+    }
 }
 
 // ---- T-18: reasoning 双字段折叠 + effort 上 wire ----
@@ -94,6 +97,8 @@ test "reasoning null / non-string / missing is a no-op; content path unchanged" 
 }
 
 test "request_body_effort splices reasoning_effort; empty effort keeps the body byte-identical" {
+    // T-43: request_body* now reads image attachments (needs std.sys.Fs)
+    provide { std.sys.Host } {
     let messages = [gateway.ChatMessage { role: "user", content: "9.11和9.9哪个大" }]
     let plain = gateway.request_body("dewu/qwen4-max", messages)?
     assert gateway.request_body_effort("dewu/qwen4-max", messages, "")? == plain
@@ -104,9 +109,12 @@ test "request_body_effort splices reasoning_effort; empty effort keeps the body 
     assert v.get("stream")?.as_bool() ?? false
     // exact splice shape: field appended before the closing brace
     assert with == "${plain[0..plain.len() - 1]},\"reasoning_effort\":\"high\"}"
+    }
 }
 
 test "request_body_tools_effort carries effort plus the codemode tools; empty effort byte-identical" {
+    // T-43: request_body* now reads image attachments (needs std.sys.Fs)
+    provide { std.sys.Host } {
     let messages = [gateway.ChatMessage { role: "user", content: "问" }]
     let plain = gateway.request_body_tools("dewu/qwen4-max", messages, "Run a Lua script.")?
     assert gateway.request_body_tools_effort("dewu/qwen4-max", messages, "Run a Lua script.", "")? == plain
@@ -115,6 +123,7 @@ test "request_body_tools_effort carries effort plus the codemode tools; empty ef
     assert (v.get("reasoning_effort")?.as_str() ?? "") == "xhigh"
     assert v.get("tools")?.len() == 1
     assert with == "${plain[0..plain.len() - 1]},\"reasoning_effort\":\"xhigh\"}"
+    }
 }
 
 
@@ -165,4 +174,78 @@ test "t38: acc_apply_stream folds the usage tail too" {
     let (d2, k2) = acc_apply_stream(mut acc, "{\"choices\":[],\"usage\":{\"prompt_tokens\":307,\"completion_tokens\":28,\"total_tokens\":335}}")
     assert d2 == "" && k2 == ""
     assert acc.prompt_tokens == 307
+}
+
+// ---- T-43: 图片附件上 wire（OpenAI 多段 content）----
+
+test "t43: request_body with images emits a multipart content array with data-url base64" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("t43gw")?
+        defer td.close()?
+        let png = td.join("1.png")?
+        std.sys.Fs.write(png, [137, 80, 78, 71, 13, 10, 26, 10])?
+        let imgs = Vec.new<str>()
+        imgs.push(png.clone())
+        let messages = [
+            gateway.ChatMessage { role: "system", content: "sys" },
+            gateway.ChatMessage { role: "user", content: "看图", images: imgs },
+        ]
+        let body = gateway.request_body("m", messages)?
+        assert body.contains("\"type\":\"image_url\"")
+        assert body.contains("data:image/png;base64,")
+        let v = std.json.decode<std.json.Value>(body)?
+        let m1 = v.get("messages")?.at(1)?
+        let content = m1.get("content")?
+        assert content.len() == 2
+        assert (content.at(0)?.get("type")?.as_str() ?? "") == "text"
+        assert (content.at(0)?.get("text")?.as_str() ?? "") == "看图"
+        assert (content.at(1)?.get("type")?.as_str() ?? "") == "image_url"
+        // [137,80,78,71,13,10,26,10] 的标准 base64
+        assert (content.at(1)?.get("image_url")?.get("url")?.as_str() ?? "") == "data:image/png;base64,iVBORw0KGgo="
+        // system 消息保持纯字符串 content
+        assert (v.get("messages")?.at(0)?.get("content")?.as_str() ?? "") == "sys"
+    }
+}
+
+test "t43: request_body without images is byte-identical to the plain string form" {
+    provide { std.sys.Host } {
+        let messages = [gateway.ChatMessage { role: "user", content: "plain" }]
+        let plain = gateway.request_body("m", messages)?
+        // images 默认空 → 输出与显式空列表逐字节一致（golden 形态）
+        let empty = [gateway.ChatMessage { role: "user", content: "plain", images: Vec.new<str>() }]
+        assert gateway.request_body("m", empty)? == plain
+        assert plain.contains("\"content\":\"plain\"")
+        assert !plain.contains("image_url")
+        // 空 content + images → 仍走纯字符串（契约：content 非空才多段）
+        let td = std.r#test.TempDir.with_prefix("t43gw2")?
+        defer td.close()?
+        let png = td.join("1.png")?
+        std.sys.Fs.write(png, [1, 2, 3])?
+        let imgs = Vec.new<str>()
+        imgs.push(png)
+        let blank = [gateway.ChatMessage { role: "user", content: "", images: imgs }]
+        let b = gateway.request_body("m", blank)?
+        assert b.contains("\"content\":\"\"")
+        assert !b.contains("image_url")
+    }
+}
+
+test "t43: unreadable image path falls back to plain string content, never fails" {
+    provide { std.sys.Host } {
+        let imgs = Vec.new<str>()
+        imgs.push("/nonexistent/t43-no-such-image.png")
+        let messages = [gateway.ChatMessage { role: "user", content: "图在哪", images: imgs }]
+        let body = gateway.request_body("m", messages)?
+        assert body.contains("\"content\":\"图在哪\"")
+        assert !body.contains("image_url")
+    }
+}
+
+test "t43: ChatMessage clone carries images (engine round-trip copies stay lossless)" {
+    let imgs = Vec.new<str>()
+    imgs.push("/s/images/1.png")
+    let m = gateway.ChatMessage { role: "user", content: "x", images: imgs }
+    let c = m.clone()
+    assert c.images.len() == 1
+    assert c.images[0] == "/s/images/1.png"
 }

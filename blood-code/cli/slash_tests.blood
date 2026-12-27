@@ -68,7 +68,7 @@ test "slash classify_action help returns the help lines" {
         return
     }
     let want = cli.help_lines()
-    assert want.len() == 11
+    assert want.len() == 12
     assert lines.len() == want.len()
     for i in 0..lines.len() {
         assert lines[i] == want[i]
@@ -109,7 +109,7 @@ test "slash classify_action unknown command yields one guidance line" {
 
 test "slash help_lines lists fx commands in fx order with padded columns" {
     let lines = cli.help_lines()
-    let cmds = ["/help", "/clear", "/new", "/reset", "/resume", "/status", "/effort [level]", "/skills", "/copy", "/compact", "/quit"]
+    let cmds = ["/help", "/clear", "/new", "/reset", "/resume", "/status", "/effort [level]", "/skills", "/copy", "/paste", "/compact", "/quit"]
     let descs = [
         "show available slash commands",
         "start a fresh conversation while keeping managed processes",
@@ -120,6 +120,7 @@ test "slash help_lines lists fx commands in fx order with padded columns" {
         "choose the reasoning effort for the current model",
         "list available skills",
         "copy the last assistant response",
+        "attach a clipboard image to the next message",
         "summarize context into a fresh window",
         "exit the interactive shell",
     ]
@@ -286,4 +287,36 @@ test "slash completable_commands lists copy as no-arg and /cop completes" {
     assert found
     assert cli.complete_command("/cop", 0) == "/copy"
     assert cli.complete_count("/cop") == 1
+}
+
+// ---- T-43: /paste 剪贴板图片命令 ----
+
+test "slash classify_action routes paste to Action.Paste regardless of payload" {
+    assert cli.classify_action(cli.Slash { name: "paste", payload: "" }) == cli.Action.Paste
+    assert cli.classify_action(cli.Slash { name: "paste", payload: "foo" }) == cli.Action.Paste
+}
+
+test "slash help_lines includes paste with its description" {
+    let lines = cli.help_lines()
+    let hit = false
+    for l in lines.view_of() {
+        if l.starts_with("/paste") {
+            hit = true
+            assert l[17..].clone() == "attach a clipboard image to the next message"
+        }
+    }
+    assert hit
+}
+
+test "slash completable_commands lists paste as no-arg and /pas completes" {
+    let found = false
+    for (cmd, has_args) in cli.completable_commands().view_of() {
+        if cmd == "paste" {
+            found = true
+            assert !has_args
+        }
+    }
+    assert found
+    assert cli.complete_command("/pas", 0) == "/paste"
+    assert cli.complete_count("/pas") == 1
 }

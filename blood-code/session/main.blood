@@ -32,6 +32,9 @@ pub struct Frame {
     pub covers_through_seq: u64 = 0,
     /// context_checkpoint frames: the compaction summary text.
     pub summary: str = "",
+    /// T-43: user frames: attached image filenames relative to the session
+    /// dir (e.g. "images/1.png"); empty for every other frame kind.
+    pub images: Vec<str> = Vec.new(),
 }
 
 /// Append-only session log at <dir>/log.jsonl, fx v2 envelope subset for M1.
@@ -54,7 +57,27 @@ fn Log.emit(mut l: Log, kind: str, body: str) needs { std.sys.Fs, std.sys.Clock 
 }
 
 pub fn Log.append_user(mut l: Log, turn: u64, text: str) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    // 空 images 走原字节形态（golden：老帧格式逐字节不变）
     l.emit("item", "\"turn\":${turn},\"type\":\"user\",\"data\":{\"text\":${std.json.encode(text)},\"images\":[],\"work_id\":null}")?
+}
+
+/// T-43: user frame with image attachments. Filenames are relative to the
+/// session dir ("images/<n>.png"); they land in the existing "images" field.
+pub fn Log.append_user_images(mut l: Log, turn: u64, text: str, images: [str]) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    if images.len() == 0 {
+        return l.append_user(turn, text)?
+    }
+    let arr = std.bytes.Bytes.new()
+    arr.push_str("[")
+    let first = true
+    for img in images {
+        if !first { arr.push_str(",") }
+        first = false
+        std.json.push_str_with(mut arr, img, std.json.PutStrOptions {})
+    }
+    arr.push_str("]")
+    let imgs = try { arr.to_str()? } catch { std.Malformed { .. } => "[]" }
+    l.emit("item", "\"turn\":${turn},\"type\":\"user\",\"data\":{\"text\":${std.json.encode(text)},\"images\":${imgs},\"work_id\":null}")?
 }
 
 pub fn Log.append_assistant(mut l: Log, turn: u64, text: str) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
@@ -158,7 +181,25 @@ pub fn replay(path: str) -> Vec<Frame> needs { std.sys.Fs } fails { std.sys.IoEr
         let summary = if item_type == "context_checkpoint" {
             try { cur.field("data")?.field("summary")?.as_str()? } catch { _ => "" }
         } else { "" }
-        out.push(Frame { kind: kind, seq: seq, turn: turn, item_type: item_type, text: frame_text, tool_calls_json: tool_calls_json, tool_call_id: tool_call_id, covers_through_seq: covers, summary: summary })
+        // T-43: user 帧 images 数组（缺失/坏形 → 空，向前兼容旧日志）
+        let images = Vec.new<str>()
+        if item_type == "user" {
+            let arr_opt = try { cur.field("data")?.get_field("images")? } catch {
+                std.json.Bad { .. } => .None,
+            }
+            if arr_opt is .Some(arr) {
+                let it = arr
+                loop {
+                    let el = try { it.next_elem()? } catch { std.json.Bad { .. } => break }
+                    let .Some(e) = el else { break }
+                    let name = try { e.as_str()? } catch {
+                        std.json.Bad { .. } => continue,
+                    }
+                    images.push(name)
+                }
+            }
+        }
+        out.push(Frame { kind: kind, seq: seq, turn: turn, item_type: item_type, text: frame_text, tool_calls_json: tool_calls_json, tool_call_id: tool_call_id, covers_through_seq: covers, summary: summary, images: images })
     }
     return out
 }
