@@ -101,6 +101,9 @@ T-31 /skills 参数补全 ✅（197 测试绿）：/skills 标记 has_args（补
 按发现的 skill 名补全 /skills <name>（大小写不敏感，多匹配连续 Tab 轮换）；payload 已有空格（第二词）不补。
 cli/slash.blood 新增 skill_arg_prefix / complete_skill_arg；vt_run_raw Complete 先试 skill 名再回退命令名。
 pty 实测 /skills con<Tab> → /skills conductor。
+T-32 /skills <name> 启用 skill ✅（199 测试绿）：payload 非空按名精确查 skill → 读 SKILL.md →
+以 fx 风格 <skill_content name=... location=... complete="true"> 包裹成一条 user 消息注入 messages
+（跨回合常驻，等同 fx $skill 提及）；未知名一行 "skill not found: X" 不注入；空 payload 仍列全表。
 wave-2 候选（自用撞到再做）：blobs 外置、二进制回放缓存、JSONL 治理、
 fx 31% 比例压缩策略对齐、网关 /models 能力查询。
 
