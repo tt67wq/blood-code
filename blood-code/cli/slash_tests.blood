@@ -211,7 +211,7 @@ test "slash classify_action routes skills to Output stub and completes /skills" 
         return
     }
     assert lines.len() == 0
-    assert cli.complete_command("/ski", 0) == "/skills"
+    assert cli.complete_command("/ski", 0) == "/skills "
     assert cli.complete_count("/skills") == 1
 }
 
@@ -222,4 +222,32 @@ test "slash help_lines includes the skills command" {
         if l.starts_with("/skills") { hit = true }
     }
     assert hit
+}
+
+// ---- T-31: /skills <name> 参数 Tab 补全 ----
+
+test "slash skills arg completion: prefix match, cycle, trailing space consumed" {
+    let names = ["alpha", "alpine", "beta", "conductor"]
+    // 唯一/多匹配前缀
+    assert cli.complete_skill_arg("/skills al", 0, names) == "/skills alpha"
+    assert cli.complete_skill_arg("/skills al", 1, names) == "/skills alpine"
+    assert cli.complete_skill_arg("/skills al", 2, names) == "/skills alpha"
+    assert cli.complete_skill_arg("/skills be", 0, names) == "/skills beta"
+    assert cli.complete_skill_arg("/skills con", 0, names) == "/skills conductor"
+    // 无匹配/非 skills 命令/无前缀保持空
+    assert cli.complete_skill_arg("/skills zzz", 0, names) == ""
+    assert cli.complete_skill_arg("/help al", 0, names) == ""
+    assert cli.complete_skill_arg("/skills ", 0, names) == "/skills alpha"
+}
+
+test "slash completable_commands marks skills as has_args for trailing space" {
+    let found = false
+    for (cmd, has_args) in cli.completable_commands().view_of() {
+        if cmd == "skills" {
+            found = true
+            assert has_args
+        }
+    }
+    assert found
+    assert cli.complete_command("/ski", 0) == "/skills "
 }

@@ -333,6 +333,17 @@ fn reset_messages(mut messages: Vec<gateway.ChatMessage>) {
 
 /// T-27b: slash 分发（提交点 parse_slash 之后）。所有命令都在本地完成：
 /// 只改 t/messages/输出行，不写 session 日志（/new 建新日志除外），不进引擎回合。
+/// T-31: 供 Tab 补全用的 skill 名列表（4 个根发现；任何 IoError 兜底为空）。
+fn skill_names(home: str) -> Vec<str>
+    needs { std.sys.Fs, std.sys.Env }
+{
+    let cwd = std.sys.Env.var("PWD") ?? ""
+    let found = try { discover_skills(home, cwd)? } catch { _ => Vec.new<Skill>() }
+    let names = Vec.new<str>()
+    for sk in found.view_of() { names.push(sk.name.clone()) }
+    return names
+}
+
 pub fn dispatch_slash(s: Slash, mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64) -> SlashOutcome
     needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, std.tasks.Tasks }
     fails { std.sys.IoError, std.Malformed }
@@ -602,12 +613,20 @@ fn vt_run_raw(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64) 
                         complete_origin.push_str(cur)
                     }
                     let origin = complete_origin.to_str() ?? ""
-                    let n = complete_count(origin)
-                    if n > 0 {
-                        let filled = complete_command(origin, complete_idx % n)
-                        if !filled.is_empty() {
-                            ed.line.input.set_text(filled)
-                            complete_idx = complete_idx + 1
+                    // T-31: /skills <name> 参数区补 skill 名；否则补命令名
+                    let names = skill_names(t.home)
+                    let arg_filled = complete_skill_arg(origin, complete_idx, names.view_of())
+                    if !arg_filled.is_empty() {
+                        ed.line.input.set_text(arg_filled)
+                        complete_idx = complete_idx + 1
+                    } else {
+                        let n = complete_count(origin)
+                        if n > 0 {
+                            let filled = complete_command(origin, complete_idx % n)
+                            if !filled.is_empty() {
+                                ed.line.input.set_text(filled)
+                                complete_idx = complete_idx + 1
+                            }
                         }
                     }
                     std.sys.Stdio.write_out(vt.Editor.redraw(ed).view_of())?
@@ -882,6 +901,7 @@ priv fn raw_edit_loop(mut ed: vt.Editor, on_submit: str -> (), now_ns: u64) -> u
                 .Quit => return 0,
                 .Clear => (),
                 .Complete => {
+                    // raw_edit_loop 无 Turn/home 上下文：只补命令名（skill 参数补全在 vt_run_raw）
                     let cur = vt.Editor.text(ed)
                     let n = complete_count(cur)
                     if n > 0 {
