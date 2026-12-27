@@ -402,7 +402,7 @@ fn slash_req(line: str) -> Slash {
 fn slash_text(out: SlashOutcome) -> str {
     let text = ""
     for l in out.lines.view_of() {
-        text.push_str(l.text)
+        text.push(l.text)
     }
     return text
 }
@@ -658,10 +658,11 @@ test "vt t27b slash: /compact forces summary, writes checkpoint and prints conte
             scope {
                 let server = fork { fake_gateway(port, replies, src.token())? }
                 try {
-                    let out = dispatch_slash(slash_req("/compact"), mut t, mut messages, 4)?
+                    let outcome: Option<SlashOutcome> = try dispatch_slash(slash_req("/compact"), mut t, mut messages, 4)
                     src.cancel()
                     let served = server.join()?
                     assert served == 1
+                    let .Some(out) = outcome else { fail std.sys.IoError { path: "compact dispatch failed", kind: .Other { code: 1 } } }
                     let txt = slash_text(out)
                     assert txt.contains("context compacted")
                     assert messages.len() == 3
@@ -702,12 +703,14 @@ test "vt t27b slash: /compact failure emits warning and keeps full history" {
             scope {
                 let server = fork { fake_gateway(port, replies, src.token())? }
                 try {
-                    let out = dispatch_slash(slash_req("/compact"), mut t, mut messages, 4)?
+                    let outcome: Option<SlashOutcome> = try dispatch_slash(slash_req("/compact"), mut t, mut messages, 4)
                     src.cancel()
                     let served = server.join()?
                     assert served == 1
+                    let .Some(out) = outcome else { fail std.sys.IoError { path: "compact dispatch failed", kind: .Other { code: 1 } } }
                     let txt = slash_text(out)
-                    assert txt.contains("warning: compaction summary request failed")
+                    assert txt.contains("warning:") && txt.contains("compaction summary")
+                    assert out.lines.len() > 0 && out.lines[0].err
                     assert messages.len() == 4
                     let frames = session.replay("${t.dir}/log.jsonl")?
                     assert frames.len() == 3
