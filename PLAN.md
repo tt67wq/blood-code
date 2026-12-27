@@ -113,7 +113,7 @@ cancel token，取消即写一字节——脚本执行期没有事件回调，�
 lua.run_with_watch(script, watch_fd, call) 为沙箱中断面，fd<0 = 旧路径逐字节不变。
 RunResult.interrupted 区分用户中断与脚本 bug；中断帧照落盘后干净收尾。
 
-T-24 全程可中断 ✅（165 测试绿，真网关 pty 实测桥内 sleep 30 期间 Ctrl-C 83ms/ESC 91ms/Ctrl-D 55ms
+T-24 全程可中断 ✅（162 测试绿，真网关 pty 实测桥内 sleep 30 期间 Ctrl-C 83ms/ESC 91ms/Ctrl-D 55ms
 即停、流沉默期 ~1s 内停，全部 exit 0、帧 CRC 全过）：用户实测 T-22/T-23 后仍无法中断的根因是
 **键盘泵只挂在事件钩子上**——流沉默/工具执行期没有事件，按键根本没人读。修复三件：
 ① vt_turn 回合全程 fork keyboard_pump 任务（50ms 片 poll fd 0，退出字节即 cancel + channel 送回
