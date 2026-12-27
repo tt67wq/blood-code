@@ -139,6 +139,13 @@ Editor 加 busy 字段按 busy 语义解（出 quit_pending 不产生 Quit/Submi
 ③ 测试：vt t26（busy Editor 解码 + 空闲 Ctrl+C 仍 Quit），全量 165 绿；
 真网关 pty（TERM=xterm-ghostty）：流中 kitty-ESC 中断 ~0.7-1.7s 后进程存活、提示符在、
 下一回合正常提交，空闲 ESC 仍清行。
+T-27 slash commands ✅（184 测试绿，T-27a+T-27b 两 worker 并行/TDD 红绿/合流 0f4f25c+b2469de）：
+纯行式子集（无 fx picker/menu）：/help /status /effort [level] /compact /clear /reset /new /resume /quit(/exit)；
+未知 /xxx 打印 unknown 回提示符、绝不送引擎。cli/slash.blood 纯函数（parse_slash/classify_action/help_lines/
+resolve_effort/effort_levels），cli/vt.blood dispatch_slash 提交点拦截（raw+cooked）；/compact 走 engine.compact_now
+（maybe_compact 加 force 参数，唯一 engine 授权改动）；/effort 改 t.settings.effort 仅会话内；/reset 只留 system；
+/new 新 id 新日志。pty 实测 /help /status /effort /effort bogus /nope /quit 全过 exit 0。
+教训：conductor 写 manifest ownership 必须纯路径，带括号注释会让 jev precheck 前缀匹配失败（T-27b 卡过一轮）。
 wave-2 候选（自用撞到再做）：blobs 外置、二进制回放缓存、JSONL 治理（见活页）、
 fx 31% 比例压缩策略对齐（现固定预算 128k，compact at 显示差异是策略不同非 bug）、网关 /models 能力查询（现读 settings metadata）。
 
