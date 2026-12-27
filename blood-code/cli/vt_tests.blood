@@ -855,3 +855,167 @@ test "vt t35 markdown: vt_turn renders **bold** delta as ANSI and flushes at tur
     }
     }
 }
+
+// ---- T-36: /skills <name> 注入的 skill user 消息必须同步落盘 ----
+// 只修一件事：启用时 t.log.append_user(t.turn, msg) 与 messages 对齐，
+// 否则 covered_seq 首条即失配返回 0，checkpoint covers=0 → 压缩失效。
+
+test "vt t36 slash: /skills <name> writes the skill user frame to the session log" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+      provide { std.sys.Stdio.Capture } {
+        let td = std.r#test.TempDir.with_prefix("t36s")?
+        defer td.close()?
+        let home = td.path()
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("PWD", "/ws"), ("HOME", home.clone())])?) } {
+            let skdir = "${home}/.claude/skills/alpha"
+            std.sys.Fs.make_dir_all(skdir)?
+            std.sys.write_text("${skdir}/SKILL.md", "---\nname: alpha\ndescription: does alpha things\n---\n# Alpha\nFollow these steps.\n")?
+            let dir = td.join("s1")?
+            let t0 = slash_turn_for(dir, "sid-t36s", "fake-model")?
+            let t = Turn { msg: "", settings: t0.settings, home: home.clone(), id: t0.id, dir: t0.dir, log: t0.log }
+            let messages = slash_messages()
+            let next = submit_slash_or_text("/skills alpha", mut t, mut messages, 128_000, true)?
+            assert next is .Handled
+            assert messages.len() == 2
+            let frames = session.replay("${dir}/log.jsonl")?
+            // session_created + 新增 skill user 帧
+            assert frames.len() == 2
+            assert frames[1].kind == "item"
+            assert frames[1].item_type == "user"
+            assert frames[1].text == messages[1].content
+            // turn 口径与 vt_turn 的 append_user(t.turn, ...) 一致（fresh session = 1）
+            assert frames[1].turn == 1
+        }
+      }
+    }
+}
+
+test "vt t36 compact: checkpoint covers_through_seq stays > 0 after a skill enable" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+      provide { std.sys.Stdio.Capture } {
+        let port: u16 = 39896
+        let td = std.r#test.TempDir.with_prefix("t36c")?
+        defer td.close()?
+        let home = td.path()
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("PWD", "/ws"), ("HOME", home.clone())])?) } {
+            let skdir = "${home}/.claude/skills/alpha"
+            std.sys.Fs.make_dir_all(skdir)?
+            // 长 skill 正文单独就超过 budget*KEPT_PERCENT 的保留额度：plan 必然把它切进摘要前缀
+            let body = std.text.repeat("skill 规则内容很长需要被压缩，", 80)
+            std.sys.write_text("${skdir}/SKILL.md", "---\nname: alpha\ndescription: does alpha things\n---\n${body}")?
+            let dir = td.join("c1")?
+            let t0 = slash_turn_for(dir, "sid-t36c", "fake-model")?
+            let settings = settings_for(port)
+            let t = Turn { msg: "", settings: settings.clone(), home: home.clone(), id: t0.id, dir: t0.dir, log: t0.log }
+            let messages = slash_messages()
+            let next = submit_slash_or_text("/skills alpha", mut t, mut messages, 200, true)?
+            assert next is .Handled
+            messages.push(gateway.ChatMessage { role: "user", content: "q" })
+            messages.push(gateway.ChatMessage { role: "assistant", content: "a" })
+            // 真实回合的帧形态：pending user(q) + assistant(a) 已落盘
+            t.log.append_user(t.turn, "q")?
+            t.log.append_assistant(t.turn, "a")?
+            messages.push(gateway.ChatMessage { role: "user", content: "next" })
+            let replies = [ sse_reply([delta_chunk("要点：skill 规则")], true) ]
+            let src = std.tasks.CancelSource.new()
+            defer src.close()
+            scope {
+                let server = fork { fake_gateway(port, replies, src.token())? }
+                try {
+                    let events = Vec.new<str>()
+                    let outcome: Option<CompactOutcome> = try compact_now(settings, mut t, mut messages, 200, { ev => events.push(event_line(ev)) })
+                    src.cancel()
+                    let poke: Option<std.os.Fd> = try { .Some(std.sys.Net.connect(.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f00_0001 }, port: port }, .None)?) } catch { std.sys.IoError { .. } => .None }
+                    match poke { .Some(pfd) => std.sys.Net.close_quiet(move pfd), .None => () }
+                    let served = server.join()?
+                    assert served == 1
+                    let .Some(oc) = outcome else { fail std.sys.IoError { path: "compact_now failed", kind: .Other { code: 1 } } }
+                    assert oc.compacted
+                    let frames = session.replay("${dir}/log.jsonl")?
+                    let last = frames[frames.len() - 1]
+                    assert last.item_type == "context_checkpoint"
+                    // 未落盘的 skill 消息曾让 covered_seq 首条失配 → covers=0（压缩失效）。
+                    // 落盘对齐后 covers 必须盖住 skill 帧（seq 2）。
+                    assert last.covers_through_seq > 0
+                    assert last.covers_through_seq == 2
+                    // resume：summary 顶替 skill 前缀，q/a 原样重放，skill 消息不再单独出现
+                    let hist = history_from(frames.view_of())
+                    assert hist.len() == 3
+                    assert hist[0].content.contains("[conversation summary]")
+                    assert hist[1].content == "q"
+                    assert hist[2].content == "a"
+                } catch { e => { src.cancel(); fail e } }
+            }
+        }
+      }
+    }
+}
+
+test "vt t36 resume: history_from replays the skill user message exactly once, in order" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+      provide { std.sys.Stdio.Capture } {
+        let td = std.r#test.TempDir.with_prefix("t36r")?
+        defer td.close()?
+        let home = td.path()
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("PWD", "/ws"), ("HOME", home.clone())])?) } {
+            let skdir = "${home}/.claude/skills/alpha"
+            std.sys.Fs.make_dir_all(skdir)?
+            std.sys.write_text("${skdir}/SKILL.md", "---\nname: alpha\ndescription: does alpha things\n---\n# Alpha\nFollow these steps.\n")?
+            let dir = td.join("r1")?
+            let t0 = slash_turn_for(dir, "sid-t36r", "fake-model")?
+            let t = Turn { msg: "", settings: t0.settings, home: home.clone(), id: t0.id, dir: t0.dir, log: t0.log }
+            let messages = slash_messages()
+            let next = submit_slash_or_text("/skills alpha", mut t, mut messages, 128_000, true)?
+            assert next is .Handled
+            // 启用之后的一次普通回合（帧照 vt_turn 落盘）
+            t.log.append_user(t.turn, "q")?
+            t.log.append_assistant(t.turn, "a")?
+            messages.push(gateway.ChatMessage { role: "user", content: "q" })
+            messages.push(gateway.ChatMessage { role: "assistant", content: "a" })
+            let frames = session.replay("${dir}/log.jsonl")?
+            let hist = history_from(frames.view_of())
+            // skill 消息只出现一次，位置在启用点之后、后续回合之前；与内存 messages[1..] 完全一致
+            assert hist.len() == messages.len() - 1
+            let skill_count = 0u64
+            for i in 0..hist.len() {
+                assert hist[i].role == messages[i + 1].role
+                assert hist[i].content == messages[i + 1].content
+                if hist[i].content.contains("skill_content") { skill_count += 1 }
+            }
+            assert skill_count == 1
+            assert hist[0].content.contains("skill_content")
+        }
+      }
+    }
+}
+
+test "vt t36 slash: session log write failure aborts the enable without injecting messages" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+      provide { std.sys.Stdio.Capture } {
+        let td = std.r#test.TempDir.with_prefix("t36f")?
+        defer td.close()?
+        let home = td.path()
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("PWD", "/ws"), ("HOME", home.clone())])?) } {
+            let skdir = "${home}/.claude/skills/alpha"
+            std.sys.Fs.make_dir_all(skdir)?
+            std.sys.write_text("${skdir}/SKILL.md", "---\nname: alpha\ndescription: does alpha things\n---\nbody\n")?
+            let dir = td.join("f1")?
+            let t0 = slash_turn_for(dir, "sid-t36f", "fake-model")?
+            let t = Turn { msg: "", settings: t0.settings, home: home.clone(), id: t0.id, dir: t0.dir, log: t0.log }
+            // 模拟写帧失败：log.jsonl 被换成目录，append_line 的 open(.Append) 必然 IoError
+            std.sys.Fs.remove("${dir}/log.jsonl")?
+            std.sys.Fs.make_dir_all("${dir}/log.jsonl")?
+            let messages = slash_messages()
+            let failed = try {
+                let _ = submit_slash_or_text("/skills alpha", mut t, mut messages, 128_000, true)?
+                false
+            } catch { std.sys.IoError { .. } => true, std.Malformed { .. } => false }
+            assert failed
+            // 失败时不注入 messages、不打印 skill enabled（无半截状态）
+            assert messages.len() == 1
+            let out = std.sys.Stdio.Capture.stdout_text()?
+            assert !out.contains("skill enabled")
+        }
+      }
+    }
+}
