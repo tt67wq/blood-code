@@ -3169,7 +3169,7 @@ test "vt t52 raw loop step: /editor prefill fills multiline buffer, next Enter s
     defer spy_ch_release(move spy_ch)
     provide { std.sys.Stdio.Capture, EditorExec(move spy_tx, "第一行\n第二行\n"), std.sys.Env.Fixed(std.sys.EnvMap.from([("EDITOR", "fakeed"), ("PWD", "/ws")])?) } {
         std.sys.Stdio.Capture.set_tty(true)
-        let port: u16 = 39952
+        let port: u16 = 39955
         let replies = [ sse_reply([delta_chunk("收到")], true) ]
         let td = std.r#test.TempDir.with_prefix("t52e1")?
         defer td.close()?

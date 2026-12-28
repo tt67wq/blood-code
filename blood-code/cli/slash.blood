@@ -101,6 +101,7 @@ pub fn help_lines() -> Vec<str> {
     out.push(help_line("/image <path>", "attach an image by path"))
     out.push(help_line("/compact", "summarize context into a fresh window"))
     out.push(help_line("/rename <title>", "rename tab"))
+    out.push(help_line("/editor", "edit input in $$EDITOR"))
     out.push(help_line("/quit", "exit the interactive shell"))
     return out
 }
@@ -188,6 +189,7 @@ pub fn completable_commands() -> Vec<(str, bool)> {
     out.push(("new", false))
     out.push(("resume", true))
     out.push(("rename", true))
+    out.push(("editor", false))
     out.push(("quit", false))
     out.push(("exit", false))
     return out
