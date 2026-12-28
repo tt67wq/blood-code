@@ -489,6 +489,34 @@ pub const PROMPT: str = "\u{1b}[1;38;5;75m❯\u{1b}[0m "
 /// T-57: 空闲空输入 placeholder（dim；不是输入内容，提交清块一并清掉）。
 const PLACEHOLDER: str = "输入消息，/help 查看命令"
 
+/// T-58: 输出左右留白（列）。usable = max(cols - GUTTER - RIGHT, 10)。
+pub const GUTTER: u64 = 2
+pub const RIGHT: u64 = 2
+
+/// T-58: 内容可用宽（窄屏 clamp 下限 10；cols=0 未知返回 0 = 不软件折行）。
+pub fn usable_cols(cols: u64) -> u64 {
+    if cols == 0 { return 0 }
+    if cols <= GUTTER + RIGHT + 10 { return 10 }
+    return cols - GUTTER - RIGHT
+}
+
+/// T-58: ANSI 感知软件折行（红阶段 stub：只加 gutter，不折行）。
+/// 契约：SGR/OSC8 零宽不拆断；grapheme 不拆；断点行尾 reset、续行 gutter
+/// 后重开活跃 SGR；OSC8 跨行持续；无换行残行原样返回。
+pub fn wrap_margined(line: str, cols: u64) -> Vec<str> {
+    let out = Vec.new<str>()
+    if !line.ends_with("\n") {
+        out.push(line.clone())
+        return out
+    }
+    if line == "\n" {
+        out.push(line.clone())
+        return out
+    }
+    out.push("  ${line}")
+    return out
+}
+
 /// T-57: 卡片宽度 = clamp(max(头/尾可见宽, 各预览行 │+空格 前缀宽), 40, 72)。
 fn card_width(edge: str, lines: [str], shown: u64, total: u64) -> u64 {
     let w = std.text.str_width(edge)
