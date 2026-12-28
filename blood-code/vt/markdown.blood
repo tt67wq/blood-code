@@ -314,8 +314,13 @@ fn highlight(line: str) -> str {
             }
             continue(j)
         }
-        out.push(line[i..i + 1])
-        continue(i + 1)
+        // 非 ASCII 兜底：跳过续字节，整字符推进（不切 UTF-8 边界）
+        let j = i + 1
+        while j < n && (line.byte(j) & 0xC0u8) == 0x80u8 {
+            j += 1
+        }
+        out.push(line[i..j])
+        continue(j)
     }
     return out
 }
