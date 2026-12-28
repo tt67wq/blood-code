@@ -1313,6 +1313,12 @@ pub fn submit_slash_or_text(text: str, mut t: Turn, mut messages: Vec<gateway.Ch
         }
         // 未命中：待选已清，按普通提交继续
     }
+    // T-51: 多行文本（哪怕首行 /...）按普通消息走引擎，绝不进 slash 分派。
+    // 图片路径提升照走（非命令文本路径）。
+    if text.contains("\n") {
+        let promoted = promote_image_paths(text, mut t, mut ctx)
+        return .Engine { text: promoted }
+    }
     // T-48: 图片路径提升。已知 slash 命令优先——`/image <path>` 的命令名是
     // 已知命令，不能被路径提升抢走；只有非命令文本（含 rex 剪贴板那种以 /
     // 开头的整行绝对路径）才按图片路径提升，否则走 parse_slash。
@@ -1379,6 +1385,12 @@ fn redraw_prompt(ed: view vt.Editor, images: [str]) -> std.bytes.Bytes {
     let base = vt.Editor.redraw(ed)
     let ph = image_placeholder(images)
     if ph.is_empty() { return base }
+    // T-51: 多行时占位加宽首行，光标定位按加宽后的文本重算（占位视作首行前缀）
+    if vt.Editor.text(ed).contains("\n") {
+        let text = "${ph}${vt.Editor.text(ed)}"
+        let caret = ed.line.input.caret()
+        return vt.redraw_seq(text, ph.len() + caret, ed.line.cols.to_u64())
+    }
     let out = std.bytes.Bytes.new()
     out.push_bytes(base.view_of()[0..2])
     out.push_str(ph)
@@ -1448,8 +1460,8 @@ fn vt_run_raw(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, 
                     complete_origin.clear()
                     match vt.classify_line(text) {
                         .Submit { text: tx } => {
-                            // 提交先清提示符行再打 "you:" 行（vt_turn 内）
-                            std.sys.Stdio.write_out(b"\r\x1b[K")?
+                            // T-51: 提交先清整个提示符块（多行时含续行）再打 "you:" 行
+                            std.sys.Stdio.write_out(vt.submit_clear_seq(text, ed.line.cols.to_u64()).view_of())?
                             // T-27b: slash 行本地执行（绝不进引擎）；普通文本走原回合路径。
                             match submit_slash_or_text(tx, mut t, mut messages, budget, true, mut ctx)? {
                                 .Engine { text: input } => {
@@ -1532,7 +1544,7 @@ fn vt_run_raw(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, 
             if vt.classify_line(tail) is .Submit { text } {
                 // T-41: EOF 残行没走 Enter（feed 不入库），提交点补记
                 ed.line.record_history(text)
-                std.sys.Stdio.write_out(b"\r\x1b[K")?
+                std.sys.Stdio.write_out(vt.submit_clear_seq(text, ed.line.cols.to_u64()).view_of())?
                 match submit_slash_or_text(text, mut t, mut messages, budget, true, mut ctx)? {
                     .Engine { text: input } => { let _ = run_turn_held(mut t, mut messages, budget, input, mut ctx) },
                     .Handled => (),
@@ -1849,8 +1861,8 @@ priv fn raw_edit_loop(mut ed: vt.Editor, on_submit: str -> (), now_ns: u64) -> u
                 .Submit { text } => {
                     match vt.classify_line(text) {
                         .Submit { text: t } => {
-                            // 提交先清提示符行（"you:" 行由回合面打印）
-                            std.sys.Stdio.write_out(b"\r\x1b[K")?
+                            // T-51: 提交先清整个提示符块（"you:" 行由回合面打印）
+                            std.sys.Stdio.write_out(vt.submit_clear_seq(t, ed.line.cols.to_u64()).view_of())?
                             on_submit(t)
                         },
                         .Ignore => (),
@@ -1881,7 +1893,7 @@ priv fn raw_edit_loop(mut ed: vt.Editor, on_submit: str -> (), now_ns: u64) -> u
             if vt.classify_line(tail) is .Submit { text } {
                 // T-41: EOF 残行没走 Enter（feed 不入库），提交点补记
                 ed.line.record_history(text)
-                std.sys.Stdio.write_out(b"\r\x1b[K")?
+                std.sys.Stdio.write_out(vt.submit_clear_seq(text, ed.line.cols.to_u64()).view_of())?
                 on_submit(text)
             }
             return 0
