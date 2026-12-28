@@ -830,9 +830,12 @@ test "vt t54: Editor.redraw carries geometry across redraws; submit_clear resets
     // 提交清块：按几何从 caret 清整块回块顶；几何置空
     assert Editor.submit_clear(mut ed, "ab\ncd").to_str()? == "\u{1b}[1A\r\u{1b}[K\n\r\u{1b}[K\u{1b}[1A\n\r"
     assert ed.geom is .None
-    // 下一个块以当前光标行为块顶、状态从空重建（单行 fits 快路径字节不变）
+    // 下一个块以当前光标行为块顶、状态从空重建（单行 fits 快路径字节不变）。
+    // 提交走真实语义：feed 的 Submit 已清空输入，这里同步清空
+    ed.line.input.clear()
     let _ = Editor.feed_bytes(mut ed, b"hi", 2_000_000)
     assert Editor.redraw(mut ed).to_str()? == "\r> hi\u{1b}[K"
+    ed.line.input.clear()
     // 单行 fits 提交清块：清行 + 下一新行
     assert Editor.submit_clear(mut ed, "hi").to_str()? == "\r\u{1b}[K\n\r"
     assert ed.geom is .None

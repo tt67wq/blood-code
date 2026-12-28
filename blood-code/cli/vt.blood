@@ -1490,23 +1490,12 @@ fn vt_run(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64) -> u
 }
 
 /// T-43: 提示符重绘（占位版）：待发图存在时在 "> " 后插 "[image #N] "。
-/// vt.Editor.redraw 的 \r> 前缀后拼接（光标回跳按文本宽度算，占位在光标
-/// 左侧不影响其相对位移）；无图时与 Editor.redraw 逐字节一致。
+/// T-54: 统一走 Editor.redraw_with 几何状态（占位视作首行加宽前缀，
+/// 折行/光标定位按加宽后文本算）；无图时与 Editor.redraw 逐字节一致。
 fn redraw_prompt(mut ed: vt.Editor, images: [str]) -> std.bytes.Bytes {
-    let base = vt.Editor.redraw(mut ed)
     let ph = image_placeholder(images)
-    if ph.is_empty() { return base }
-    // T-51: 多行时占位加宽首行，光标定位按加宽后的文本重算（占位视作首行前缀）
-    if vt.Editor.text(ed).contains("\n") {
-        let text = "${ph}${vt.Editor.text(ed)}"
-        let caret = ed.line.input.caret()
-        return vt.redraw_seq(text, ph.len() + caret, ed.line.cols.to_u64())
-    }
-    let out = std.bytes.Bytes.new()
-    out.push_bytes(base.view_of()[0..2])
-    out.push_str(ph)
-    out.push_bytes(base.view_of()[2..base.len()])
-    return out
+    if ph.is_empty() { return vt.Editor.redraw(mut ed) }
+    return vt.Editor.redraw_with(mut ed, ph)
 }
 
 /// raw 自绘主循环：enter_seq → 编辑/回合共用一个 Editor（type-ahead 字节
@@ -1522,7 +1511,7 @@ fn vt_run_raw(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, 
 {
     let ed = vt.Editor.new(term_cols())
     std.sys.Stdio.write_out(vt.enter_seq().view_of())?
-    std.sys.Stdio.write_out(redraw_prompt(ed, ctx.pending_images.view_of()).view_of())?
+    std.sys.Stdio.write_out(redraw_prompt(mut ed, ctx.pending_images.view_of()).view_of())?
     let scratch: [u8; 1024] = [0; 1024]
     let chunk = std.bytes.Bytes.new()
     let quitting = false
@@ -1577,7 +1566,7 @@ fn vt_run_raw(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, 
                     match vt.classify_line(text) {
                         .Submit { text: tx } => {
                             // T-51: 提交先清整个提示符块（多行时含续行）再打 "you:" 行
-                            std.sys.Stdio.write_out(vt.submit_clear_seq(text, ed.line.cols.to_u64()).view_of())?
+                            std.sys.Stdio.write_out(vt.Editor.submit_clear(mut ed, text).view_of())?
                             // T-27b: slash 行本地执行（绝不进引擎）；普通文本走原回合路径。
                             match submit_slash_or_text(tx, mut t, mut messages, budget, true, mut ctx)? {
                                 .Engine { text: input } => {
@@ -1594,21 +1583,21 @@ fn vt_run_raw(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, 
                                         let residual_quit = consume_ahead(mut ed, [ahead])
                                         if residual_quit {
                                             // 用户在回合收尾瞬间又按了中断键：丢弃残留输入，回提示符
-                                            std.sys.Stdio.write_out(redraw_prompt(ed, ctx.pending_images.view_of()).view_of())?
+                                            std.sys.Stdio.write_out(redraw_prompt(mut ed, ctx.pending_images.view_of()).view_of())?
                                             continue
                                         }
                                     }
-                                    std.sys.Stdio.write_out(redraw_prompt(ed, ctx.pending_images.view_of()).view_of())?
+                                    std.sys.Stdio.write_out(redraw_prompt(mut ed, ctx.pending_images.view_of()).view_of())?
                                 },
                                 .Handled => {
                                     // T-52: /editor 编辑结果填回输入栏（可再编辑，Enter 才提交）
                                     apply_prefill(mut ed, mut ctx)
-                                    std.sys.Stdio.write_out(redraw_prompt(ed, ctx.pending_images.view_of()).view_of())?
+                                    std.sys.Stdio.write_out(redraw_prompt(mut ed, ctx.pending_images.view_of()).view_of())?
                                 },
                                 .Quit => quitting = true,
                             }
                         },
-                        .Ignore => std.sys.Stdio.write_out(redraw_prompt(ed, ctx.pending_images.view_of()).view_of())?,
+                        .Ignore => std.sys.Stdio.write_out(redraw_prompt(mut ed, ctx.pending_images.view_of()).view_of())?,
                         .Quit => quitting = true,
                         .Eof => quitting = true,
                     }
@@ -1617,11 +1606,11 @@ fn vt_run_raw(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, 
                 .Clear => {
                     complete_idx = 0
                     complete_origin.clear()
-                    std.sys.Stdio.write_out(redraw_prompt(ed, ctx.pending_images.view_of()).view_of())?
+                    std.sys.Stdio.write_out(redraw_prompt(mut ed, ctx.pending_images.view_of()).view_of())?
                 },
                 // T-41: Up/Down 历史回填已在 LineState.feed 内改好输入行，这里只重绘
-                .HistPrev => std.sys.Stdio.write_out(redraw_prompt(ed, ctx.pending_images.view_of()).view_of())?,
-                .HistNext => std.sys.Stdio.write_out(redraw_prompt(ed, ctx.pending_images.view_of()).view_of())?,
+                .HistPrev => std.sys.Stdio.write_out(redraw_prompt(mut ed, ctx.pending_images.view_of()).view_of())?,
+                .HistNext => std.sys.Stdio.write_out(redraw_prompt(mut ed, ctx.pending_images.view_of()).view_of())?,
                 .Complete => {
                     let cur = vt.Editor.text(ed)
                     // 首次 Tab：记下原前缀；后续 Tab 用原前缀重算候选集合
@@ -1646,7 +1635,7 @@ fn vt_run_raw(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, 
                             }
                         }
                     }
-                    std.sys.Stdio.write_out(redraw_prompt(ed, ctx.pending_images.view_of()).view_of())?
+                    std.sys.Stdio.write_out(redraw_prompt(mut ed, ctx.pending_images.view_of()).view_of())?
                 },
                 .Continue => (),
             }
@@ -1658,7 +1647,7 @@ fn vt_run_raw(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, 
             if vt.classify_line(tail) is .Submit { text } {
                 // T-41: EOF 残行没走 Enter（feed 不入库），提交点补记
                 ed.line.record_history(text)
-                std.sys.Stdio.write_out(vt.submit_clear_seq(text, ed.line.cols.to_u64()).view_of())?
+                std.sys.Stdio.write_out(vt.Editor.submit_clear(mut ed, text).view_of())?
                 match submit_slash_or_text(text, mut t, mut messages, budget, true, mut ctx)? {
                     .Engine { text: input } => { let _ = run_turn_held(mut t, mut messages, budget, input, mut ctx) },
                     .Handled => (),
@@ -1668,7 +1657,7 @@ fn vt_run_raw(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, 
             break
         }
         if chunk.len() > 0 || edits.len() > 0 || vt.Editor.wait_ns(ed, 0) != 0 {
-            std.sys.Stdio.write_out(redraw_prompt(ed, ctx.pending_images.view_of()).view_of())?
+            std.sys.Stdio.write_out(redraw_prompt(mut ed, ctx.pending_images.view_of()).view_of())?
         }
     }
     std.sys.Stdio.write_out(vt.leave_seq().view_of())?
@@ -1939,7 +1928,7 @@ priv fn raw_loop(on_submit: str -> (), now_ns: u64) -> u8 needs { std.sys.Stdio,
 /// 差异（有意）：本面无 Turn/home/ctx——不跑 slash 分派、/editor prefill、
 /// 图片占位与回合引擎，提交只回调 on_submit；补全只补命令名。
 priv fn raw_edit_loop(mut ed: vt.Editor, on_submit: str -> (), now_ns: u64) -> u8 needs { std.sys.Stdio, std.os.Libc } fails { std.sys.IoError } {
-    std.sys.Stdio.write_out(vt.Editor.redraw(mut ed).view_of())?
+    std.sys.Stdio.write_out(redraw_prompt(mut ed, []).view_of())?
     let injected = now_ns != 0
     let clock = now_ns
     let scratch: [u8; 1024] = [0; 1024]
@@ -1980,7 +1969,7 @@ priv fn raw_edit_loop(mut ed: vt.Editor, on_submit: str -> (), now_ns: u64) -> u
                     match vt.classify_line(text) {
                         .Submit { text: t } => {
                             // T-51: 提交先清整个提示符块（"you:" 行由回合面打印）
-                            std.sys.Stdio.write_out(vt.submit_clear_seq(t, ed.line.cols.to_u64()).view_of())?
+                            std.sys.Stdio.write_out(vt.Editor.submit_clear(mut ed, t).view_of())?
                             on_submit(t)
                         },
                         .Ignore => (),
@@ -2011,7 +2000,7 @@ priv fn raw_edit_loop(mut ed: vt.Editor, on_submit: str -> (), now_ns: u64) -> u
             if vt.classify_line(tail) is .Submit { text } {
                 // T-41: EOF 残行没走 Enter（feed 不入库），提交点补记
                 ed.line.record_history(text)
-                std.sys.Stdio.write_out(vt.submit_clear_seq(text, ed.line.cols.to_u64()).view_of())?
+                std.sys.Stdio.write_out(vt.Editor.submit_clear(mut ed, text).view_of())?
                 on_submit(text)
             }
             return 0
@@ -2019,7 +2008,7 @@ priv fn raw_edit_loop(mut ed: vt.Editor, on_submit: str -> (), now_ns: u64) -> u
         // 每次喂入后都重绘本行（含提交后空编辑器 → "\r> "，提示符不断档）；
         // 有字节/有决策/有消歧到期才写，纯空转不刷屏
         if chunk.len() > 0 || edits.len() > 0 || vt.Editor.wait_ns(ed, 0) != 0 {
-            std.sys.Stdio.write_out(vt.Editor.redraw(mut ed).view_of())?
+            std.sys.Stdio.write_out(redraw_prompt(mut ed, []).view_of())?
         }
     }
 }
