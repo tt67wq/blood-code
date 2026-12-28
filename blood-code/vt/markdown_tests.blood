@@ -231,3 +231,49 @@ test "markdown: full streamed document renders each construct in order" {
     want.push("收尾 \u{1b}[1m残\u{1b}[0m\n")
     assert out == want
 }
+
+// ---- T-61: 围栏高亮非 ASCII 兜底不切 UTF-8 字符（utf8_boundary 回归） ----
+
+test "markdown: fence CJK lines highlight without utf8 trap" {
+    let s = MarkdownStream.new()
+    let bar = "\u{1b}[38;5;245m│\u{1b}[0m "
+    // 无语言名围栏
+    assert feed_text(mut s, "```\n") == "\u{1b}[38;5;245m╭─ code ${std.text.repeat("─", 16)}\u{1b}[0m\n"
+    // 纯中文行原样，字符一个不少
+    assert feed_text(mut s, "中文 客户端和服务器\n") == "${bar}中文 客户端和服务器\n"
+    // 关键字/字符串照常染色，中文不切半不吞字
+    assert feed_text(mut s, "return 中文 + \"字\"  # 注释\n") == "${bar}\u{1b}[1;38;5;75mreturn\u{1b}[0m 中文 + \u{1b}[38;5;179m\"字\"\u{1b}[0m  # 注释\n"
+    // // 注释到行尾（含中文）
+    assert feed_text(mut s, "let n = 42 // 中文注释\n") == "${bar}\u{1b}[1;38;5;75mlet\u{1b}[0m n = \u{1b}[38;5;75m42\u{1b}[0m \u{1b}[38;5;242m// 中文注释\u{1b}[0m\n"
+    assert feed_text(mut s, "```\n") == "\u{1b}[38;5;245m╰${std.text.repeat("─", 23)}\u{1b}[0m\n"
+    // 未闭合围栏中文残行 flush 也不 trap
+    assert feed_text(mut s, "```\n中文残") == "\u{1b}[38;5;245m╭─ code ${std.text.repeat("─", 16)}\u{1b}[0m\n"
+    assert flush_text(mut s) == "${bar}中文残\n"
+}
+
+test "markdown: fence emoji and CJK adjacent to ASCII stay intact" {
+    let s = MarkdownStream.new()
+    let bar = "\u{1b}[38;5;245m│\u{1b}[0m "
+    assert feed_text(mut s, "```\n") == "\u{1b}[38;5;245m╭─ code ${std.text.repeat("─", 16)}\u{1b}[0m\n"
+    // 4 字节 emoji 整字符原样
+    assert feed_text(mut s, "🎉 ok 🚀\n") == "${bar}🎉 ok 🚀\n"
+    // 字符串内 emoji
+    assert feed_text(mut s, "s = \"🎉\"\n") == "${bar}s = \u{1b}[38;5;179m\"🎉\"\u{1b}[0m\n"
+    // 中文紧贴 ASCII 标识符：整词 let 染色，中文保留，数字照常
+    assert feed_text(mut s, "let值=42\n") == "${bar}\u{1b}[1;38;5;75mlet\u{1b}[0m值=\u{1b}[38;5;75m42\u{1b}[0m\n"
+    // 全角标点
+    assert feed_text(mut s, "，。！？\n") == "${bar}，。！？\n"
+    assert feed_text(mut s, "```\n") == "\u{1b}[38;5;245m╰${std.text.repeat("─", 23)}\u{1b}[0m\n"
+}
+
+test "markdown: non-fence CJK and emoji lines render without trap" {
+    let s = MarkdownStream.new()
+    assert feed_text(mut s, "# 中文 🎉\n") == "\u{1b}[1;4;38;5;75m中文 🎉\u{1b}[0m\n"
+    assert feed_text(mut s, "- 中文项\n") == "\u{1b}[38;5;75m•\u{1b}[0m 中文项\n"
+    // CJK 表格（列宽按显示宽度）
+    assert feed_text(mut s, "| 甲 | 乙 |\n| --- | --- |\n| 丙 | 丁 |\n") == ""
+    let want = "┌─────┬─────┐\n│ 甲  │ 乙  │\n├─────┼─────┤\n│ 丙  │ 丁  │\n└─────┴─────┘\n"
+    assert flush_text(mut s) == want
+    // 中文段落 + 全角标点原样
+    assert feed_text(mut s, "中文段落，全角标点。\n") == "中文段落，全角标点。\n"
+}
