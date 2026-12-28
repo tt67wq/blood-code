@@ -112,11 +112,12 @@ bug（closed）：ISSUE-2 resume 回放历史时 Markdown 渲染丢失（T-45 �
 
 功能 plan（待排期）：无
 
-VT 外观升级（外貌协会全量；T-56..T-59 串行施工）：
-- T-56 Markdown：标题分级 / 列表 / 引用 / 分隔线 / 行内 code 底色 / 围栏卡片+语言头+语法高亮 / OSC8 链接 / box 表格
+VT 外观升级（外貌协会全量；T-56..T-60 串行施工）：
+- T-56 Markdown ✅（393 测试绿）
 - T-57 静态 chrome：256 色语义板、header 精简、状态行+进度条+阈值色、图片徽标、回合留白+assistant 前缀、`❯` 提示符+placeholder、系统行图标、工具卡自适应+状态色
-- T-58 动态反馈：thinking 标签+折叠、等待 spinner+计时
-- T-59 NO_COLOR 纯文本 + OSC 11 主题探测（浅/深色板）
+- T-58 留白：左右各 2 列 gutter + ANSI 感知软件折行（段续行不再贴左缘，prompt 几何同步 usable）
+- T-59 动态反馈：thinking 标签+折叠、等待 spinner+计时
+- T-60 NO_COLOR 纯文本 + OSC 11 主题探测（浅/深色板）
 
 活页（未做）：
 - [ ] 双版本同任务集对照 → 转正（M5 收官门）
