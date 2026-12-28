@@ -86,9 +86,8 @@ T-31..T-45（全绿，当前 278）：
 - T-54 长行折行 + 多行提示符重绘：`enter_seq` 恢复终端 autowrap（`?7h`，去掉 `?7l`），长行由终端自然折行；提示符块渲染几何（块顶/折行/变矮残留/提交清块，两个 raw 循环 + `redraw_prompt` 统一）；386 测试绿 + pyte PTY（100 列长回复显示「结尾」；`a`+Ctrl+J+`bc` 块不叠加、提交清块、内容 `a\nbc`）
 - T-56 Markdown 渲染升级：标题分级（H1 粗+下划线蓝 / H2 蓝 / H3 粗）、无序/有序/缩进列表、`│` 引用、`───` 分隔线、行内 code 深底亮字、围栏卡片（`╭─ lang` + `│` rail + `╰` + 注释/字符串/数字/关键字高亮）、OSC 8 超链接、box 表格（CJK 列宽 + 左/右/居中）；393 测试绿 + pyte PTY 复核
 - 测试卫生：T-55 两轮测试改用标准 `fake_gateway` + `out.messages` 断言（去掉记录版服务器，消除并发抖动）；重复测试端口 39823→39827、39951→39956；全量连跑 6 次稳定
-收官门（未过）：双版本跑同一任务集，行为一致后 Blood 版转正。
-wave-2 候选（自用撞到再做）：blobs 外置、二进制回放缓存、JSONL 治理、
-fx 31% 比例压缩策略对齐、网关 /models 能力查询。
+收官门：取消（2026-12-28 用户决定不做双版本对照转正）。
+wave-2 候选：取消（用户决定不做；blobs 外置仍另立为下面的 B 项，JSONL 归档/fx 31% 对齐/网关 /models 不再做）。
 bug（closed）：ISSUE-2 resume 回放历史时 Markdown 渲染丢失（T-45 修：prefill 走 MarkdownStream）。
 
 提示词骨架（已实现于 cli/prompt.blood，五段：身份/唯一工具 codemode/沙箱规则/行为纪律/回复格式）。
@@ -130,7 +129,7 @@ bug（closed）：ISSUE-2 resume 回放历史时 Markdown 渲染丢失（T-45 �
       非目标：不自动删源（节省 SSD 再配合 JSONL 治理/手动删旧）；不替代压缩策略（A-D 仍是压缩本身升级）。
 
 上下文压缩升级（借鉴 billion-context 机制；待排期，未派发；不改 80% 触发与 40% 保留口径 ≈ 51K ≈ 其 ~50K 工作区）：
-- [ ] A（P0，小）摘要质量：`summarize_prompt` 结构化模板（任务目标/已定决策/关键事实与路径/未完成事项/关键错误与修复；保留精确标识符与路径）+ 摘要长度上限（参考其摘要中位数 185 token）；首条 user 消息固定保留不压进摘要。落点 `compactor/main.blood:73,115`、`cli/engine.blood:368`
+- [x] A（P0，小）摘要质量：`summarize_prompt` 结构化模板（任务目标/已定决策/关键事实与路径/未完成事项/关键错误与修复；保留精确标识符与路径）+ 摘要长度上限（参考其摘要中位数 185 token）；首条 user 消息固定保留不压进摘要。落点 `compactor/main.blood:73,115`、`cli/engine.blood:368`
 - [ ] B（P0，中）大工具结果外置（CCR 思路）：单个 tool 结果 > 12–16KB → 全文写会话 blob 文件，tool 消息只留头部预览 + 文件路径；模型需要细节用已有 `read_file`/`run_command` 读回。日志原始帧保留全文供审计；发请求与 resume 重建走同一截断替换，避免 resume 后重新变大
 - [ ] C（P0，中）摘要块化 + 多代折叠：session checkpoint 扩成摘要块列表（或新增块帧；保留 `covered_seq` 语义，兼容旧会话；`session/main.blood:114`、`cli/engine.blood:380-430`）；每次只折叠新增区间，旧块不重写；system+旧块构成稳定前缀（prompt cache 更友好）；块过多/过大时把最旧几块折成高层块
 - [ ] D（P1，小到中）可恢复 + 可观测：块头带 `id + 覆盖 seq 区间`；`/expand <块id|关键词>` 从 `~/.blood-code/sessions/v2/<id>/log.jsonl` 取原始帧、按 token 上限截断后重注入（单次上限 + 块数上限防膨胀）；`/context`（或并入 `/status`）显示 system / 各摘要块 / 最近原文 / 工具结果占用；模型可直接 codemode `grep_files`/`run_command` 搜日志，不加新工具协议
@@ -144,6 +143,4 @@ VT 外观升级（外貌协会全量；T-56..T-60 全部完成）：
 - T-60 NO_COLOR + 主题探测 ✅（eb9122d）：`vt.Theme` dark/light/plain 贯穿 status/事件卡/prefill/markdown/prompt/thinking/spinner；优先级 NO_COLOR > BLOOD_CODE_THEME > COLORFGBG > 默认 dark；raw 首绘前 OSC 11 探测（150ms 上限，回复字节剥离回填键入）；433 测试绿 + pyte PTY 复核（dark / NO_COLOR 零 SGR / 模拟浅底回复切 light）
 - T-61 hotfix ✅（用户报 panic `18f55b2e256e77a8`）：markdown `highlight()` 非 ASCII 兜底按整 UTF-8 字符推进（CJK/emoji 围栏不再 utf8_boundary），396 测试绿
 
-活页（未做）：
-- [ ] 双版本同任务集对照 → 转正（M5 收官门）
-- [ ] 超长 JSONL 治理（SSD 紧张时再做）：闲置 N 天 zstd 归档（resume 透明解压）；红线=log.jsonl 只追加、派生物可重建
+活页（未做，2026-12-28 已取消）：~~双版本同任务集对照 → 转正~~、~~超长 JSONL 治理（zstd 归档）~~——用户决定不做了。

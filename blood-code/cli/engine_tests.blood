@@ -204,11 +204,17 @@ test "engine: compaction emits Compacted and writes checkpoint frame" {
                 assert events[0] == "C:要点：早期讨论了长内容"
                 assert events[1] == "D:压缩后回答"
                 assert out.final_text == "压缩后回答"
-                assert out.messages[1].content.contains("[conversation summary]")
+                // 压缩升级 A：首条 user 固定保留（messages[1] 是 base 的 "q"），摘要退到 messages[2]
+                assert out.messages[1].role == "user"
+                assert out.messages[1].content == "q"
+                assert out.messages[2].content.contains("[conversation summary]")
                 let frames = session.replay("${dir}/log.jsonl")?
                 // created + user + checkpoint + assistant final
                 assert frames.len() == 4
                 assert frames[2].item_type == "context_checkpoint"
+                // 压缩升级 A：首条 user 在 messages[1] 固定保留、不进摘要；
+                // 摘要前缀 messages[2..4)（long + long），没有已落盘帧对应
+                //（long 帧是内存里的），covers 取已落盘最后一个安全帧（seq 2 的 user q）。
                 assert frames[2].covers_through_seq == 2
                 assert frames[2].summary == "要点：早期讨论了长内容"
             } catch { e => { src.cancel(); fail e } }
@@ -443,7 +449,9 @@ test "engine: covers stops before the pending user frame; resume keeps this turn
                 // covers 必须停在被摘要前缀末帧（assistant seq 3），不许吞掉 pending user seq 4
                 assert frames[4].covers_through_seq < frames[3].seq
                 let hist = history_from("", frames.view_of())
-                assert hist[0].content.contains("[conversation summary]")
+                // 压缩升级 A：首条 user 固定保留在摘要之前
+                assert hist[0].role == "user"
+                assert hist[1].content.contains("[conversation summary]")
                 // resume 重建必须含本轮提问（现实现 seq_now() 会把它吞掉）
                 let has_pending = false
                 for m in hist.view_of() {
@@ -694,12 +702,15 @@ test "engine: second compaction checkpoint covers only its own prefix; newest ch
         assert frames[4].covers_through_seq == 3
         assert frames[7].covers_through_seq == 6
         let hist = history_from("", frames.view_of())
-        assert hist[0].content.contains("要点二")
-        assert !hist[0].content.contains("要点一")
-        assert hist[1].role == "user"
-        assert hist[1].content == "第三次提问"
-        assert hist[2].role == "assistant"
-        assert hist[2].content == "第二次压缩后回答"
+        // 压缩升级 A：[首条 user, 最新摘要, 第三次提问, 回答]
+        assert hist[0].role == "user"
+        assert hist[0].content == long
+        assert hist[1].content.contains("要点二")
+        assert !hist[1].content.contains("要点一")
+        assert hist[2].role == "user"
+        assert hist[2].content == "第三次提问"
+        assert hist[3].role == "assistant"
+        assert hist[3].content == "第二次压缩后回答"
     }
 }
 

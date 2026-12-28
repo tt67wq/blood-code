@@ -100,6 +100,16 @@ pub fn history_from(dir: str, frames: [session.Frame]) -> Vec<gateway.ChatMessag
     return history_in(dir, frames)
 }
 
+/// A：covers 之内（含）最早的非空 user 帧下标；没有 → frames.len()。
+fn first_user_index(frames: [session.Frame], covers: u64) -> u64 {
+    for fi in 0..frames.len() {
+        let ff = frames[fi]
+        if ff.seq > covers { break }
+        if ff.kind == "item" && ff.item_type == "user" && !ff.text.is_empty() { return fi }
+    }
+    return frames.len()
+}
+
 /// T-43: same rebuild with the session dir for image filename resolution
 /// ("" = unknown dir, image names pass through as stored).
 fn history_in(dir: str, frames: [session.Frame]) -> Vec<gateway.ChatMessage> {
@@ -116,6 +126,12 @@ fn history_in(dir: str, frames: [session.Frame]) -> Vec<gateway.ChatMessage> {
     }
     let out = Vec.new<gateway.ChatMessage>()
     if cp_at < frames.len() {
+        // 压缩升级 A：首条 user 固定保留在摘要之前
+        let first_user_at = first_user_index(frames, covers)
+        if first_user_at < frames.len() {
+            let fu = frames[first_user_at]
+            out.push(gateway.ChatMessage { role: "user", content: fu.text.clone() })
+        }
         out.push(compactor.summary_message(summary))
     }
     for i in 0..frames.len() {
