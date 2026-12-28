@@ -538,17 +538,18 @@ fn copy_result_line(last_reply: str, copied: bool) -> str {
 
 // ---- T-43: 剪贴板图片粘贴（macOS osascript；/paste 与 raw Cmd+V 共用） ----
 
-/// 取剪贴板 PNG 写到 <dir>/images/<n>.png，返回相对文件名（"images/<n>.png"）。
+/// 从 n 起找空位写入剪贴板 PNG，返回相对文件名（"images/<编号>.png"）。
 /// macOS 走 osascript（fx image_attachments.zig loadClipboardImageAttachment
 /// 同款 «class PNGf»）；非 macOS / 无图 / 写失败 → .None（不 fail）。
 pub fn paste_clipboard_image(dir: str, n: u64) -> Option<str> needs { std.sys.Fs, std.sys.Process } {
     if std.os.target_os() != 1 { return .None }
-    let rel = "images/${n}.png"
-    let path = "${dir}/${rel}"
     let made = try { std.sys.Fs.make_dir_all("${dir}/images")?
         true
     } catch { std.sys.IoError { .. } => false }
     if !made { return .None }
+    let slot = next_image_slot(dir, n)
+    let rel = "images/${slot}.png"
+    let path = "${dir}/${rel}"
     let script = "set outFile to POSIX file \"${path}\"\nset pngData to the clipboard as «class PNGf»\nset fileRef to open for access outFile with write permission\nset eof fileRef to 0\nwrite pngData to fileRef\nclose access fileRef"
     let cmd = std.sys.command("osascript")
     std.sys.arg(mut cmd, "-e")

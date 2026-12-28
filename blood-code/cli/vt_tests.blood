@@ -1446,6 +1446,31 @@ test "vt t43 paste: /paste with no clipboard image prints the no-image line" {
     }
 }
 
+// 模拟 osascript 向 POSIX file 指定的路径写入 PNG。
+layer ClipboardPng: std.sys.Process needs { std.sys.Process, std.sys.Fs } {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        let path = cmd.args[1].split("\"")[1]
+        std.sys.Fs.write(path, t48_png())?
+        return std.sys.Process.run_status(cmd)?
+    }
+    ..
+}
+
+@target(os: "macos")
+test "vt t43 paste: skips saved images but numbers the first pending image #1" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sim.SimClockStore(), std.sim.SimClock, std.sys.Process.Test, ClipboardPng } {
+        let t = slash_turn_for("/s", "s", "fake-model")?
+        std.sys.Fs.make_dir_all("/s/images")?
+        std.sys.write_text("/s/images/1.png", "old")?
+        let ctx = VtContext {}
+        let line = attach_clipboard_image(mut t, mut ctx)
+        assert std.sys.Fs.read("/s/images/1.png")? == std.bytes.of_str("old")
+        assert std.sys.Fs.read("/s/images/2.png")? == t48_png()
+        assert ctx.pending_images.len() == 1 && ctx.pending_images[0] == "images/2.png"
+        assert line.contains("📎 #1 ")
+    }
+}
+
 test "vt t43 paste: pending images attach to the user frame and message, then clear" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
         provide { std.sys.Stdio.Capture } {
