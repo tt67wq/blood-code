@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="A personal coding agent for your terminal. Written in Blood with a single Lua tool, streaming replies and resumable local sessions.">
+  <title>blood-code — A coding agent for your terminal</title>
+  <link rel="icon" href="./mark.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="./style.css">
+  <script src="./site.js" defer></script>
+</head>
+<body>
+  <a class="skip" href="#main" data-zh="跳到正文">Skip to content</a>
+  <header class="wrap">
+    <a class="brand" href="./"><img src="./mark.svg" width="29" height="32" alt="">blood-code</a>
+    <nav>
+      <a class="wide" href="#start" data-zh="快速开始">Quick start</a>
+      <a class="docs wide" href="https://github.com/tt67wq/blood-code#readme" data-zh="使用文档">Docs</a>
+      <button id="language" lang="zh-CN" hidden>中文</button>
+      <a class="repo" href="https://github.com/tt67wq/blood-code">GitHub ↗</a>
+    </nav>
+  </header>
+  <main id="main">
+    <section class="hero wrap">
+      <div class="pitch">
+        <p class="kicker"><i></i><span data-zh="用 Blood 编写的个人编程助手">Personal coding agent · Built in Blood</span></p>
+        <h1><span data-zh="在终端里">Code in your</span><br><em data-zh="写代码。">terminal.</em></h1>
+        <p class="intro" data-zh="读代码、改文件、跑测试。回复直接显示在终端里，下次打开还能接着聊。">Read code, edit files and run tests. Follow the work in your terminal and pick up the same session tomorrow.</p>
+        <div class="actions">
+          <a class="primary" href="#start"><span data-zh="从源码构建">Build from source</span> <span aria-hidden="true">↓</span></a>
+          <a href="https://github.com/tt67wq/blood-code/blob/main/assets/demo.gif"><span data-zh="查看演示">Watch demo</span> ↗</a>
+        </div>
+      </div>
+      <div class="showcase">
+        <div class="terminal">
+          <div class="bar">
+            <span class="lights" aria-hidden="true"></span>
+            <b>blood-code</b>
+            <span data-zh="示例">Example</span>
+          </div>
+          <div class="screen" aria-live="polite">
+            <div id="read">
+              <p><span class="user">you #1</span><span data-zh="这个项目怎么跑测试？">How do I test this project?</span></p>
+              <div class="call">
+                <b>codemode</b>
+                <pre><span class="kw">local</span> file = tools.call(<span class="str">"read_file"</span>, {
+  path = <span class="str">"Makefile"</span>
+})
+<span class="fn">text</span>(file.content)</pre>
+              </div>
+              <p class="answer"><b>blood-code</b><span data-zh="在根目录运行 make test。它会进入 blood-code/ 并执行 blood test。">Run make test from the repository root. It runs blood test in the blood-code directory.</span></p>
+            </div>
+            <div id="check" hidden>
+              <p><span class="user">you #2</span><span data-zh="帮我检查一下类型。">Check the types for me.</span></p>
+              <div class="call">
+                <b>codemode</b>
+                <pre><span class="kw">local</span> run = tools.call(<span class="str">"run_command"</span>, {
+  command = <span class="str">"make check"</span>
+})
+<span class="fn">text</span>(run.output)</pre>
+              </div>
+              <p class="answer"><b>blood-code</b><span data-zh="make check 通过，类型和能力检查均未报错。">make check passed. Blood found no type or capability errors.</span></p>
+            </div>
+            <div id="resume" hidden>
+              <p class="cmd">$ blood-code --list</p>
+              <pre>1871a8c7f44dd07b  <span class="str" data-zh="这个项目怎么跑测试？">How do I test this project?</span></pre>
+              <p class="cmd">$ blood-code --resume 1871a8c7f44dd07b</p>
+              <p><span class="user">you #3</span><span data-zh="之前我们检查了什么？">What did we check?</span></p>
+              <p class="answer"><b>blood-code</b><span data-zh="看过 Makefile，跑了 make check。还没跑完整测试。">We read the Makefile and ran make check. The full test suite is still to do.</span></p>
+            </div>
+            <div class="caret" aria-hidden="true">❯ <i></i></div>
+          </div>
+          <div class="scenes" hidden>
+            <button aria-controls="read" aria-pressed="true"><small>01</small> <span data-zh="读文件">Read</span></button>
+            <button aria-controls="check" aria-pressed="false"><small>02</small> <span data-zh="跑检查">Check</span></button>
+            <button aria-controls="resume" aria-pressed="false"><small>03</small> <span data-zh="续聊">Resume</span></button>
+          </div>
+        </div>
+      </div>
+    </section>
+    <section class="details wrap">
+      <article>
+        <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M11 5H8c-2 0-2 1-2 3v5l-3 3 3 3v5c0 2 0 3 2 3h3M21 5h3c2 0 2 1 2 3v5l3 3-3 3v5c0 2 0 3-2 3h-3M19 10l-6 12"/></svg>
+        <h2 data-zh="一个工具，七项操作">One tool, seven operations</h2>
+        <p data-zh="模型通过 codemode 编写 Lua 脚本，在一次调用里组合文件、命令和网页读取操作。">The model writes Lua through codemode. A single call can combine file operations, shell commands and web requests.</p>
+      </article>
+      <article>
+        <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M3 6h26v20H3zM9 12l4 4-4 4m8 0h6"/></svg>
+        <h2 data-zh="保留终端滚动记录">Keep your scrollback</h2>
+        <p data-zh="Markdown 回复直接流式输出。Ctrl+J 换行，输入 /editor 就能用熟悉的编辑器写长问题。">Markdown streams into the terminal. Add a line with Ctrl+J or open your usual editor with /editor for a longer prompt.</p>
+      </article>
+      <article>
+        <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M6 10a12 12 0 1 1-1 11M6 4v7h7m3-2v8l5 3"/></svg>
+        <h2 data-zh="接着上次的会话">Resume a session</h2>
+        <p><span data-zh="会话以 JSONL 保存在本机。用">Sessions live in local JSONL files. Use</span> <code>--resume</code> <span data-zh="继续，或用">to return or</span> <code>/compact</code> <span data-zh="总结早期对话，保留最近的上下文。">to summarize older messages and keep recent context.</span></p>
+      </article>
+    </section>
+    <section class="start" id="start">
+      <div class="wrap columns">
+        <div>
+          <p class="kicker"><i></i><span data-zh="快速开始">Quick start</span></p>
+          <h2 data-zh="启动编程助手">First run</h2>
+          <p><span data-zh="需要 Git、Make 和">Requires Git, Make and</span> <a href="https://github.com/anomalyco/blood/releases/tag/v0.0.23">Blood 0.0.23 ↗</a></p>
+          <aside>
+            <strong data-zh="仅在可信环境中使用">Use a trusted environment</strong>
+            <p data-zh="模型可以直接运行命令，无需逐条确认。请求会发送到你配置的网关。Blood 的 TLS 实现尚未审计，请勿用于生产。">The model can run commands without approval. Requests go to your configured gateway. Blood’s TLS implementation is unaudited. Keep it out of production.</p>
+          </aside>
+        </div>
+        <ol>
+          <li>
+            <h3 data-zh="获取源码并构建">Clone and build</h3>
+            <pre><code>git clone https://github.com/tt67wq/blood-code.git
+cd blood-code
+make build</code></pre>
+          </li>
+          <li>
+            <h3 data-zh="配置模型网关">Connect your model</h3>
+            <p><span data-zh="编辑或创建">Edit or create</span> <code>~/.blood-code/settings.json</code><span data-zh="，填入网关地址和模型名。">. Replace the example endpoint and model name.</span></p>
+            <pre><code>{
+  "provider": "local",
+  "models": { "local": "your-model" },
+  "providers": {
+    "local": { "base_url": "http://127.0.0.1:8080/v1" }
+  }
+}</code></pre>
+            <a class="config" href="https://github.com/tt67wq/blood-code#configuration"><span data-zh="查看配置说明">Configuration reference</span> ↗</a>
+          </li>
+          <li>
+            <h3 data-zh="从终端启动">Start a session</h3>
+            <pre><code>./bin/blood-code</code></pre>
+            <p data-zh="可以先问「这个项目怎么跑测试？」输入 /help 查看命令，/quit 退出。">Try “How do I test this project?” Type /help for commands or /quit to leave.</p>
+          </li>
+        </ol>
+      </div>
+    </section>
+  </main>
+  <footer class="wrap">
+    <a class="brand" href="./"><img src="./mark.svg" width="23" height="26" alt="">blood-code</a>
+    <a class="docs" href="https://github.com/tt67wq/blood-code#readme" data-zh="使用文档">Docs</a>
+    <a href="https://github.com/tt67wq/blood-code">GitHub ↗</a>
+  </footer>
+</body>
+</html>
