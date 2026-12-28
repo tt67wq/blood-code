@@ -35,6 +35,9 @@ pub struct Frame {
     /// T-43: user frames: attached image filenames relative to the session
     /// dir (e.g. "images/1.png"); empty for every other frame kind.
     pub images: Vec<str> = Vec.new(),
+    /// T-49: session_created frames: the launch cwd recorded as workspace
+    /// ("" when missing/malformed — old logs stay replayable).
+    pub workspace: str = "",
 }
 
 /// Append-only session log at <dir>/log.jsonl, fx v2 envelope subset for M1.
@@ -199,7 +202,20 @@ pub fn replay(path: str) -> Vec<Frame> needs { std.sys.Fs } fails { std.sys.IoEr
                 }
             }
         }
-        out.push(Frame { kind: kind, seq: seq, turn: turn, item_type: item_type, text: frame_text, tool_calls_json: tool_calls_json, tool_call_id: tool_call_id, covers_through_seq: covers, summary: summary, images: images })
+        // T-49: session_created 帧的 workspace（缺失/坏形 → 空，向前兼容旧日志）
+        let ws_opt: Option<str> = if kind == "session_created" {
+            try {
+                match cur.get_field("workspace")? {
+                    .Some(c) => .Some(c.as_str()?),
+                    .None => .None,
+                }
+            } catch { std.json.Bad { .. } => .None }
+        } else { .None }
+        let workspace = match ws_opt {
+            .Some(w) => w,
+            .None => "",
+        }
+        out.push(Frame { kind: kind, seq: seq, turn: turn, item_type: item_type, text: frame_text, tool_calls_json: tool_calls_json, tool_call_id: tool_call_id, covers_through_seq: covers, summary: summary, images: images, workspace: workspace })
     }
     return out
 }

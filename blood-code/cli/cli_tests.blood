@@ -65,7 +65,7 @@ namespace cli
 /// Non-network segment of ask(): everything except gateway.chat.
 /// settings missing -> error naming the copy command (PLAN decision 9).
 test "prepare_turn loads settings and opens the log with the user frame" {
-    provide { std.sim.SimDisk(), std.sys.SimFs, std.sim.SimClockStore(), std.sim.SimClock, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home")])?) } {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sim.SimClockStore(), std.sim.SimClock, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home"), ("PWD", "/work/dir")])?) } {
         std.sys.Fs.make_dir_all("/home/.blood-code")?
         std.sys.write_text("/home/.blood-code/settings.json",
             "{\"provider\":\"magpie\",\"providers\":{\"magpie\":{\"base_url\":\"http://127.0.0.1:3425/v1\"}},\"models\":{\"magpie\":\"dewu/qwen4-max\"}}")?
@@ -75,6 +75,8 @@ test "prepare_turn loads settings and opens the log with the user frame" {
         assert t.msg == "一句话"
         let frames = session.replay("${t.dir}/log.jsonl")?
         assert frames.len() == 2
+        // T-49: workspace 记录启动 cwd（PWD），不再一律 HOME
+        assert frames[0].workspace == "/work/dir"
         assert frames[1].item_type == "user"
         assert frames[1].text == "一句话"
     }

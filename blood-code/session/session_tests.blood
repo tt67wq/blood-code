@@ -18,6 +18,9 @@ test "log writes and replays envelopes in order" {
         let frames = session.replay("/s/v2/test1/log.jsonl")?
         assert frames.len() == 3
         assert frames[0].kind == "session_created"
+        // T-49: session_created 帧带 workspace；item 帧恒空
+        assert frames[0].workspace == "/ws"
+        assert frames[1].workspace == ""
         assert frames[1].kind == "item"
     }
 }
@@ -193,5 +196,30 @@ test "t43: plain append_user stays byte-identical (empty images array)" {
         log.append_assistant(1, "hi")?
         let f2 = session.replay("/s/v2/img2/log.jsonl")?
         assert f2[2].images.len() == 0
+    }
+}
+
+// ---- T-49: session_created.workspace 解析（缺失/坏形 → ""，向前兼容旧日志） ----
+
+test "t49: replay reads session_created workspace; missing or bad shape yields empty" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sim.SimClockStore(), std.sim.SimClock } {
+        std.sys.Fs.make_dir_all("/s/v2/ws1")?
+        // 旧日志：session_created 没有 workspace 字段
+        let legacy = session.seal("{\"v\":1,\"seq\":1,\"ts\":0,\"kind\":\"session_created\",\"id\":\"ws1\",\"role\":\"root\",\"host\":\"app\"}")
+        // 坏形：workspace 不是字符串
+        let bad = session.seal("{\"v\":1,\"seq\":2,\"ts\":0,\"kind\":\"session_created\",\"id\":\"ws1\",\"workspace\":42}")
+        std.sys.write_text("/s/v2/ws1/log.jsonl", "${legacy}${bad}")?
+        let frames = session.replay("/s/v2/ws1/log.jsonl")?
+        assert frames.len() == 2
+        assert frames[0].kind == "session_created"
+        assert frames[0].workspace == ""
+        assert frames[1].workspace == ""
+        // 正常形状照常解析
+        std.sys.Fs.make_dir_all("/s/v2/ws2")?
+        let log = session.Log.create("/s/v2/ws2", "ws2", "/work/dir")?
+        log.append_user(1, "q")?
+        let f2 = session.replay("/s/v2/ws2/log.jsonl")?
+        assert f2[0].workspace == "/work/dir"
+        assert f2[1].workspace == ""
     }
 }

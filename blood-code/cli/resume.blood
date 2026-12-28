@@ -176,6 +176,8 @@ pub struct SessionInfo {
     pub id: str,
     pub mtime_ns: i64,
     pub preview: str,
+    /// T-49: launch cwd from the session_created frame ("" for old/corrupt logs).
+    pub workspace: str = "",
 }
 
 /// First `limit` characters of s (character-safe, never splits utf8).
@@ -210,6 +212,32 @@ fn first_user_text(path: str) -> str needs { std.sys.Fs } {
     return ""
 }
 
+/// T-49: workspace from the first log line only (session_created is frame 1).
+/// Reads at most the head of the file — no full replay; a truncated/corrupt
+/// first line, missing field or non-string value yields "" (old logs work).
+fn first_line_workspace(path: str) -> str needs { std.sys.Fs } {
+    let st = try { std.sys.Fs.stat(path)? } catch { std.sys.IoError { .. } => return "" }
+    if st.len == 0 { return "" }
+    let fd = try { std.sys.Fs.open(path, .Read)? } catch { std.sys.IoError { .. } => return "" }
+    let want = std.num.min(st.len, 65_536u64)
+    let head = try { std.sys.Fs.read_exact_at(fd, 0, want)? } catch {
+        std.sys.IoError { .. } => {
+            std.sys.Fs.close_quiet(move fd)
+            return ""
+        },
+    }
+    std.sys.Fs.close_quiet(move fd)
+    let text = try { std.text.from_utf8(head)? } catch { std.Malformed { .. } => return "" }
+    // 截断（头 64KiB 里没有换行）→ 当作坏行
+    let at = try { text.find("\n")? } catch { NotFound {} => return "" }
+    let line = text[0u64..at]
+    let cur = std.json.Cursor.new(line)
+    let kind = try { cur.field("kind")?.as_str()? } catch { std.json.Bad { .. } => return "" }
+    if kind != "session_created" { return "" }
+    let ws = try { cur.field("workspace")?.as_str()? } catch { std.json.Bad { .. } => return "" }
+    return ws
+}
+
 /// Scan the v2 root: every session dir with a log, newest mtime first.
 pub fn recent_sessions(home: str) -> Vec<SessionInfo> needs { std.sys.Fs } fails { std.sys.IoError } {
     let root = sessions_dir(home)
@@ -223,7 +251,7 @@ pub fn recent_sessions(home: str) -> Vec<SessionInfo> needs { std.sys.Fs } fails
         let path = "${root}/${e.name}/log.jsonl"
         if !std.sys.Fs.exists(path)? { continue }
         let st = std.sys.Fs.stat(path)?
-        out.push(SessionInfo { id: e.name.clone(), mtime_ns: st.modified.ns, preview: preview_of(first_user_text(path)) })
+        out.push(SessionInfo { id: e.name.clone(), mtime_ns: st.modified.ns, preview: preview_of(first_user_text(path)), workspace: first_line_workspace(path) })
     }
     // Newest first; equal mtimes (e.g. SimFs) fall back to the id, which is
     // the creation-time ns in hex, so a later session still sorts first.
@@ -231,6 +259,17 @@ pub fn recent_sessions(home: str) -> Vec<SessionInfo> needs { std.sys.Fs } fails
         if a.mtime_ns > b.mtime_ns { .Less } else if a.mtime_ns < b.mtime_ns { .Greater }
         else if a.id > b.id { .Less } else if a.id < b.id { .Greater } else { .Equal }
     })
+    return out
+}
+
+/// T-49: recent_sessions filtered to workspace == cwd (mtime order kept).
+/// An empty cwd matches nothing — old logs without a workspace never leak in.
+pub fn sessions_in_workspace(home: str, cwd: str) -> Vec<SessionInfo> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out = Vec.new<SessionInfo>()
+    if cwd.is_empty() { return out }
+    for e in recent_sessions(home)?.view_of() {
+        if e.workspace == cwd { out.push(e.clone()) }
+    }
     return out
 }
 

@@ -141,3 +141,48 @@ test "list_sessions prints a table on stdout" {
         assert code == 0
     }
 }
+
+// ---- T-49: workspace 过滤（/resume 只列当前路径会话） ----
+
+test "t49: recent_sessions carries workspace from session_created" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sim.SimClockStore(), std.sim.SimClock } {
+        let _ = cli.record_turn("/home", "ws_a", "/proj/a", "q1", "a1")?
+        let _ = cli.record_turn("/home", "ws_b", "/proj/b", "q2", "a2")?
+        let rows = cli.recent_sessions("/home")?
+        assert rows.len() == 2
+        assert rows[0].id == "ws_b" && rows[0].workspace == "/proj/b"
+        assert rows[1].id == "ws_a" && rows[1].workspace == "/proj/a"
+    }
+}
+
+test "t49: recent_sessions tolerates a corrupt first line (workspace and preview empty)" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sim.SimClockStore(), std.sim.SimClock } {
+        let dir = cli.resume_dir("/home", "bad_first")
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.write_text("${dir}/log.jsonl", "not a sealed line\n")?
+        let rows = cli.recent_sessions("/home")?
+        assert rows.len() == 1
+        assert rows[0].id == "bad_first"
+        assert rows[0].workspace == ""
+        assert rows[0].preview == ""
+    }
+}
+
+test "t49: sessions_in_workspace filters by cwd, keeps order, empty cwd yields none" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sim.SimClockStore(), std.sim.SimClock } {
+        let _ = cli.record_turn("/home", "in_a", "/proj/a", "第一条甲", "a")?
+        std.sim.ClockCtrl.advance(1_000_000_000)
+        let _ = cli.record_turn("/home", "out_b", "/proj/b", "q", "a")?
+        std.sim.ClockCtrl.advance(1_000_000_000)
+        let _ = cli.record_turn("/home", "in_c", "/proj/a", "第二条丙", "a")?
+        let rows = cli.sessions_in_workspace("/home", "/proj/a")?
+        assert rows.len() == 2
+        // mtime 倒序（新会话在前）
+        assert rows[0].id == "in_c" && rows[0].preview.contains("第二条丙")
+        assert rows[1].id == "in_a" && rows[1].preview.contains("第一条甲")
+        // 空 cwd → 空表（历史 workspace 缺失的会话不误配）
+        assert cli.sessions_in_workspace("/home", "")?.len() == 0
+        // 无匹配 cwd → 空表
+        assert cli.sessions_in_workspace("/home", "/nowhere")?.len() == 0
+    }
+}
