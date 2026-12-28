@@ -670,8 +670,63 @@ fn img_suffix_start(t: str) -> u64 {
     return suffix
 }
 
+/// T-50: ASCII 字节小写化（仅字母；非 ASCII 字节原样，不动 UTF-8）。
+fn img_ascii_lower(b: u8) -> u8 {
+    if b >= 'A' && b <= 'Z' { return b + 32 }
+    return b
+}
+
+/// T-50: body[i..] 是否以支持扩展名开头（大小写不敏感）→ 扩展名终点；不是 → 0。
+fn img_ext_end_at(body: str, i: u64) -> u64 {
+    for ext in [".png", ".jpg", ".jpeg", ".gif", ".webp"] {
+        if i + ext.len() > body.len() { continue }
+        let hit = true
+        let j: u64 = 0
+        loop {
+            if j >= ext.len() { break }
+            if img_ascii_lower(body.byte(i + j)) != ext.byte(j) {
+                hit = false
+                break
+            }
+            j += 1
+        }
+        if hit { return i + ext.len() }
+    }
+    return 0
+}
+
+/// T-50: 扩展名后一字节是否路径边界：body 末尾、ASCII 句尾标点（. 除外）、
+/// 引号、或 >= 0x80（全角标点/中文的 UTF-8 首字节）。
+fn img_ext_boundary(body: str, end: u64) -> bool {
+    if end >= body.len() { return true }
+    let b = body.byte(end)
+    return b >= 0x80 || b == ',' || b == ';' || b == ':' || b == '!' || b == '?' || b == '"' || b == '\''
+}
+
+/// T-50: fx 口径失败后的兜底扫描：取最后一个「支持扩展名结尾 + 边界字节」候选
+/// （尊重反斜杠转义；目录名/中间名里的 .png 不误导），返回扩展名终点。
+fn img_ext_fallback(body: str) -> Option<u64> {
+    let best: u64 = 0
+    let i: u64 = 0
+    loop {
+        if i >= body.len() { break }
+        if body.byte(i) == '\\' && i + 1 < body.len() {
+            i += 2
+            continue
+        }
+        if body.byte(i) == '.' {
+            let end = img_ext_end_at(body, i)
+            if end > 0 && img_ext_boundary(body, end) { best = end }
+        }
+        i += 1
+    }
+    if best == 0 { return .None }
+    return .Some(best)
+}
+
 /// token → (路径核心终点, 解码后路径)。@ 前缀剥掉；句尾标点留在文本；
-/// 不像图片路径 → .None。
+/// 不像图片路径 → .None。T-50: fx 口径失败再走扩展名边界兜底
+/// （扩展名后紧贴全角标点/CJK/ASCII 句尾标点（. 除外）/引号 → 路径在此结束）。
 fn img_split_token(raw: str) -> Option<(u64, str)> {
     let t = raw.trim()
     if t.is_empty() { return .None }
@@ -679,12 +734,18 @@ fn img_split_token(raw: str) -> Option<(u64, str)> {
     if start >= t.len() { return .None }
     let body = t[start..]
     let suffix = img_suffix_start(body)
-    if suffix == 0 { return .None }
-    let core = body[0..suffix].clone()
-    if !img_has_ext(img_strip_quotes(core)) { return .None }
+    if suffix > 0 {
+        let core = body[0..suffix].clone()
+        if img_has_ext(img_strip_quotes(core)) {
+            let path = img_decode(core)
+            if !path.is_empty() { return .Some((start + suffix, path)) }
+        }
+    }
+    let .Some(end) = img_ext_fallback(body) else { return .None }
+    let core = body[0..end].clone()
     let path = img_decode(core)
     if path.is_empty() { return .None }
-    return .Some((start + suffix, path))
+    return .Some((start + end, path))
 }
 
 /// 前 8 字节像图片魔数（PNG/JPEG/GIF/WebP）。只读文件头，不整文件读。
