@@ -168,6 +168,30 @@ test "t49: recent_sessions tolerates a corrupt first line (workspace and preview
     }
 }
 
+// A failed replay also yields an empty preview, so check the read range directly.
+layer HeaderOnlyDisk: std.sim.Disk needs { std.sim.Disk } {
+    fn crash(seed: u64) { std.sim.Disk.crash(seed) }
+    fn crash_from(mut t: std.Tape) { std.sim.Disk.crash_from(mut t) }
+    fn faults(f: std.sim.SimFsFaults) { std.sim.Disk.faults(f) }
+    fn faults_from(mut t: std.Tape, a: u64, b: u64) { std.sim.Disk.faults_from(mut t, a, b) }
+    fn run(op: std.sim.SimOp) -> std.sim.SimOut fails { std.sys.IoError } {
+        if op is .ReadAt { at, len, .. } { assert at + len <= 65_536 }
+        return std.sim.Disk.run(op)?
+    }
+}
+
+test "t49: sessions_in_workspace skips replay for other workspaces" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sim.SimClockStore(), std.sim.SimClock } {
+        let body = std.text.repeat("x", 131_072)
+        let _ = cli.record_turn("/home", "other", "/proj/b", "outside", body)?
+        provide { HeaderOnlyDisk, std.sys.SimFs } {
+            assert cli.sessions_in_workspace("/home", "/proj/a")?.is_empty()
+        }
+        let rows = cli.recent_sessions("/home")?
+        assert rows.len() == 1 && rows[0].preview == "outside"
+    }
+}
+
 test "t49: sessions_in_workspace filters by cwd, keeps order, empty cwd yields none" {
     provide { std.sim.SimDisk(), std.sys.SimFs, std.sim.SimClockStore(), std.sim.SimClock } {
         let _ = cli.record_turn("/home", "in_a", "/proj/a", "第一条甲", "a")?
