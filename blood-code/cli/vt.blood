@@ -190,6 +190,9 @@ pub struct VtContext {
     pub prefill: Option<str> = .None,
     /// T-60: 渲染主题（NO_COLOR/env/OSC11 探测决定；默认 dark）。
     pub theme: vt.Theme = vt.Theme.dark(),
+    /// T-64: 会话内可见 user 消息数（you #N 徽标；resume 按历史初始化，
+    /// /reset 不回退；slash 本地命令不占号）。
+    pub user_count: u64 = 0,
 }
 
 /// 从 type-ahead 中剥掉退出字节（3=Ctrl+C、4=Ctrl+D），返回是否要求退出。
@@ -2115,7 +2118,7 @@ fn vt_turn(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, tex
     let shown_text = "${image_placeholder(imgs_rel.view_of())}${text}"
     let show = try {
         // T-57: 回合留白——you: 行前先出一个空行（每回合，含首回合）
-        emit_lines_raw([vt.Line { text: "\n", err: false }, vt.Line { text: vt.user_line(shown_text, ctx.theme), err: false }], raw, ctx.theme)?
+        emit_lines_raw([vt.Line { text: "\n", err: false }, vt.Line { text: vt.user_line(shown_text, 0, ctx.theme), err: false }], raw, ctx.theme)?
         t.log.append_user_images(t.turn, text, imgs_rel.view_of())?
         true
     } catch { std.sys.IoError { .. } => false }

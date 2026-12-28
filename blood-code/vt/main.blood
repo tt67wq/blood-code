@@ -404,6 +404,8 @@ pub struct Line {
     pub text: str,
     /// Warning 走 stderr，其余 stdout
     pub err: bool,
+    /// T-64: >0 = user 消息序号（每个物理行首画 rail；0 = 普通行）
+    pub user: u64 = 0,
 }
 
 // ---- T-59: Thinking 折叠 + 等待 spinner ----
@@ -580,6 +582,10 @@ const OUTPUT_PREVIEW_LINES: u64 = 5
 /// 字符与光标控制）；dark = T-57 锁定色板；light = 浅底更深灰/深色。
 pub struct Theme {
     pub reset: str,
+    /// T-64: user 行左侧色条（cyan；plain 空）
+    pub rail: str = "",
+    /// T-64: user 徽标反色 cyan（dark/light 同款；plain 空）
+    pub chip: str = "",
     pub dim: str,
     pub bold: str,
     pub italic: str,
@@ -938,8 +944,19 @@ fn card_width(edge: str, lines: [str], shown: u64, total: u64) -> u64 {
 // ---- T-45 user/assistant 行样式（对齐 T-34 ANSI 风格，不加卡片边框）----
 
 /// 用户输入整行（实时 vt_turn 与 prefill 共用；不渲染 markdown）。
-pub fn user_line(text: str, th: Theme) -> str {
+/// T-64 红阶段 stub：旧格式（绿阶段换 OSC133 A/B + rail + 反色 you #N）。
+pub fn user_line(text: str, n: u64, th: Theme) -> str {
     return "${th.s_you}${text}\n"
+}
+
+/// T-64 红阶段 stub：user 行折行（绿阶段每物理行 rail）。暂走普通折行。
+pub fn wrap_user(line: str, n: u64, cols: u64, th: Theme) -> Vec<str> {
+    return wrap_margined(line, cols, th)
+}
+
+/// T-64 红阶段 stub：resume 历史可见 user 数（绿阶段跳过 summary/空）。
+pub fn count_user_msgs(history: [HistMsg]) -> u64 {
+    return 0
 }
 
 /// T-33: 毫秒 → "12ms" / "0.1s"（PI formatDuration 同口径）。
@@ -960,7 +977,8 @@ pub fn prefill_lines(history: [HistMsg], th: Theme) -> Vec<Line> {
                 let summary = m.content[23..m.content.len()]
                 out.push(Line { text: "${th.dim}· [conversation summary] ${summary}${th.reset}\n", err: false })
             } else if !m.content.is_empty() {
-                out.push(Line { text: user_line(m.content, th), err: false })
+                // T-64 红阶段 stub：编号恒 0（绿阶段 1..k 递增 + Line.user）
+                out.push(Line { text: user_line(m.content, 0, th), err: false, user: 0 })
             }
         } else if m.role == "assistant" && !m.content.is_empty() {
             for l in assistant_lines(m.content, th).view_of() {

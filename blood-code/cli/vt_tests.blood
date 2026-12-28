@@ -3855,3 +3855,191 @@ test "vt t63 wiring: cancel settles an in-flight suggestion request and drops it
         }
     }
 }
+
+// ---- T-64: user 消息一眼定位（rail + you #N + OSC133）cli 接线红阶段 ----
+
+test "vt t64 wiring: realtime turns number you #1 / #2 with OSC133 + rail in stdout" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+    provide { std.sys.Stdio.Capture } {
+        let port: u16 = 39841
+        let replies = [
+            sse_reply([delta_chunk("答一")], true),
+            sse_reply([delta_chunk("答二")], true),
+        ]
+        let td = std.r#test.TempDir.with_prefix("t64a1")?
+        defer td.close()?
+        let dir = td.join("a1")?
+        let t0 = turn_with_log(dir, "t64a1")?
+        let t = Turn { msg: "", settings: settings_for(port), home: t0.home, id: t0.id, dir: t0.dir, log: t0.log }
+        let messages = Vec.new<gateway.ChatMessage>()
+        messages.push(gateway.ChatMessage { role: "system", content: "sys" })
+        let ctx = VtContext {}
+        let src = std.tasks.CancelSource.new()
+        defer src.close()
+        scope {
+            let server = fork { fake_gateway(port, replies, src.token())? }
+            try {
+                vt_turn(mut t, mut messages, 128_000, "第一问", mut BusyKeys.cooked(), mut ctx)
+                vt_turn(mut t, mut messages, 128_000, "第二问", mut BusyKeys.cooked(), mut ctx)
+                src.cancel()
+                let served = server.join()?
+                assert served == 2
+                let out = std.sys.Stdio.Capture.stdout_text()?
+                assert out.contains("\u{1b}]133;A\u{7}")
+                assert out.contains("\u{1b}]133;B\u{7}")
+                assert out.contains(" you #1 ")
+                assert out.contains(" you #2 ")
+                assert out.contains("▌")
+                assert !out.contains("]1337")
+                assert ctx.user_count == 2
+            } catch { e => { src.cancel()
+                fail e } }
+        }
+    }
+    }
+}
+
+test "vt t64 wiring: resume prefill numbers history 1..k, realtime continues k+1" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+    provide { std.sys.Stdio.Capture } {
+        let port: u16 = 39842
+        let replies = [ sse_reply([delta_chunk("答")], true) ]
+        let td = std.r#test.TempDir.with_prefix("t64b1")?
+        defer td.close()?
+        let dir = td.join("b1")?
+        let t0 = turn_with_log(dir, "t64b1")?
+        let t = Turn { msg: "", settings: settings_for(port), home: t0.home, id: t0.id, dir: t0.dir, log: t0.log }
+        // 历史两条可见 user（resume 场景）：prefill 编号 1..2
+        let hist = [
+            gateway.ChatMessage { role: "user", content: "旧问一" },
+            gateway.ChatMessage { role: "assistant", content: "旧答一" },
+            gateway.ChatMessage { role: "user", content: "旧问二" },
+        ]
+        let rows = vt.prefill_lines(hist_of(hist).view_of(), vt.Theme.dark())
+        emit_lines(rows.view_of(), vt.Theme.dark())?
+        let messages = Vec.new<gateway.ChatMessage>()
+        messages.push(gateway.ChatMessage { role: "system", content: "sys" })
+        // resume 初始化：ctx.user_count = 历史可见 user 数
+        let ctx = VtContext { user_count: vt.count_user_msgs(hist_of(hist).view_of()) }
+        assert ctx.user_count == 2
+        let src = std.tasks.CancelSource.new()
+        defer src.close()
+        scope {
+            let server = fork { fake_gateway(port, replies, src.token())? }
+            try {
+                vt_turn(mut t, mut messages, 128_000, "新问", mut BusyKeys.cooked(), mut ctx)
+                src.cancel()
+                let served = server.join()?
+                assert served == 1
+                let out = std.sys.Stdio.Capture.stdout_text()?
+                assert out.contains(" you #1 ")
+                assert out.contains(" you #2 ")
+                assert out.contains(" you #3 ")
+                assert out.contains("新问")
+                assert ctx.user_count == 3
+            } catch { e => { src.cancel()
+                fail e } }
+        }
+    }
+    }
+}
+
+test "vt t64 wiring: /reset does not roll back numbering; slash commands take no number" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+    provide { std.sys.Stdio.Capture } {
+        let port: u16 = 39843
+        let replies = [
+            sse_reply([delta_chunk("答一")], true),
+            sse_reply([delta_chunk("答二")], true),
+        ]
+        let td = std.r#test.TempDir.with_prefix("t64c1")?
+        defer td.close()?
+        let dir = td.join("c1")?
+        let t = slash_turn_for(dir, "sid-t64c1", "fake-model")?
+        let settings = config.Settings { provider: "fake", base_url: "http://127.0.0.1:${port}/v1", model: "fake-model" }
+        let t = Turn { msg: "", settings: settings, home: t.home, id: t.id, dir: t.dir, log: t.log }
+        let messages = slash_messages()
+        let ctx = VtContext {}
+        let src = std.tasks.CancelSource.new()
+        defer src.close()
+        scope {
+            let server = fork { fake_gateway(port, replies, src.token())? }
+            try {
+                vt_turn(mut t, mut messages, 128_000, "第一问", mut BusyKeys.cooked(), mut ctx)
+                // slash 本地命令不占号（失败落 0 行结果，不逃逸 scope）
+                let out = try { dispatch_slash(slash_req("/help"), mut t, mut messages, 128_000, mut ctx)? } catch { _ => SlashOutcome.new() }
+                assert out.lines.len() > 0
+                assert ctx.user_count == 1
+                // /reset 后编号不回退
+                let out2 = try { dispatch_slash(slash_req("/reset"), mut t, mut messages, 128_000, mut ctx)? } catch { _ => SlashOutcome.new() }
+                assert out2.lines.len() > 0
+                assert ctx.user_count == 1
+                vt_turn(mut t, mut messages, 128_000, "第二问", mut BusyKeys.cooked(), mut ctx)
+                src.cancel()
+                let served = server.join()?
+                assert served == 2
+                let out3 = std.sys.Stdio.Capture.stdout_text()?
+                assert out3.contains(" you #1 ")
+                assert out3.contains(" you #2 ")
+                assert !out3.contains(" you #3 ")
+                assert ctx.user_count == 2
+            } catch { e => { src.cancel()
+                fail e } }
+        }
+    }
+    }
+}
+
+test "vt t64 wiring: NO_COLOR plain theme — zero SGR but rail/number/OSC133 kept" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+    provide { std.sys.Stdio.Capture } {
+        let port: u16 = 39844
+        let replies = [ sse_reply([delta_chunk("答")], true) ]
+        let td = std.r#test.TempDir.with_prefix("t64d1")?
+        defer td.close()?
+        let dir = td.join("d1")?
+        let t0 = turn_with_log(dir, "t64d1")?
+        let t = Turn { msg: "", settings: settings_for(port), home: t0.home, id: t0.id, dir: t0.dir, log: t0.log }
+        let messages = Vec.new<gateway.ChatMessage>()
+        messages.push(gateway.ChatMessage { role: "system", content: "sys" })
+        let ctx = VtContext { theme: vt.Theme.plain() }
+        let src = std.tasks.CancelSource.new()
+        defer src.close()
+        scope {
+            let server = fork { fake_gateway(port, replies, src.token())? }
+            try {
+                vt_turn(mut t, mut messages, 128_000, "纯文本问", mut BusyKeys.cooked(), mut ctx)
+                src.cancel()
+                let served = server.join()?
+                assert served == 1
+                let out = std.sys.Stdio.Capture.stdout_text()?
+                // 零 SGR（ESC[ … m）
+                let sgr_found = t64_has_sgr(out)
+                assert !sgr_found
+                assert out.contains("▌")
+                assert out.contains(" you #1 ")
+                assert out.contains("\u{1b}]133;A\u{7}")
+                assert out.contains("\u{1b}]133;B\u{7}")
+            } catch { e => { src.cancel()
+                fail e } }
+        }
+    }
+    }
+}
+
+/// T-64: 是否含 SGR（ESC[ … m）；光标控制/OSC 不算。
+fn t64_has_sgr(s: str) -> bool {
+    let n = s.len()
+    let i: u64 = 0
+    while i + 1 < n {
+        if s.byte(i) == 27 && s.byte(i + 1) == 91 {
+            let j = i + 2
+            while j < n && (s.byte(j) < 0x40 || s.byte(j) > 0x7e) { j += 1 }
+            if j < n && s.byte(j) == 109 { return true }
+            i = if j < n { j + 1 } else { n }
+            continue
+        }
+        i += 1
+    }
+    return false
+}
