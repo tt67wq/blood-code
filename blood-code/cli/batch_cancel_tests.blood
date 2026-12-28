@@ -1,0 +1,51 @@
+namespace cli
+
+// 在 SimNet 内预写一轮 SSE，客户端的请求直接丢弃，无需监听或并发假网关。
+layer BatchReply(move reply: str): std.sys.Net needs { std.sys.Net } {
+    fn connect(_addr: std.sys.SocketAddr, _timeout: Option<std.os.Timespec>) -> std.os.Fd fails { std.sys.IoError } {
+        let (client, peer) = std.sim.SimNet.pair()?
+        errdefer std.sys.Net.close_quiet(move client)
+        defer std.sys.Net.close_quiet(move peer)
+        std.sys.Net.send(peer, std.bytes.of_str(reply).view_of())?
+        return client
+    }
+    fn send_from(_fd: std.os.Fd, tx: std.bytes.Bytes, from: u64) -> u64 { tx.len() - from }
+    ..
+}
+
+test "engine: batch cancel after ToolDone pairs skipped calls in live and replayed requests" {
+    let a = tool_chunk("call_a", r#"{"script":"text('ok')"}"#)
+    let b = tool_chunk("call_b", r#"{"script":"tools.call('write_file', {path='/batch/ran', content='yes'})"}"#).replace("\"index\":0", "\"index\":1")
+    let reply = sse_reply([a, b, finish_chunk()], true)
+    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), BatchReply(move reply), std.sys.TlsRoots.Empty, http.tls.Live, http.LiteralLookup, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+        let t = turn_with_log("/batch", "batch")?
+        let src = std.tasks.CancelSource.new()
+        defer src.close()
+        let started = Vec.new<str>()
+        let out = run_turn(settings_for(80), mut t, mut base_messages(), 128_000, .Some(src.token()), { ev => {
+            if ev is .ToolStart { id, .. } { started.push(id.clone()) }
+            if ev is .ToolDone { id, .. } && id == "call_a" { src.cancel() }
+        } })?
+        assert out.cancelled && out.done && !out.hit_limit
+        assert started.len() == 1 && started[0] == "call_a"
+        assert !std.sys.Fs.exists("/batch/ran")?
+
+        let calls = std.json.decode<std.json.Value>(out.messages[2].tool_calls_json)?
+        assert calls.len() == 2
+        assert (calls.at(0)?.get("id")?.as_str() ?? "") == "call_a"
+        assert (calls.at(1)?.get("id")?.as_str() ?? "") == "call_b"
+        assert out.messages.len() == 6
+        assert out.messages[3].role == "tool" && out.messages[3].tool_call_id == "call_a"
+        assert out.messages[3].content == "ok"
+        assert out.messages[4].role == "tool" && out.messages[4].tool_call_id == "call_b"
+        assert out.messages[4].content.contains("cancelled before execution")
+        assert out.messages[5].role == "assistant"
+
+        let replayed = history("/batch/log.jsonl")?
+        replayed.insert(0, out.messages[0].clone())?
+        let next = gateway.ChatMessage { role: "user", content: "continue" }
+        replayed.push(next.clone())
+        out.messages.push(next)
+        assert gateway.request_body_tools("m", out.messages.view_of(), TOOL_DESCRIPTION)? == gateway.request_body_tools("m", replayed.view_of(), TOOL_DESCRIPTION)?
+    }
+}

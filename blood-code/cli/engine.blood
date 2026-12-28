@@ -321,6 +321,13 @@ pub fn run_turn(settings: config.Settings, mut t: Turn, mut messages: Vec<gatewa
             if cancelled { break }
         }
         if cancelled {
+            // The assistant declared the entire batch. round_calls includes any
+            // interrupted script whose result was already recorded above.
+            let skipped = "tool call cancelled before execution"
+            for call in r.tool_calls.view_of()[round_calls..r.tool_calls.len()] {
+                messages.push(gateway.ChatMessage { role: "tool", content: skipped.clone(), tool_call_id: call.id.clone() })
+                t.log.append_tool_result(t.turn, call.id, skipped)?
+            }
             done = true
             hit_limit = false
             break
