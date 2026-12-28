@@ -2871,8 +2871,9 @@ test "vt t51 wiring: raw_loop Shift+Enter/Ctrl+J builds multiline, Enter submits
         assert got.len() == 1
         assert got[0] == "abc\ndef"
         let out = std.sys.Stdio.Capture.stdout_text()?
-        // 提交前清整个两行提示符块（上移一行 + 两行清尾），不残留第二行
-        assert out.contains("\u{1b}[1A\r\u{1b}[K\n\r\u{1b}[K\u{1b}[1A")
+        // T-54: 整批喂入（编辑+Enter 同批）屏上只渲染过空提示符——清块按
+        // 已渲染几何（1 行）清，不按提交原文重建；清完落下一新行 col0
+        assert out.contains("\r\u{1b}[K\n\r")
     }
 }
 
@@ -2896,8 +2897,8 @@ test "vt t51 wiring: raw_loop paste multiline submits with real newlines, histor
         // Up 回填后的整块重绘（首行 "> "、续行两空格缩进、逐行清尾）
         assert out.contains("\r> 甲\u{1b}[K\n\r  乙\u{1b}[K")
         assert !out.contains("甲 乙")
-        // 提交清整块（两行）：上移 + 两行清尾，不残留第二行
-        assert out.contains("\u{1b}[1A\r\u{1b}[K\n\r\u{1b}[K\u{1b}[1A")
+        // T-54: 提交清整块（两行）：上移 + 两行清尾 + 回块顶，落在下一新行
+        assert out.contains("\u{1b}[1A\r\u{1b}[K\n\r\u{1b}[K\u{1b}[1A\n\r")
     }
     }
 }
@@ -2940,14 +2941,14 @@ test "vt t51 wiring: multiline submit persists user frame verbatim and clears th
         defer src.close()
         let ed = vt.Editor.new(80)
         let _ = vt.Editor.feed_bytes(mut ed, b"abc\ndef", 1_000_000)
-        // 屏幕先落两行提示符块；Enter 提交后走提交点同款清块（submit_clear_seq）
-        std.sys.Stdio.write_out(vt.Editor.redraw(ed).view_of())?
+        // 屏幕先落两行提示符块；Enter 提交后走提交点同款清块（T-54 几何状态）
+        std.sys.Stdio.write_out(vt.Editor.redraw(mut ed).view_of())?
         let _ = vt.Editor.feed_bytes(mut ed, b"\r", 2_000_000)
         let edits = vt.Editor.take_edits(mut ed)
         assert edits.len() == 1
         assert edits[0] == (vt.Edit.Submit { text: "abc\ndef" })
         let text = match edits[0] { .Submit { text: tx } => tx, _ => "" }
-        std.sys.Stdio.write_out(vt.submit_clear_seq(text, ed.line.cols.to_u64()).view_of())?
+        std.sys.Stdio.write_out(vt.Editor.submit_clear(mut ed, text).view_of())?
         // slash 分类在 fork 前完成（? 早退不越过 server 的线性消费点）
         let next = submit_slash_or_text(text, mut t, mut messages, 128_000, true, mut VtContext {})?
         assert next is .Engine { .. }
@@ -2967,8 +2968,8 @@ test "vt t51 wiring: multiline submit persists user frame verbatim and clears th
         assert user.item_type == "user"
         assert user.text == "abc\ndef"
         let out = std.sys.Stdio.Capture.stdout_text()?
-        // 两行块整体清掉；you: 行照打；标题取首行不受换行影响
-        assert out.contains("\u{1b}[1A\r\u{1b}[K\n\r\u{1b}[K\u{1b}[1A")
+        // T-54: 两行块整体清掉后落新行；you: 行照打；标题取首行不受换行影响
+        assert out.contains("\u{1b}[1A\r\u{1b}[K\n\r\u{1b}[K\u{1b}[1A\n\r")
         // raw 行尾 \n → \r\n（emit_lines_raw）
         assert out.contains("you:\u{1b}[0m abc\r\ndef")
         assert out.contains("\u{1b}]2;abc\u{7}")
@@ -3184,7 +3185,7 @@ test "vt t52 raw loop step: /editor prefill fills multiline buffer, next Enter s
         let edits = vt.Editor.take_edits(mut ed)
         assert edits.len() == 1
         assert edits[0] == (vt.Edit.Submit { text: "/editor" })
-        std.sys.Stdio.write_out(vt.submit_clear_seq("/editor", 80).view_of())?
+        std.sys.Stdio.write_out(vt.Editor.submit_clear(mut ed, "/editor").view_of())?
         let next = submit_slash_or_text("/editor", mut t, mut messages, 128_000, true, mut ctx)?
         assert next is .Handled
         // raw 循环 .Handled 分支同款：取走 prefill 设进编辑器（不自动提交）
@@ -3192,7 +3193,7 @@ test "vt t52 raw loop step: /editor prefill fills multiline buffer, next Enter s
         assert vt.Editor.text(ed) == "第一行\n第二行"
         assert ctx.prefill is .None
         // 屏幕重绘含多行续行（两空格缩进、逐行清尾）
-        std.sys.Stdio.write_out(redraw_prompt(ed, ctx.pending_images.view_of()).view_of())?
+        std.sys.Stdio.write_out(redraw_prompt(mut ed, ctx.pending_images.view_of()).view_of())?
         let out = std.sys.Stdio.Capture.stdout_text()?
         assert out.contains("\r> 第一行\u{1b}[K\n\r  第二行\u{1b}[K")
         // 第二步：用户直接 Enter → 提交文本 = 编辑内容原文（内部 \n 保留）
@@ -3200,7 +3201,7 @@ test "vt t52 raw loop step: /editor prefill fills multiline buffer, next Enter s
         let edits2 = vt.Editor.take_edits(mut ed)
         assert edits2.len() == 1
         assert edits2[0] == (vt.Edit.Submit { text: "第一行\n第二行" })
-        std.sys.Stdio.write_out(vt.submit_clear_seq("第一行\n第二行", 80).view_of())?
+        std.sys.Stdio.write_out(vt.Editor.submit_clear(mut ed, "第一行\n第二行").view_of())?
         let next2 = submit_slash_or_text("第一行\n第二行", mut t, mut messages, 128_000, true, mut ctx)?
         assert next2 is .Engine { .. }
         let input = match next2 { .Engine { text: tx } => tx, _ => "" }
@@ -3295,3 +3296,78 @@ test "vt t53: consume_ahead single layer and empty layers keep T-26 semantics" {
     assert !consume_ahead(mut e2, [])
     assert vt.Editor.text(e2) == ""
 }
+// ---- T-54: 折行 + 几何状态接线（红阶段先行）----
+// enter_seq 恢复 ?7h；raw_edit_loop 逐键多行不堆叠、提交按几何清块；
+// redraw_prompt 图片占位加宽后几何按加宽文本算。
+
+test "vt t54 wiring: raw_loop enter_seq restores autowrap (?7h), never disables it" {
+    provide { std.sys.Stdio.Capture, std.os.Libc } {
+        std.sys.Stdio.Capture.set_tty(true)
+        std.sys.Stdio.Capture.feed_text("q\r")
+        assert raw_loop({ _text => () }, 1_000_000)? == 0
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        // A 需求：长输出行靠终端 DECAWM 折行，enter 不再关自动换行
+        assert !out.contains("\u{1b}[?7l")
+        assert out.contains("\u{1b}[?2004h\u{1b}[?7h")
+    }
+}
+
+
+
+test "vt t54 wiring: redraw_prompt with image placeholder widens geometry (wrapped first row)" {
+    let ed = vt.Editor.new(20)
+    // 占位 "[image #1] " 11 列 + "> " 2 + 汉*4 8 列 = 21 > 20 → 首行折 2 物理行
+    let _ = vt.Editor.feed_bytes(mut ed, std.bytes.of_str("汉汉汉汉").view_of(), 1_000_000)
+    let seq = redraw_prompt(mut ed, ["images/1.png"]).to_str()?
+    assert seq.contains("[image #1] 汉汉汉汉")
+    assert ed.geom == .Some(vt.BlockGeom { caret_row: 1, caret_col: 1, total: 2 })
+    // 二次重绘：从上次 caret (1,1) 回块顶
+    let seq2 = redraw_prompt(mut ed, ["images/1.png"]).to_str()?
+    assert seq2.starts_with("\u{1b}[1A\r> [image #1] ")
+}
+
+
+test "vt t54 wiring: raw_loop multiline block — redraw geometry drives EOF submit clear (no residue)" {
+    provide { std.sys.Stdio.Capture, std.os.Libc } {
+        std.sys.Stdio.Capture.set_tty(true)
+        // 首批 a+Shift+Enter+b：多行块渲染后 caret 停 row1；EOF 残行提交 →
+        // 清块必须按几何从 caret 上移回块顶清 2 物理行（T-51 假设块尾恰好
+        // 也对，但 caret 在中间时旧路径会漏；此处锁 raw 循环走几何状态）
+        std.sys.Stdio.Capture.feed_text("a\x1b[13;2ub")
+        let got = Vec.new<str>()
+        assert raw_loop({ text => got.push(text.clone()) }, 1_000_000)? == 0
+        assert got.len() == 1
+        assert got[0] == "a\nb"
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        // 多行块首绘（t51 形态）
+        assert out.contains("\r> a\u{1b}[K\n\r  b\u{1b}[K")
+        // 提交清块按几何（caret row1 → 上移 1 清 2 行），收在块顶下一新行
+        assert out.contains("\u{1b}[1A\r\u{1b}[K\n\r\u{1b}[K\u{1b}[1A\n\r")
+    }
+}
+
+test "vt t54 wiring: raw_loop second multiline redraw returns from caret to block top (no stacking)" {
+    provide { std.sys.Stdio.Capture, std.os.Libc } {
+        std.sys.Stdio.Capture.set_tty(true)
+        // 批1 提交 a\nb；回调喂「Up 回填 + Enter 再提交 + z Shift+Enter w」：
+        // 批2 尾渲染多行块 z\nw（caret 停 row1）；第二次回调喂 v 单独成批 →
+        // 批3 重绘必须先 ESC[1A 回块顶再画（T-51 回归：不回顶 "> z" 堆叠）
+        std.sys.Stdio.Capture.feed_text("a\x1b[13;2ub\r")
+        let got = Vec.new<str>()
+        assert raw_loop({ text =>
+            got.push(text.clone())
+            if got.len() == 1 { std.sys.Stdio.Capture.feed_text("\x1b[A\rz\x1b[13;2uw") }
+            if got.len() == 2 { std.sys.Stdio.Capture.feed_text("v") }
+        }, 1_000_000)? == 0
+        assert got.len() == 3
+        assert got[0] == "a\nb"
+        assert got[1] == "a\nb"
+        // EOF 残行 z\nwv 原样提交
+        assert got[2] == "z\nwv"
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        // 批2 尾多行首绘；批3 二次重绘从 caret（row1 col3）回块顶，不堆叠
+        assert out.contains("\r> z\u{1b}[K\n\r  w\u{1b}[K")
+        assert out.contains("\u{1b}[1A\r> z\u{1b}[K\n\r  wv\u{1b}[K")
+    }
+}
+
