@@ -119,6 +119,23 @@ test "open_existing rejects a corrupt line with its line number" {
         assert why == "line 2"
     }
 }
+
+test "replay reports the corrupt line when the crc suffix cuts a UTF-8 character" {
+    provide { std.sim.SimDisk(), std.sys.SimFs } {
+        let first = session.seal("{\"v\":1,\"seq\":1,\"kind\":\"session_created\"")
+        // 20 bytes: the 18-byte trailer would start inside 中.
+        std.sys.write_text("/bad.jsonl", "${first}a中xxxxxxxxxxxxxxxx\n")?
+        let line = try {
+            let _ = session.replay("/bad.jsonl")?
+            0u64
+        } catch {
+            session.BadLine { line } => line,
+            e => fail e,
+        }
+        assert line == 2
+    }
+}
+
 test "checkpoint frame round-trips with nested data, whole line JSON + crc" {
     provide { std.sim.SimDisk(), std.sys.SimFs, std.sim.SimClockStore(), std.sim.SimClock } {
         std.sys.Fs.make_dir_all("/s/v2/cp1")?
