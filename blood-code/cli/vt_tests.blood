@@ -3505,3 +3505,81 @@ test "vt t58 wiring: raw emit converts wrapped lines to CRLF with gutter" {
         assert out == "  甲\r\n  乙\r\n"
     }
 }
+
+// ---- T-59: Thinking 折叠 + spinner 接线（红阶段先行）----
+
+test "vt t59 wiring: thinking collapses to label + 3 preview lines + fold note before body" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+    provide { std.sys.Stdio.Capture } {
+        let port: u16 = 39981
+        // 5 行思考 + 正文：标签 + 3 预览 + 折叠 2 行注 + S_MD 正文
+        let replies = [
+            sse_reply([reasoning_chunk("l1\nl2\nl3\nl4\nl5\n"), delta_chunk("答案")], true),
+        ]
+        let td = std.r#test.TempDir.with_prefix("t59k1")?
+        defer td.close()?
+        let dir = td.join("k1")?
+        let t0 = turn_with_log(dir, "k1")?
+        let t = Turn { msg: "", settings: settings_for(port), home: t0.home, id: t0.id, dir: t0.dir, log: t0.log }
+        let messages = Vec.new<gateway.ChatMessage>()
+        messages.push(gateway.ChatMessage { role: "system", content: "sys" })
+        let src = std.tasks.CancelSource.new()
+        defer src.close()
+        scope {
+            let server = fork { fake_gateway(port, replies, src.token())? }
+            try {
+                vt_turn(mut t, mut messages, 128_000, "问", mut BusyKeys.cooked(), mut VtContext {})
+                src.cancel()
+                let served = server.join()?
+                assert served == 1
+                let out = std.sys.Stdio.Capture.stdout_text()?
+                assert out.contains("  \u{1b}[38;5;245m⋯ thinking\u{1b}[0m\n")
+                assert out.contains("  \u{1b}[3;38;5;245ml1\u{1b}[0m\n")
+                assert out.contains("  \u{1b}[3;38;5;245ml3\u{1b}[0m\n")
+                assert !out.contains("l4")
+                assert out.contains("  \u{1b}[38;5;245m  … 已折叠 2 行思考\u{1b}[0m\n")
+                assert out.contains("  \u{1b}[38;5;245mblood-code:\u{1b}[0m 答案\n")
+                // 折叠注在正文之前
+                let fold_at = out.find("已折叠")?
+                let body_at = out.find("blood-code:")?
+                assert fold_at < body_at
+                let err = std.sys.Stdio.Capture.stderr_text()?
+                assert err.is_empty()
+            } catch { e => { src.cancel(); fail e } }
+        }
+    }
+    }
+}
+
+test "vt t59 wiring: short thinking (<=3 lines) has no fold note; thinking-only turn settles at end" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+    provide { std.sys.Stdio.Capture } {
+        let port: u16 = 39982
+        let replies = [
+            sse_reply([reasoning_chunk("只想不答\n")], true),
+        ]
+        let td = std.r#test.TempDir.with_prefix("t59k2")?
+        defer td.close()?
+        let dir = td.join("k2")?
+        let t0 = turn_with_log(dir, "k2")?
+        let t = Turn { msg: "", settings: settings_for(port), home: t0.home, id: t0.id, dir: t0.dir, log: t0.log }
+        let messages = Vec.new<gateway.ChatMessage>()
+        messages.push(gateway.ChatMessage { role: "system", content: "sys" })
+        let src = std.tasks.CancelSource.new()
+        defer src.close()
+        scope {
+            let server = fork { fake_gateway(port, replies, src.token())? }
+            try {
+                vt_turn(mut t, mut messages, 128_000, "问", mut BusyKeys.cooked(), mut VtContext {})
+                src.cancel()
+                let served = server.join()?
+                assert served == 1
+                let out = std.sys.Stdio.Capture.stdout_text()?
+                assert out.contains("⋯ thinking")
+                assert out.contains("只想不答")
+                assert !out.contains("已折叠")
+            } catch { e => { src.cancel(); fail e } }
+        }
+    }
+    }
+}

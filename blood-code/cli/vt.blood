@@ -1797,12 +1797,41 @@ fn run_turn_raw(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64
 /// 其余事件先 flush Markdown 行缓冲残余，再走原样事件行（raw 语义不变）。
 /// T-57: prefixed 标记本回合首条正文首行是否已加 S_MD（与 prefill 一致；
 /// 工具卡/思考不消耗该标记，前缀只落在首条正文首行）。
-priv fn emit_event(mut md: vt.MarkdownStream, ev: TurnEvent, raw: bool, mut prefixed: bool) needs { std.sys.Stdio, std.os.Libc } {
+/// T-59: Thinking 经 ThinkingView 折叠；正文/工具事件先结算思考；
+/// 首段可见输出前停清 spinner（spin 原子置 0，回调写清行序列）。
+priv fn emit_event(mut md: vt.MarkdownStream, mut tv: vt.ThinkingView, ev: TurnEvent, raw: bool, mut prefixed: bool, spin: view std.sync.Shared<std.sync.Atomic<bool>>) needs { std.sys.Stdio, std.os.Libc } {
+    if ev is .Thinking { text } {
+        let lines = tv.feed(text)
+        if lines.len() > 0 {
+            spinner_stop(spin, raw)
+            emit_lines_raw(lines.view_of(), raw) ?? ()
+        }
+        return
+    }
     if ev is .Delta { text } {
-        emit_md_lines(md.feed(text), raw, mut prefixed) ?? ()
-    } else {
-        emit_md_lines(md.flush(), raw, mut prefixed) ?? ()
-        emit_lines_raw(vt.event_lines(ev_of(ev)).view_of(), raw) ?? ()
+        // 思考结束（正文到来）：先结算折叠注，再出正文
+        let settled = tv.finish("")
+        let body = md.feed(text)
+        if settled.len() > 0 || body.len() > 0 { spinner_stop(spin, raw) }
+        emit_lines_raw(settled.view_of(), raw) ?? ()
+        emit_md_lines(body, raw, mut prefixed) ?? ()
+        return
+    }
+    // 工具/压缩/警告事件：结算思考 + flush 行缓冲，再走事件行
+    let settled = tv.finish("")
+    if settled.len() > 0 { spinner_stop(spin, raw) }
+    emit_lines_raw(settled.view_of(), raw) ?? ()
+    emit_md_lines(md.flush(), raw, mut prefixed) ?? ()
+    let evlines = vt.event_lines(ev_of(ev))
+    if evlines.len() > 0 { spinner_stop(spin, raw) }
+    emit_lines_raw(evlines.view_of(), raw) ?? ()
+}
+
+/// T-59: 停 spinner（原子置 false）；曾显示过则写清行序列（幂等：CAS 只清一次）。
+fn spinner_stop(spin: view std.sync.Shared<std.sync.Atomic<bool>>, raw: bool) needs { std.sys.Stdio } {
+    let was = spin.with { a => std.sync.Atomic.swap(a, false, std.sync.Ordering.AcqRel) }
+    if was {
+        std.sys.Stdio.write_out(std.bytes.of_str(vt.spinner_clear()).view_of()) ?? ()
     }
 }
 
@@ -1869,13 +1898,19 @@ fn vt_turn(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, tex
     let quit_ch = std.sync.Channel.unbounded<bool>()
     let ahead_ch = std.sync.Channel.unbounded<std.bytes.Bytes>()
     let stop_src = std.tasks.CancelSource.new()
+    // T-59: spinner 状态（true = 等待中可画帧；首输出/收尾 swap 成 false 并清行）。
+    // cooked fallback（raw=false）初始 false：优雅跳过 spinner，不崩。
+    let spin = std.sync.Shared.new_atomic<bool>(raw)
+    let spin_start = std.perf.now_ns()
     scope {
-    let pump_task = fork { keyboard_pump(quit_ch.sink(), ahead_ch.sink(), cancel_src.share(), stop_src.token()) }
+    let pump_task = fork { keyboard_pump(quit_ch.sink(), ahead_ch.sink(), cancel_src.share(), stop_src.token(), spin.share(), spin_start) }
     // T-35: Delta 经流式 Markdown 状态机渲染；跨事件保持行缓冲/围栏状态
     let md = vt.MarkdownStream.new()
+    // T-59: 思考折叠视图（每回合一个）
+    let tv = vt.ThinkingView.new()
     let prefixed = false
     let run: Option<TurnOutcome> = try { .Some(run_turn(settings, mut t, mut messages, budget, .Some(cancel_tok), { ev => {
-        emit_event(mut md, ev, raw, mut prefixed)
+        emit_event(mut md, mut tv, ev, raw, mut prefixed, spin)
         // 事件间隙顺带停泵：quit 已到就不用等回合收尾才停键盘任务
         if cancel_tok.is_cancelled() { stop_src.cancel() }
     } })?) } catch {
@@ -1884,7 +1919,10 @@ fn vt_turn(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, tex
         std.sys.IoError { .. } => .None,
         std.Malformed { .. } => .None,
     }
-    // 回合结束：run 返回后、写状态行前吐出最后残余（无换行结尾的行）
+    // 回合结束：先停清 spinner，结算思考折叠，再吐行缓冲残余（无换行结尾的行）
+    spinner_stop(spin, raw)
+    let settled = tv.finish("")
+    emit_lines_raw(settled.view_of(), raw) ?? ()
     let md_tail = md.flush()
     emit_md_lines(md_tail, raw, mut prefixed) ?? ()
     stop_src.cancel()
@@ -1901,6 +1939,7 @@ fn vt_turn(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, tex
     }
     if scan_quit(mut busy.ahead) { busy.quit_pending = true }
     cancel_src.close()
+    std.sync.Shared.release_atomic(move spin)
     match run {
         .Some(out) => {
             emit_lines_raw([vt.Line { text: "\n", err: false }], raw) ?? ()
@@ -2069,15 +2108,28 @@ fn pump_finish(move quit_tx: std.sync.Sink<bool>, move ahead_tx: std.sync.Sink<s
     cancel.close()
 }
 
-fn keyboard_pump(move quit_tx: std.sync.Sink<bool>, move ahead_tx: std.sync.Sink<std.bytes.Bytes>, move cancel: std.tasks.CancelSource, stop: std.tasks.CancelToken)
-    needs { std.os.Libc, std.tasks.Tasks }
+fn keyboard_pump(move quit_tx: std.sync.Sink<bool>, move ahead_tx: std.sync.Sink<std.bytes.Bytes>, move cancel: std.tasks.CancelSource, stop: std.tasks.CancelToken, move spin: std.sync.Shared<std.sync.Atomic<bool>>, spin_start: u64)
+    needs { std.os.Libc, std.tasks.Tasks, std.sys.Stdio }
 {
     let scratch: [u8; 1024] = [0; 1024]
     let pending = std.bytes.Bytes.new()
     loop {
         if stop.is_cancelled() {
+            std.sync.Shared.release_atomic(move spin)
             pump_finish(quit_tx, ahead_tx, cancel, mut pending)
             return
+        }
+        // T-59: 等待 spinner——首输出前每 50ms 片重画（帧 ~120ms 一换）。
+        // 只写当前行（\r + ESC[K 原地刷新），不进 scrollback。
+        if spin.with({ a => std.sync.Atomic.load(a, std.sync.Ordering.Acquire) }) {
+            let elapsed = std.perf.now_ns() - spin_start
+            let frame = elapsed / 120_000_000
+            std.sys.Stdio.write_out(std.bytes.of_str(vt.spinner_line(frame, elapsed)).view_of()) ?? ()
+            // 写帧间隙前台可能已停 spinner 并开始打印正文：复查并补清，
+            // 不让残帧插进正文（收窄竞争窗口）
+            if !spin.with({ a => std.sync.Atomic.load(a, std.sync.Ordering.Acquire) }) {
+                std.sys.Stdio.write_out(std.bytes.of_str(vt.spinner_clear()).view_of()) ?? ()
+            }
         }
         let ready = std.os.term_poll(0, std.os.POLLIN, 0)
         if ready > 0 {
@@ -2093,6 +2145,7 @@ fn keyboard_pump(move quit_tx: std.sync.Sink<bool>, move ahead_tx: std.sync.Sink
             }
         }
         let _ = try { std.tasks.sleep(std.time.millis(50))? } catch { std.tasks.Cancelled { .. } => {
+            std.sync.Shared.release_atomic(move spin)
             pump_finish(quit_tx, ahead_tx, cancel, mut pending)
             return
         } }

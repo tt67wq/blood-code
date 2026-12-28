@@ -406,6 +406,105 @@ pub struct Line {
     pub err: bool,
 }
 
+// ---- T-59: Thinking 折叠 + 等待 spinner ----
+
+/// 预览最多显示的行数。
+const THINK_PREVIEW_LINES: u64 = 3
+
+/// 思考折叠状态：跨 chunk 行缓冲；标签一次、预览 ≤3 行、结算折叠注。
+pub struct ThinkingView {
+    /// 未遇 \n 的残行（跨 feed 累积）
+    pending: str,
+    /// 标签行已出
+    labeled: bool,
+    /// 已显示预览行数
+    shown: u64,
+    /// 已定稿逻辑行总数（不含残行）
+    total: u64,
+}
+
+pub fn ThinkingView.new() -> ThinkingView {
+    return ThinkingView { pending: "", labeled: false, shown: 0, total: 0 }
+}
+
+/// 喂思考增量：首个非空思考出标签行；完整行按序预览前 3 行，其余只计数。
+pub fn ThinkingView.feed(mut tv: ThinkingView, delta: str) -> Vec<Line> {
+    let out = Vec.new<Line>()
+    if delta.is_empty() { return out }
+    if !tv.labeled {
+        tv.labeled = true
+        out.push(Line { text: "${DIM}⋯ thinking${RESET}\n", err: false })
+    }
+    tv.pending.push(delta)
+    let scanning = true
+    while scanning {
+        let n = tv.pending.len()
+        let at = n
+        let i = 0
+        while i < n && at == n {
+            if tv.pending.byte(i) == 10 { at = i }
+            i += 1
+        }
+        if at == n { break }
+        let line = tv.pending[0..at].clone()
+        let rest = tv.pending[at + 1 .. n].clone()
+        tv.pending = rest
+        tv.total += 1
+        if tv.shown < THINK_PREVIEW_LINES {
+            tv.shown += 1
+            out.push(Line { text: "\u{1b}[3;38;5;245m${line}${RESET}\n", err: false })
+        }
+    }
+    return out
+}
+
+/// 思考结束结算：残行计入总行数并补预览（若 ≤3）；折叠 N>0 补注；复位。
+/// tail 为调用方已知的额外尾部文本（通常 ""；残行在内部 pending）。
+pub fn ThinkingView.finish(mut tv: ThinkingView, tail: str) -> Vec<Line> {
+    let out = Vec.new<Line>()
+    if !tail.is_empty() { tv.pending.push(tail) }
+    if !tv.pending.is_empty() {
+        let line = std.mem.replace(mut tv.pending, "")
+        tv.total += 1
+        if tv.shown < THINK_PREVIEW_LINES {
+            tv.shown += 1
+            out.push(Line { text: "\u{1b}[3;38;5;245m${line}${RESET}\n", err: false })
+        }
+    }
+    if tv.total > tv.shown {
+        out.push(Line { text: "${DIM}  … 已折叠 ${tv.total - tv.shown} 行思考${RESET}\n", err: false })
+    }
+    tv.labeled = false
+    tv.shown = 0
+    tv.total = 0
+    return out
+}
+
+/// braille spinner 帧序列（10 帧循环）。
+const SPINNER_FRAMES: str = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+
+/// 第 i 帧（循环）。帧皆 3 字节 UTF-8。
+pub fn spinner_frame(i: u64) -> str {
+    let at = (i % 10) * 3
+    return SPINNER_FRAMES[at..at + 3].clone()
+}
+
+/// 等待耗时 → "0.4s"（一位小数，向下取整）。
+pub fn spinner_elapsed(ns: u64) -> str {
+    let tenths = ns / 100_000_000
+    return "${tenths / 10}.${tenths % 10}s"
+}
+
+/// spinner 行：\r + ESC[K 原地刷新；自带 2 列左边距（不走 wrap_margined）。
+pub fn spinner_line(frame: u64, elapsed_ns: u64) -> str {
+    return "\r\u{1b}[K  ${DIM}${spinner_frame(frame)} thinking… ${spinner_elapsed(elapsed_ns)}${RESET}"
+}
+
+/// 清 spinner 序列（首输出前/收尾调用）。
+pub fn spinner_clear() -> str {
+    return "\r\u{1b}[K"
+}
+
 /// 事件 → 追加式输出行（无光标回跳）。Delta 原文透传（收尾换行由前端补）；
 /// T-34: codemode 工具调用出左侧竖线卡片（方案 A）——ToolStart 出 ╭─ 头部 +
 /// │ 脚本源码预览（至多 10 行），ToolDone 出 │ 嵌套调用行（绿✓/红✗ 粗体名
@@ -415,13 +514,8 @@ pub fn event_lines(ev: view Ev) -> Vec<Line> {
     let out = Vec.new<Line>()
     match ev {
         .Delta { text } => out.push(Line { text: text.clone(), err: false }),
-        // T-18: 思考增量暗色直出（每段独立包 \x1b[2m…\x1b[0m，流式追加不攒整段；
-        // 正文 Delta 无包裹，天然恢复正常色）。空增量不出行。
-        .Thinking { text } => {
-            if !text.is_empty() {
-                out.push(Line { text: "${DIM}${text}${RESET}", err: false })
-            }
-        },
+        // T-59: 思考折叠由 ThinkingView 接管（标签/预览/折叠注），此处不出行。
+        .Thinking { .. } => (),
         .ToolStart { name, script, .. } => {
             // T-57: 宽度自适应 clamp(内容需要宽, 40, 72)；头行名 ACCENT、rail 灰
             let lines = script.lines()
