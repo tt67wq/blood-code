@@ -82,6 +82,7 @@ T-31..T-45（全绿，当前 278）：
 - T-51 输入栏多行：raw 编辑器支持 Shift+Enter（kitty CSI-u/modifyOtherKeys）与 Ctrl+J（legacy LF/kitty）插换行、Enter 仍提交；多行重绘/清块/宽字符光标；多行文本按普通消息走引擎（slash 仅单行）；351 测试绿
 - T-52 `/editor`：slash 命令开 `$EDITOR`（回退 `vi`，空白切 argv），临时退 raw/cooked 给编辑器，读回去尾一个换行填入多行输入栏（不自动提交，可再编辑/Enter 提交）；空文件/失败不改输入；361 测试绿
 - T-53 minor 清理：`consume_ahead` 多批 type-ahead（中断批丢弃该批及后）；双 raw 循环体保持两份 + 镜像声明注释；硬路径 400 归因按错误体关键词区分（普通坏请求不声称 overflow，空体/溢出保持）；371 测试绿
+- T-55 VT 多轮上下文：`run_turn` 收尾把最终 assistant 文本 push 进 messages（与落盘帧一一对应，空串/取消/硬路径也 push），修复 VT 每轮 `out.messages` 丢上轮答案导致模型只看到 user 堆叠；374 测试绿 + PTY 两轮回归（第 2 轮请求含上轮 assistant 回复）
 收官门（未过）：双版本跑同一任务集，行为一致后 Blood 版转正。
 wave-2 候选（自用撞到再做）：blobs 外置、二进制回放缓存、JSONL 治理、
 fx 31% 比例压缩策略对齐、网关 /models 能力查询。
