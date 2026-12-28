@@ -120,7 +120,7 @@ bug（closed）：ISSUE-2 resume 回放历史时 Markdown 渲染丢失（T-45 �
       参考 fx：`src/core/session/prompt_suggestion.zig`、`app_session_runtime.zig`（maybeStart/pollPromptSuggestion）、
       `input/editor_state.zig`（suggestionText）、`app_input_runtime.zig`（acceptPromptSuggestion）。
 
-- [ ] T-64 用户消息一眼定位（施工中，worker fx2，base cca5c09）：① 用户消息每物理行左侧 cyan 色条 `▌` + 反色 ` you #N ` 徽标（多行/折行续行都有条）；③ 编号从 1 递增、resume 续号；② 首行发 OSC 133 A/B（BEL）让 Rex/Ghostty `client.prompt.next/previous` 在自己的消息间跳（不发 1337 SetMark）；plain 零 SGR 保留结构字符与 OSC 133
+- [x] T-64 用户消息一眼定位（✅ 合并 768ce37，473 测试绿；PTY rail/you #N/OSC133 验证通过；Rex 动作待用户开 Remote Control 后实测跳转）：① 用户消息每物理行左侧 cyan 色条 `▌` + 反色 ` you #N ` 徽标（多行/折行续行都有条）；③ 编号从 1 递增、resume 续号；② 首行发 OSC 133 A/B（BEL）让 Rex/Ghostty `client.prompt.next/previous` 在自己的消息间跳（不发 1337 SetMark）；plain 零 SGR 保留结构字符与 OSC 133
 
 上下文压缩升级（借鉴 billion-context 机制；待排期，未派发；不改 80% 触发与 40% 保留口径 ≈ 51K ≈ 其 ~50K 工作区）：
 - [ ] A（P0，小）摘要质量：`summarize_prompt` 结构化模板（任务目标/已定决策/关键事实与路径/未完成事项/关键错误与修复；保留精确标识符与路径）+ 摘要长度上限（参考其摘要中位数 185 token）；首条 user 消息固定保留不压进摘要。落点 `compactor/main.blood:73,115`、`cli/engine.blood:368`

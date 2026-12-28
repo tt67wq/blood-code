@@ -19,6 +19,7 @@ A personal coding agent CLI written in [Blood](https://github.com/anomalyco/bloo
 - **Prompt suggestions**: optional `prompt_suggestions.model`; after a normal reply with an empty input bar, a dim ghost suggestion appears. Tab accepts it into the input bar (not sent until Enter); typing hides it and clearing restores it.
 - **Rendering**: streaming Markdown — heading levels, lists, quotes, box tables (CJK-aware widths), fenced code cards with syntax highlighting, OSC 8 hyperlinks; codemode calls render as left-rail cards.
 - **Appearance**: 256-color themes dark / light / plain; `NO_COLOR`, `BLOOD_CODE_THEME`, `COLORFGBG`, and an OSC 11 background probe pick the theme automatically.
+- **User message locator**: every user message row (including wrapped rows and resumed history) carries a cyan left rail `▌` and an inverted `you #N` chip; OSC 133 A/B prompt marks are emitted for prompt jumping in Rex/Ghostty terminals.
 - **Thinking**: reasoning deltas collapse into a dim preview (not persisted), with a braille spinner and elapsed timer while waiting.
 
 ## Requirements and build

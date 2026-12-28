@@ -19,6 +19,7 @@
 - **输入建议**：可选 `prompt_suggestions.model`；回合正常结束且输入栏为空时，在输入栏内以暗色 ghost 显示建议。Tab 接受填入输入栏（不自动提交）；键入即隐藏，清空恢复。
 - **渲染**：流式 Markdown——标题分级、列表、引用、box 表格（CJK 列宽）、围栏代码卡片（语法高亮）、OSC 8 超链接；codemode 调用左竖线卡片。
 - **外观**：256 色主题 dark / light / plain；`NO_COLOR`、`BLOOD_CODE_THEME`、`COLORFGBG` 与 OSC 11 终端底色探测自动选档。
+- **用户消息定位**：每条用户消息（含折行续行与 resume 回放）行首带青色色条 `▌` 与反色 `you #N` 徽标（编号跨 resume 延续）；同时发出 OSC 133 A/B 标记，供 Rex/Ghostty 的 prompt 跳转使用。
 - **thinking**：思考增量折叠暗显（不落盘），等待时 braille spinner + 计时。
 
 ## 环境与构建
