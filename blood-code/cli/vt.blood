@@ -415,7 +415,7 @@ pub fn vt_session(id: str) -> u8
         vt.Line { text: "${theme.dim}Enter 发送 · /help 查看命令 · q 退出${theme.reset}\n", err: false },
     ], theme)?
     if !fresh {
-        emit_lines(vt.prefill_lines(hist_of(t.history.view_of()).view_of(), theme).view_of(), theme)?
+        emit_lines(vt.prefill_lines_cols(hist_of(t.history.view_of()).view_of(), theme, out_cols()).view_of(), theme)?
     }
     return vt_run(mut t, mut messages, budget, theme)?
 }
@@ -2162,7 +2162,7 @@ fn vt_turn(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, tex
     scope {
     let pump_task = fork { keyboard_pump(quit_ch.sink(), ahead_ch.sink(), cancel_src.share(), stop_src.token(), spin.share(), spin_start, ctx.theme) }
     // T-35: Delta 经流式 Markdown 状态机渲染；跨事件保持行缓冲/围栏状态
-    let md = vt.MarkdownStream.new(ctx.theme.clone())
+    let md = vt.MarkdownStream.new_with_cols(ctx.theme.clone(), out_cols())
     // T-59: 思考折叠视图（每回合一个）
     let tv = vt.ThinkingView.new(ctx.theme.clone())
     let prefixed = false

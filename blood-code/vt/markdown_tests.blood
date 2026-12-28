@@ -277,3 +277,83 @@ test "markdown: non-fence CJK and emoji lines render without trap" {
     // 中文段落 + 全角标点原样
     assert feed_text(mut s, "中文段落，全角标点。\n") == "中文段落，全角标点。\n"
 }
+
+// ---- 表格修复 A+B：格内行内渲染（宽度按可见宽）+ 终端宽上限列折叠 ----
+
+test "markdown: table cells render inline markdown and widths count visible text" {
+    let s = MarkdownStream.new(move Theme.dark())
+    // **粗** 的宽度按可见 2 算，不是 6；对齐列不能被 ** 顶开
+    assert feed_text(mut s, "| 项 | 说明 |\n| --- | --- |\n| **A** | 见 `code` [文档](https://x.y) |\n") == ""
+    let out = flush_text(mut s)
+    // 列宽：项 2（A），说明 12（见+空格+code+空格+文档）…… 至少粗体不再按 6 算
+    assert out.contains("\u{1b}[1mA\u{1b}[0m")
+    assert out.contains("\u{1b}[38;5;252;48;5;238mcode\u{1b}[0m")
+    // 每行可见宽一致（框线/数据行）
+    let rows = out.split("\n")
+    let w0 = std.text.str_width(strip_ansi(rows[0]))
+    let i = 1
+    while i < rows.len() {
+        if !rows[i].is_empty() { assert std.text.str_width(strip_ansi(rows[i])) == w0 }
+        i += 1
+    }
+}
+
+test "markdown: table clamps to terminal width by wrapping long cells in-place" {
+    // 终端 40 列 → 内容宽 usable = 36；表格总宽不得超过 36
+    let s = MarkdownStream.new_with_cols(move Theme.dark(), 40)
+    let text = "| 项 | 说明 |\n| --- | --- |\n| A | ${std.text.repeat("很长的说明", 8)} |\n"
+    assert feed_text(mut s, text) == ""
+    let out = flush_text(mut s)
+    for row in out.split("\n") {
+        if !row.is_empty() { assert std.text.str_width(strip_ansi(row)) <= 36 }
+    }
+    // 内容不丢：20 个字都在（折行处可能切开「很长的说明」）
+    let plain = strip_ansi(out)
+    let han: u64 = 0
+    for _ in plain.chars() { han += 1 }
+    // 40 个汉字 + 表头「项说明」+ 边框/空格等可打印 ASCII
+    assert han >= 43
+}
+
+test "markdown: table without cols stays natural width (no clamp when cols=0)" {
+    let s = MarkdownStream.new(move Theme.dark())
+    assert feed_text(mut s, "| a | b |\n| --- | --- |\n| 1 | ${std.text.repeat("x", 80)} |\n") == ""
+    let out = flush_text(mut s)
+    // 列宽：a/b 列 3、x*80 列 80 → 总宽 1 + (1+3+1) + (1+80+1) + 1 = 90
+    assert std.text.str_width(strip_ansi(out.split("\n")[0])) == 90
+}
+
+fn strip_ansi(s: str) -> str {
+    let out = ""
+    let n = s.len()
+    let i: u64 = 0
+    while i < n {
+        if s.byte(i) == 27 && i + 1 < n {
+            let nx = s.byte(i + 1)
+            if nx == 91 {
+                let j = i + 2
+                while j < n && (s.byte(j) < 0x40 || s.byte(j) > 0x7e) { j += 1 }
+                i = if j < n { j + 1 } else { n }
+                continue
+            }
+            if nx == 93 {
+                let j = i + 2
+                while j < n {
+                    if s.byte(j) == 7 { j += 1
+                        break }
+                    if s.byte(j) == 27 && j + 1 < n && s.byte(j + 1) == 92 { j += 2
+                        break }
+                    j += 1
+                }
+                i = j
+                continue
+            }
+            i += 2
+            continue
+        }
+        let d = std.text.decode_char(s, i)
+        out.push(s[i..i + d.len])
+        i += d.len
+    }
+    return out
+}

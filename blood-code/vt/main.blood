@@ -1090,7 +1090,12 @@ fn format_ms(ms: u64) -> str {
 /// resume 预填行：摘要行（dim）+ 历史 user/assistant 行（工具帧/空 assistant 不上屏）。
 /// T-45/ISSUE-2: user 行走 user_line（cyan 前缀）；assistant 行经 MarkdownStream
 /// 渲染（与实时 Delta 同一路径），只首行加 dim 前缀，后续渲染行不加前缀。
+/// cols>0 时表格按终端宽折叠（与实时路径同口径）。
 pub fn prefill_lines(history: [HistMsg], th: Theme) -> Vec<Line> {
+    return prefill_lines_cols(history, th, 0)
+}
+
+pub fn prefill_lines_cols(history: [HistMsg], th: Theme, cols: u64) -> Vec<Line> {
     let out = Vec.new<Line>()
     // T-64: 可见 user 消息按历史顺序编号 1..k（summary/空不占号）
     let n: u64 = 0
@@ -1104,7 +1109,7 @@ pub fn prefill_lines(history: [HistMsg], th: Theme) -> Vec<Line> {
                 out.push(Line { text: user_line(m.content, n, th), err: false, user: n })
             }
         } else if m.role == "assistant" && !m.content.is_empty() {
-            for l in assistant_lines(m.content, th).view_of() {
+            for l in assistant_lines_cols(m.content, th, cols).view_of() {
                 out.push(Line { text: l.text.clone(), err: l.err })
             }
         }
@@ -1115,7 +1120,11 @@ pub fn prefill_lines(history: [HistMsg], th: Theme) -> Vec<Line> {
 /// assistant 历史正文 → 渲染行：feed+flush 全量渲染（围栏/粗体/行内 code/标题），
 /// 首行前加 S_MD 前缀；content 非空但渲染零行（如仅围栏标记）兜底一条前缀行。
 fn assistant_lines(content: str, th: Theme) -> Vec<Line> {
-    let md = MarkdownStream.new(th.clone())
+    return assistant_lines_cols(content, th, 0)
+}
+
+fn assistant_lines_cols(content: str, th: Theme, cols: u64) -> Vec<Line> {
+    let md = MarkdownStream.new_with_cols(th.clone(), cols)
     let rendered = md.feed(content)
     let tail = md.flush()
     for l in tail.view_of() {

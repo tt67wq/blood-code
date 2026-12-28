@@ -10,7 +10,7 @@ const MD_WIDTH: u64 = 24
 /// 常见关键字固定集合（空格分隔，整词匹配）
 const KEYWORDS: str = " fn let if else for while return def class import struct pub const true false nil null mut match loop var func switch case break continue enum type use from export new self async await yield try catch finally throw static void int float bool string "
 
-/// 流式 Markdown 渲染状态：未完成行缓冲 + 围栏状态 + 表格缓冲。
+/// 流式 Markdown 渲染状态：未完成行缓冲 + 围栏状态 + 表格缓冲 + 终端列宽。
 pub struct MarkdownStream {
     /// 尚未遇到 \n 的残行（跨 feed 累积）
     pending: str,
@@ -20,10 +20,17 @@ pub struct MarkdownStream {
     table_rows: Vec<str>,
     /// T-60: 渲染主题
     theme: Theme,
+    /// 终端列宽（0 = 未知，不按列宽折叠；>0 时表格总宽 ≤ 内容可用宽）
+    cols: u64 = 0,
 }
 
 pub fn MarkdownStream.new(move th: Theme) -> MarkdownStream {
     return MarkdownStream { pending: "", in_fence: false, table_rows: Vec.new<str>(), theme: th }
+}
+
+/// 带终端列宽的构造：表格总宽上限 = usable_cols(cols)（clamp 后 ≤ cols-4）。
+pub fn MarkdownStream.new_with_cols(move th: Theme, cols: u64) -> MarkdownStream {
+    return MarkdownStream { pending: "", in_fence: false, table_rows: Vec.new<str>(), theme: th, cols: cols }
 }
 
 /// 把 Delta 增量喂进状态机，返回可立即输出的行（只含已完整结束的行：
@@ -350,7 +357,7 @@ fn table_end(mut s: MarkdownStream, mut out: Vec<Line>) {
         }
         return
     }
-    emit_table(cells, table_aligns(rows[1]), mut out)
+    emit_table(cells, table_aligns(rows[1]), s.theme, s.cols, mut out)
 }
 
 /// 表格行拆格：去首尾 |（若有），按 | 切分，每格 trim。
@@ -394,28 +401,185 @@ fn table_aligns(sep: str) -> Vec<u64> {
     return out
 }
 
-/// box-drawing 表格输出：列宽=各格显示宽度（str_width，CJK=2）最大值；
-/// 单元格 trim 后纯文本 + 空格补齐（不做行内 ANSI，宽度精确）。
-fn emit_table(cells: Vec<Vec<str>>, aligns: Vec<u64>, mut out: Vec<Line>) {
-    let cols = aligns.len()
-    let widths = Vec.filled<u64>(cols, 0)
-    for row in cells.view_of() {
+/// 去掉 ANSI 转义序列后的可见文本宽度（CJK=2）：CSI/OSC 零宽。
+/// table 的列宽/补齐/折叠都按这个口径，而不是按含转义字节的原始 str_width。
+fn vis_width(s: str) -> u64 {
+    let w: u64 = 0
+    let n = s.len()
+    let i: u64 = 0
+    while i < n {
+        let b = s.byte(i)
+        if b == 27 && i + 1 < n {
+            let nx = s.byte(i + 1)
+            if nx == 91 {
+                let j = i + 2
+                while j < n && (s.byte(j) < 0x40 || s.byte(j) > 0x7e) { j += 1 }
+                i = if j < n { j + 1 } else { n }
+                continue
+            }
+            if nx == 93 {
+                let j = i + 2
+                while j < n {
+                    if s.byte(j) == 7 { j += 1
+                        break }
+                    if s.byte(j) == 27 && j + 1 < n && s.byte(j + 1) == 92 { j += 2
+                        break }
+                    j += 1
+                }
+                i = j
+                continue
+            }
+            i += 2
+            continue
+        }
+        let d = std.text.decode_char(s, i)
+        w += std.text.str_width(s[i..i + d.len])
+        i += d.len
+    }
+    return w
+}
+
+/// 逐字符折行（按可见宽 limit）：保留 ANSI 序列零宽；SGR 活跃时续行重开。
+/// 每段返回带样式的片段串（不含换行）；空串 → 一个空段。
+fn wrap_vis(s: str, limit: u64, th: Theme) -> Vec<str> {
+    let out = Vec.new<str>()
+    if limit == 0 { return out }
+    let cur = ""
+    let w: u64 = 0
+    let active = ""
+    let n = s.len()
+    let i: u64 = 0
+    while i < n {
+        let b = s.byte(i)
+        if b == 27 && i + 1 < n {
+            let nx = s.byte(i + 1)
+            if nx == 91 {
+                let j = i + 2
+                while j < n && (s.byte(j) < 0x40 || s.byte(j) > 0x7e) { j += 1 }
+                let e = if j < n { j + 1 } else { n }
+                let seq = s[i..e].clone()
+                if j < n && s.byte(j) == 109 {
+                    if seq == "\u{1b}[0m" || seq == "\u{1b}[m" {
+                        active = ""
+                    } else {
+                        active.push(seq)
+                    }
+                }
+                cur.push(seq)
+                i = e
+                continue
+            }
+            if nx == 93 {
+                let j = i + 2
+                while j < n {
+                    if s.byte(j) == 7 { j += 1
+                        break }
+                    if s.byte(j) == 27 && j + 1 < n && s.byte(j + 1) == 92 { j += 2
+                        break }
+                    j += 1
+                }
+                cur.push(s[i..j])
+                i = j
+                continue
+            }
+            cur.push(s[i..i + 2])
+            i += 2
+            continue
+        }
+        let d = std.text.decode_char(s, i)
+        let cw = std.text.str_width(s[i..i + d.len])
+        if w + cw > limit && w > 0 {
+            let tail = if active.is_empty() { "" } else { th.reset }
+            out.push("${cur}${tail}")
+            cur = ""
+            if !active.is_empty() { cur.push(active) }
+            w = 0
+        }
+        cur.push(s[i..i + d.len])
+        w += cw
+        i += d.len
+    }
+    out.push(cur)
+    return out
+}
+
+/// 表格列宽：每列先取「单行格」可见宽最大值；总宽超上限时把最宽列
+/// 压到 (上限 - 固定开销) / 列数 的口径，长格在格内折行。
+/// 返回最终列宽（每列 ≥ 1）。
+fn fit_widths(raw: Vec<Vec<str>>, cols: u64, max_total: u64) -> Vec<u64> {
+    let widths = Vec.filled<u64>(cols, 1)
+    for row in raw.view_of() {
         let j = 0
         while j < cols {
-            let w = std.text.str_width(row[j])
+            let w = vis_width(row[j])
             if w > widths[j] { widths[j] = w }
             j += 1
         }
     }
+    if max_total == 0 { return widths }
+    // 固定开销：每列左右各 1 空格 + 列间 1 个 │ + 两侧框线
+    let overhead = cols * 2 + (cols - 1) + 2
+    if overhead + total_widths(widths) <= max_total { return widths }
+    // 最宽列优先收缩：每轮把最宽列压到预算内或最低 1，直至达标
+    loop {
+        let total = total_widths(widths)
+        if total <= max_total - overhead { break }
+        let widest = widest_col(widths)
+        if widths[widest] <= 1 { break }
+        let target = max_total - overhead
+        let excess = total - target
+        let shrink = if excess < widths[widest] - 1 { excess } else { widths[widest] - 1 }
+        widths[widest] = widths[widest] - shrink
+    }
+    return widths
+}
+
+fn total_widths(widths: Vec<u64>) -> u64 {
+    let t: u64 = 0
+    for w in widths.view_of() { t += w }
+    return t
+}
+
+fn widest_col(widths: Vec<u64>) -> u64 {
+    let at: u64 = 0
+    let best = widths[0]
+    for i in 1..widths.len() {
+        if widths[i] > best { at = i
+        }
+    }
+    return at
+}
+
+/// box-drawing 表格输出：格内先 render_inline（粗体/code/链接），列宽按
+/// 可见宽（去 ANSI）算；cols>0 时总宽 ≤ usable_cols(cols)，超宽列在格内折行。
+fn emit_table(cells: Vec<Vec<str>>, aligns: Vec<u64>, th: Theme, cols_arg: u64, mut out: Vec<Line>) {
+    let cols = aligns.len()
+    // 先渲染内联，再按可见宽定列宽
+    let rendered = Vec.new<Vec<str>>()
+    for row in cells.view_of() {
+        let rr = Vec.new<str>()
+        for c in row.view_of() {
+            rr.push(render_inline(c, th))
+        }
+        rendered.push(rr)
+    }
+    let max_total = if cols_arg == 0 { 0 } else { usable_cols_local(cols_arg) }
+    let widths = fit_widths(rendered, cols, max_total)
     out.push(Line { text: "${table_border(widths, "┌", "┬", "┐")}\n", err: false })
-    out.push(Line { text: "${table_row(cells[0], widths, aligns)}\n", err: false })
+    out.push(Line { text: "${table_row(rendered[0], widths, aligns, th)}\n", err: false })
     out.push(Line { text: "${table_border(widths, "├", "┼", "┤")}\n", err: false })
     let i = 2
-    while i < cells.len() {
-        out.push(Line { text: "${table_row(cells[i], widths, aligns)}\n", err: false })
+    while i < rendered.len() {
+        out.push(Line { text: "${table_row(rendered[i], widths, aligns, th)}\n", err: false })
         i += 1
     }
     out.push(Line { text: "${table_border(widths, "└", "┴", "┘")}\n", err: false })
+}
+
+/// 表格可用内容宽（与 vt/main.blood 的 usable_cols 同口径：GUTTER=2、RIGHT=2、下限 10）。
+fn usable_cols_local(cols: u64) -> u64 {
+    if cols <= 14 { return 10 }
+    return cols - 4
 }
 
 /// 框线行：┌┬┐ / ├┼┤ / └┴┘，每列 ─ 补到列宽+2。
@@ -431,15 +595,29 @@ fn table_border(widths: Vec<u64>, l: str, m: str, r: str) -> str {
     return out
 }
 
-/// 数据行：│ 空格 + 按对齐补齐的格 + 空格 │。
-fn table_row(row: Vec<str>, widths: Vec<u64>, aligns: Vec<u64>) -> str {
-    let out = "│"
-    let j = 0
-    while j < widths.len() {
-        let pad = widths[j] - std.text.str_width(row[j])
-        let lpad = if aligns[j] == 1 { pad } else if aligns[j] == 2 { pad / 2 } else { 0 }
-        out.push(" ${std.text.repeat(" ", lpad)}${row[j]}${std.text.repeat(" ", pad - lpad)} │")
-        j += 1
+/// 数据行（可多物理行：格内折行）。按对齐补齐：左/右/居中。
+fn table_row(row: Vec<str>, widths: Vec<u64>, aligns: Vec<u64>, th: Theme) -> str {
+    // 每格折成行列表（按列宽）
+    let parts = Vec.new<Vec<str>>()
+    let height: u64 = 1
+    for j in 0..widths.len() {
+        let ws = wrap_vis(row[j], widths[j], th)
+        if ws.len() > height { height = ws.len() }
+        parts.push(ws)
+    }
+    let out = ""
+    for line_i in 0..height {
+        out.push("│")
+        let j = 0
+        while j < widths.len() {
+            let cell = if line_i < parts[j].len() { parts[j][line_i] } else { "" }
+            let cw = vis_width(cell)
+            let pad = if widths[j] > cw { widths[j] - cw } else { 0 }
+            let lpad = if aligns[j] == 1 { pad } else if aligns[j] == 2 { pad / 2 } else { 0 }
+            out.push(" ${std.text.repeat(" ", lpad)}${cell}${std.text.repeat(" ", pad - lpad)} │")
+            j += 1
+        }
+        if line_i + 1 < height { out.push("\n") }
     }
     return out
 }
