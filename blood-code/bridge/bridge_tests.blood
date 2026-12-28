@@ -90,6 +90,41 @@ test "dispatch: edit_file rejects zero or multiple matches" {
     }
 }
 
+test "dispatch: write_file and edit_file refuse final symlinks, including dangling links" {
+    provide { std.sys.Host, http.tls.Live, http.LiteralLookup, std.tasks.PoolTasks } {
+        let td = std.r#test.TempDir.with_prefix("bridge-links")?
+        defer td.close()?
+        std.sys.write_text(td.join("src")?, "old")?
+        for target in ["src", "missing"] {
+            let link = td.join("ref-${target}")?
+            std.sys.Fs.symlink(target, link)?
+            let path = std.json.encode(link)
+            let e = bridge.dispatch("edit_file", "{\"path\":${path},\"old\":\"old\",\"new\":\"new\"}")
+            assert field_str(result_json(e)?, "error")?.contains("symlink")
+            let w = bridge.dispatch("write_file", "{\"path\":${path},\"content\":\"new\"}")
+            assert field_str(result_json(w)?, "error")?.contains("symlink")
+            assert std.sys.Fs.read_link(link)? == target
+        }
+        assert std.sys.Fs.read_text(td.join("src")?)? == "old"
+        assert !std.sys.Fs.exists(td.join("missing")?)?
+    }
+}
+
+test "dispatch: write_file and edit_file allow a symlink parent" {
+    provide { std.sys.Host, http.tls.Live, http.LiteralLookup, std.tasks.PoolTasks } {
+        let td = std.r#test.TempDir.with_prefix("bridge-parent")?
+        defer td.close()?
+        std.sys.Fs.make_dir_all(td.join("dir")?)?
+        std.sys.Fs.symlink("dir", td.join("alias")?)?
+        let path = std.json.encode(td.join("alias/file")?)
+        let w = bridge.dispatch("write_file", "{\"path\":${path},\"content\":\"old\"}")
+        assert w == "{\"ok\":true,\"bytes\":3}"
+        let e = bridge.dispatch("edit_file", "{\"path\":${path},\"old\":\"old\",\"new\":\"new\"}")
+        assert e == "{\"ok\":true}"
+        assert std.sys.Fs.read_text(td.join("dir/file")?)? == "new"
+    }
+}
+
 test "dispatch: grep_files finds literal substring hits with line numbers" {
     provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, http.LiteralLookup, std.tasks.PoolTasks } {
         std.sys.Fs.make_dir_all("/g/sub")?

@@ -116,10 +116,24 @@ fn utf8_prefix(xs: [u8], end: u64) -> str fails { std.Malformed } {
     return std.text.from_utf8_slice(xs[0u64..cut])?
 }
 
+// Atomic replacement would overwrite the link itself, even if dangling.
+fn reject_symlink(target: str) needs { std.sys.Fs } fails { ToolError, std.sys.IoError } {
+    let st = try { std.sys.Fs.lstat(target)? } catch {
+        std.sys.IoError { kind, path } => {
+            if kind is .NotFound { return }
+            fail std.sys.IoError { kind, path }
+        },
+    }
+    if st.kind is .Symlink {
+        fail ToolError { msg: "refusing to replace symlink ${target}. Use the target path instead." }
+    }
+}
+
 /// write_file {path, content} -> {ok:true, bytes:N}; creates parent dirs.
 fn write_file(args: std.json.Value) -> str needs { std.sys.Fs } fails { ToolError, std.sys.IoError } {
     let path = arg_str(args, "path")?
     let content = arg_str(args, "content")?
+    reject_symlink(path)?
     let parent = std.path.parent(path) ?? ""
     if parent.len() > 0 {
         std.sys.Fs.make_dir_all(parent)?
@@ -136,6 +150,7 @@ fn edit_file(args: std.json.Value) -> str needs { std.sys.Fs } fails { ToolError
     if old.is_empty() {
         fail ToolError { msg: "edit_file: old must not be empty" }
     }
+    reject_symlink(path)?
     let text = std.sys.Fs.read_text(path)?
     let count = count_matches(text, old)
     if count != 1u64 {
