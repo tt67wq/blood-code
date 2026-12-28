@@ -530,6 +530,315 @@ pub fn attach_clipboard_image(mut t: Turn, mut ctx: VtContext) -> str needs { st
     }
 }
 
+// ---- T-48: 提交时图片路径提升（rex Cmd+V 路径文本 → 附件）+ /image <path> ----
+// fx 行为规格（image_attachments.zig extractInlineImageAttachments）：
+// 提交 user 文本前按空白切 token（引号包裹/反斜杠转义/可选 @ 前缀/句尾标点
+// 留在文本），图片扩展名 + 存在普通文件 + ≥8 字节 + 魔数命中才提升；
+// 命中的 token 原地替换成 [image #N]（小写，与 image_placeholder 一致），
+// 图拷贝进 <t.dir>/images/<n>.png（rex 临时文件会被清，resume 走 T-43 机制）。
+
+/// T-48: 路径提升结果（替换后文本 + 命中的图片路径，按出现顺序）。
+pub struct ImageExtract {
+    pub text: str,
+    pub paths: Vec<str>,
+}
+
+/// 空白分隔符（与 fx isWhitespace 一致：空格/tab/\n/\r）。
+fn img_is_sep(b: u8) -> bool {
+    return b == ' ' || b == '\t' || b == '\n' || b == '\r'
+}
+
+/// 句尾标点（留在文本里，不算路径的一部分）。
+fn img_is_punct(b: u8) -> bool {
+    return b == ',' || b == '.' || b == ';' || b == ':' || b == '!' || b == '?'
+}
+
+/// token 终点（fx nextShellTokenEnd）：引号内的空白不切，`\` 吃掉下一字节。
+fn img_token_end(text: str, start: u64) -> u64 {
+    let i = start
+    let quote: u8 = 0
+    loop {
+        if i >= text.len() { break }
+        let b = text.byte(i)
+        if b == '\\' && i + 1 < text.len() {
+            i += 2
+            continue
+        }
+        if quote != 0 {
+            if b == quote { quote = 0 }
+        } else if b == '"' || b == '\'' {
+            quote = b
+        } else if img_is_sep(b) {
+            break
+        }
+        i += 1
+    }
+    return i
+}
+
+/// 扩展名判定（大小写不敏感，只看最后一个非转义 `.` 起的后缀）。
+fn img_has_ext(path: str) -> bool {
+    let dot = path.len()
+    let i: u64 = 0
+    loop {
+        if i >= path.len() { break }
+        if path.byte(i) == '\\' && i + 1 < path.len() {
+            i += 2
+            continue
+        }
+        if path.byte(i) == '.' { dot = i }
+        i += 1
+    }
+    if dot >= path.len() { return false }
+    let ext = std.text.lower(path[dot..])
+    return ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".gif" || ext == ".webp"
+}
+
+/// 解码路径字面量：剥平衡外引号、`\x` → `x`（fx normalizePathInput）。
+fn img_decode(raw: str) -> str {
+    let t = raw.trim()
+    let body = if t.len() >= 2 && ((t.starts_with("\"") && t.ends_with("\"")) || (t.starts_with("'") && t.ends_with("'"))) {
+        t[1..t.len() - 1].clone()
+    } else {
+        t.clone()
+    }
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    loop {
+        if i >= body.len() { break }
+        if body.byte(i) == '\\' && i + 1 < body.len() {
+            out.push_byte(body.byte(i + 1))
+            i += 2
+            continue
+        }
+        out.push_byte(body.byte(i))
+        i += 1
+    }
+    return out.to_str() ?? ""
+}
+
+/// 剥平衡外引号（不解码转义）。
+fn img_strip_quotes(core: str) -> str {
+    if core.len() >= 2 && ((core.starts_with("\"") && core.ends_with("\"")) || (core.starts_with("'") && core.ends_with("'"))) {
+        return core[1..core.len() - 1].clone()
+    }
+    return core.clone()
+}
+
+/// token 内句尾标点起点（fx trailingSentencePunctuationStart）：
+/// 引号/转义内的标点不算句尾。
+fn img_suffix_start(t: str) -> u64 {
+    let suffix = t.len()
+    let quote: u8 = 0
+    let escaped = false
+    let i: u64 = 0
+    loop {
+        if i >= t.len() { break }
+        let b = t.byte(i)
+        if escaped {
+            suffix = i + 1
+            escaped = false
+            i += 1
+            continue
+        }
+        if b == '\\' {
+            suffix = i + 1
+            escaped = true
+            i += 1
+            continue
+        }
+        if quote != 0 {
+            suffix = i + 1
+            if b == quote { quote = 0 }
+            i += 1
+            continue
+        }
+        if b == '"' || b == '\'' {
+            quote = b
+            suffix = i + 1
+            i += 1
+            continue
+        }
+        if !img_is_punct(b) { suffix = i + 1 }
+        i += 1
+    }
+    return suffix
+}
+
+/// token → (路径核心终点, 解码后路径)。@ 前缀剥掉；句尾标点留在文本；
+/// 不像图片路径 → .None。
+fn img_split_token(raw: str) -> Option<(u64, str)> {
+    let t = raw.trim()
+    if t.is_empty() { return .None }
+    let start: u64 = if t.starts_with("@") { 1 } else { 0 }
+    if start >= t.len() { return .None }
+    let body = t[start..]
+    let suffix = img_suffix_start(body)
+    if suffix == 0 { return .None }
+    let core = body[0..suffix].clone()
+    if !img_has_ext(img_strip_quotes(core)) { return .None }
+    let path = img_decode(core)
+    if path.is_empty() { return .None }
+    return .Some((start + suffix, path))
+}
+
+/// 前 8 字节像图片魔数（PNG/JPEG/GIF/WebP）。只读文件头，不整文件读。
+fn img_magic(head: [u8]) -> bool {
+    if head.len() < 8 { return false }
+    if head[0] == 0x89 && head[1] == 'P' && head[2] == 'N' && head[3] == 'G' { return true }
+    if head[0] == 0xff && head[1] == 0xd8 { return true }
+    if head[0] == 'G' && head[1] == 'I' && head[2] == 'F' && head[3] == '8' { return true }
+    if head.len() >= 12 && head[0] == 'R' && head[1] == 'I' && head[2] == 'F' && head[3] == 'F' && head[8] == 'W' && head[9] == 'E' && head[10] == 'B' && head[11] == 'P' { return true }
+    return false
+}
+
+/// 图片文件校验：存在 + 普通文件 + ≥8 字节 + 魔数命中（读头 8 字节即可）。
+/// 任何 IoError（不存在/无权限/目录）都按不是图片处理，不 fail。
+pub fn is_image_file(path: str) -> bool needs { std.sys.Fs } {
+    let st = try { std.sys.Fs.stat(path)? } catch { std.sys.IoError { .. } => return false }
+    if !(st.kind is .File) { return false }
+    if st.len < 8 { return false }
+    let fd = try { std.sys.Fs.open(path, .Read)? } catch { std.sys.IoError { .. } => return false }
+    let want = std.num.min(st.len, 12u64)
+    let head = try { std.sys.Fs.read_exact_at(fd, 0, want)? } catch {
+        std.sys.IoError { .. } => {
+            std.sys.Fs.close_quiet(move fd)
+            return false
+        },
+    }
+    std.sys.Fs.close_quiet(move fd)
+    return img_magic(head.view_of())
+}
+
+/// token 命中判定：先整 token；不中再试「非空白前缀 + 路径尾段」
+/// （中文冒号等紧贴形态，如 "看图：/tmp/x.png"）。
+/// 返回 (路径核心起点, 路径核心终点, 解码路径)；核心外字节留在文本。
+fn img_token_hit(token: str) -> Option<(u64, u64, str)> needs { std.sys.Fs } {
+    if img_split_token(token) is .Some((core_end, path)) {
+        if is_image_file(path) {
+            // @ 前缀属于路径语法，一并替换（fx badge 口径）
+            return .Some((0, core_end, path))
+        }
+    }
+    // 紧贴前缀形态：从 token 内每个非首位 '/' 起点重试（绝对路径以 / 开头）
+    let i: u64 = 1
+    loop {
+        if i >= token.len() { break }
+        if token.byte(i) == '/' {
+            let tail = token[i..]
+            if img_split_token(tail) is .Some((end, path)) {
+                if is_image_file(path) {
+                    return .Some((i, i + end, path))
+                }
+            }
+        }
+        i += 1
+    }
+    return .None
+}
+
+/// 提交文本的图片路径提升（fx extractInlineImageAttachments 同款 token 扫描）。
+/// 命中 token 原地替换为 [image #N]（N 从 1 起，调用方按 pending 数偏移落盘）；
+/// 不识别（无扩展名/不存在/非普通文件/魔数不符/太小）→ 原样保留，不报错。
+pub fn extract_image_paths(text: str) -> ImageExtract needs { std.sys.Fs } {
+    let out = std.bytes.Bytes.new()
+    let paths = Vec.new<str>()
+    let i: u64 = 0
+    loop {
+        if i >= text.len() { break }
+        if img_is_sep(text.byte(i)) {
+            out.push_byte(text.byte(i))
+            i += 1
+            continue
+        }
+        let start = i
+        let end = img_token_end(text, start)
+        let token = text[start..end]
+        match img_token_hit(token) {
+            .Some((core_start, core_end, path)) => {
+                out.push_str(token[0..core_start])
+                paths.push(path)
+                out.push_str("[image #${paths.len()}]")
+                out.push_str(token[core_end..])
+            },
+            .None => out.push_str(token),
+        }
+        i = end
+    }
+    return ImageExtract { text: out.to_str() ?? text.clone(), paths: paths }
+}
+
+/// 下一个可用 images/<n>.png 编号：从 from 起找盘上不存在的位置
+/// （已有 pending 或上一会话遗留文件都不覆盖）。
+fn next_image_slot(dir: str, from: u64) -> u64 needs { std.sys.Fs } {
+    let n = from
+    loop {
+        let taken = try { std.sys.Fs.exists("${dir}/images/${n}.png")? } catch { std.sys.IoError { .. } => false }
+        if !taken { return n }
+        n += 1
+    }
+}
+
+/// 把已校验的图片拷贝进 <t.dir>/images/<n>.png，返回相对名；失败 .None。
+fn copy_image_into(dir: str, path: str, from: u64) -> Option<str> needs { std.sys.Fs } {
+    let made = try { std.sys.Fs.make_dir_all("${dir}/images")?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    if !made { return .None }
+    let n = next_image_slot(dir, from)
+    let rel = "images/${n}.png"
+    let copied = try { std.sys.Fs.copy_file(path, "${dir}/${rel}")?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    if !copied { return .None }
+    return .Some(rel)
+}
+
+/// 提交点路径提升：extract → 逐张拷贝落盘 → 挂 ctx.pending_images（追加在
+/// 已有待发图之后）→ 返回替换后文本。整条只有路径（trim 后空）→ 兜底 " "
+/// （gateway request_body 的 multipart 条件要求 content 非空，空串会丢图）。
+fn promote_image_paths(text: str, mut t: Turn, mut ctx: VtContext) -> str needs { std.sys.Fs } {
+    let ex = extract_image_paths(text)
+    if ex.paths.len() == 0 { return text.clone() }
+    for path in ex.paths.view_of() {
+        match copy_image_into(t.dir, path, ctx.pending_images.len() + 1) {
+            .Some(rel) => ctx.pending_images.push(rel),
+            .None => (),
+        }
+    }
+    // 整条只有图片路径：占位挪到 wire 侧的 pending 前缀（vt_turn shown_text），
+    // content 兜底 " "（gateway multipart 条件要求非空，空串会退回纯字符串丢图）
+    let stripped = ex.text.replace("[image #${ex.paths.len()}]", "")
+    let i = ex.paths.len()
+    loop {
+        if i == 0 { break }
+        i -= 1
+        stripped = stripped.replace("[image #${i + 1}]", "")
+    }
+    if stripped.trim().is_empty() { return " " }
+    return ex.text
+}
+
+/// /image <path> 的提示行（fx 口径）：校验失败一行明确报错，不改 pending。
+fn attach_image_path(path: str, mut t: Turn, mut ctx: VtContext) -> str needs { std.sys.Fs } {
+    let want = path.trim()
+    if want.is_empty() { return "usage: /image <path>" }
+    // 引号/转义/@ 前缀与提交路径同规则解码
+    let decoded = img_decode(if want.starts_with("@") { want[1..].clone() } else { want.clone() })
+    let st = try { std.sys.Fs.stat(decoded)? } catch { std.sys.IoError { .. } => return "image file not found" }
+    if !(st.kind is .File) { return "image file not found" }
+    if !img_has_ext(decoded) { return "unsupported image type" }
+    if !is_image_file(decoded) { return "unsupported image type" }
+    match copy_image_into(t.dir, decoded, ctx.pending_images.len() + 1) {
+        .Some(rel) => {
+            ctx.pending_images.push(rel)
+            let base = try { std.path.file_name_in(std.path.host_flavor(), decoded)? } catch { NotFound { .. } => decoded.clone() }
+            return "attached image: ${base}"
+        },
+        .None => return "image file not found",
+    }
+}
+
 /// T-43: 输入提示占位（提示符处显示，不做每键重绘）：
 /// 待发图存在 → "[image #1] [image #2] "；无图 → ""。
 pub fn image_placeholder(images: [str]) -> str {
@@ -782,6 +1091,11 @@ pub fn dispatch_slash(s: Slash, mut t: Turn, mut messages: Vec<gateway.ChatMessa
             out.line(attach_clipboard_image(mut t, mut ctx))
             return out
         },
+        .Image { path } => {
+            // T-48: 挂图不立即发消息；提示符占位由 pending_images 自动显示
+            out.line(attach_image_path(path, mut t, mut ctx))
+            return out
+        },
         .Rename { title } => {
             // T-47: 空参数打印用法；有参数设标题 + 改名回调 + OSC 2
             let want = title.trim()
@@ -808,6 +1122,12 @@ pub fn submit_slash_or_text(text: str, mut t: Turn, mut messages: Vec<gateway.Ch
     needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, std.tasks.Tasks  }
     fails { std.sys.IoError, std.Malformed }
 {
+    // T-48: 先做图片路径判定、再走 parse_slash——rex 剪贴板路径以 / 开头，
+    // 整行是存在的图片路径时按图片提交而不是 unknown command。
+    let promoted = promote_image_paths(text, mut t, mut ctx)
+    if promoted != text {
+        return .Engine { text: promoted }
+    }
     match parse_slash(text) {
         .None => return .Engine { text: text.clone() },
         .Some(s) => {
