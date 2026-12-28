@@ -1,0 +1,64 @@
+namespace cli
+
+test "cli --continue accepts an optional prompt and keeps --effort" {
+    let vt = parse_args(["--continue"])?
+    assert vt.mode == "continue" && vt.message == "" && vt.id == ""
+    let one = parse_args(["--effort", "high", "--continue", "接着说"])?
+    assert one.mode == "continue" && one.message == "接着说" && one.effort == "high"
+    let explicit = parse_args(["--resume", "abc123", "接着说"])?
+    assert explicit.mode == "resume" && explicit.id == "abc123"
+}
+
+test "cli --continue rejects a blank prompt, another mode or extra arguments" {
+    for s in ["", "  ", "--list", "--resume"] {
+        let bad = try { let _ = parse_args(["--continue", s.clone()])?
+            false
+        } catch { BadArgs { .. } => true }
+        assert bad
+    }
+    let extra = try { let _ = parse_args(["--continue", "a", "b"])?
+        false
+    } catch { BadArgs { .. } => true }
+    assert extra
+}
+
+test "cli --continue picks the newest valid local session with user input" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sim.SimClockStore(), std.sim.SimClock } {
+        let _ = record_turn("/home", "01", "/proj", "old", "a")?
+        let _ = record_turn("/home", "02", "/proj", "latest", "a")?
+        let _ = record_turn("/home", "03", "/proj/sub", "elsewhere", "a")?
+        let _ = open_log("/home", "04", "/proj")?
+        let blank = open_log("/home", "05", "/proj")?
+        blank.append_title("title only")?
+        blank.append_user(1, "  ")?
+        let dir = record_turn("/home", "06", "/proj", "broken", "a")?
+        let raw = std.sys.Fs.read_text("${dir}/log.jsonl")?
+        std.sys.write_text("${dir}/log.jsonl", "${raw}corrupt tail\n")?
+        assert continue_id("/home", "/proj")? == "02"
+    }
+}
+
+test "cli --continue considers image-only and later user input beyond the preview" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sim.SimClockStore(), std.sim.SimClock } {
+        let log = open_log("/home", "01", "/proj")?
+        log.append_user_images(1, " ", ["images/1.png"])?
+        assert continue_id("/home", "/proj")? == "01"
+        let later = open_log("/home", "02", "/proj")?
+        later.append_user(1, "")?
+        later.append_user(2, "hello")?
+        assert continue_id("/home", "/proj")? == "02"
+    }
+}
+
+test "cli --continue reports no candidate without falling back to another workspace" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sim.SimClockStore(), std.sim.SimClock } {
+        let _ = record_turn("/home", "01", "", "legacy", "a")?
+        let _ = record_turn("/home", "02", "/other", "q", "a")?
+        let log = open_log("/home", "03", "/proj")?
+        log.append_assistant(1, "no user")?
+        for cwd in ["/proj", ""] {
+            let why = try { continue_id("/home", cwd)? } catch { BadArgs { why } => why, _ => ? }
+            assert why.contains("no session with user input in the current directory")
+        }
+    }
+}

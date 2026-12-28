@@ -239,6 +239,12 @@ fn dispatch(args: [str]) -> u8
         let settings = config.load()?
         let _ = check_effort(a.effort, settings.efforts)?
     }
+    if a.mode == "continue" {
+        let home = std.sys.Env.var_non_empty("HOME") ?? ""
+        let id = continue_id(home, std.sys.Env.var("PWD") ?? "")?
+        if a.message.is_empty() { return vt_session(id)? }
+        return ask_resume(id, [a.message])?
+    }
     if a.mode == "vt" {
         return vt_session(a.id)?
     }

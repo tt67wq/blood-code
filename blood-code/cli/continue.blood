@@ -1,0 +1,14 @@
+namespace cli
+
+fn continue_id(home: str, cwd: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, BadArgs } {
+    for e in session_headers(home, .Some(cwd.clone()))?.view_of() {
+        // The preview may be empty for an image-only or later user message.
+        let .Some(frames) = preview_frames(home, e.id) else { continue }
+        for f in frames.view_of() {
+            if f.kind == "item" && f.item_type == "user" && (!f.text.trim().is_empty() || f.images.len() > 0) {
+                return e.id.clone()
+            }
+        }
+    }
+    fail BadArgs { why: "--continue: no session with user input in the current directory" }
+}

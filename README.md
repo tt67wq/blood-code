@@ -66,6 +66,7 @@ Environment variables:
 ```sh
 blood-code                          # VT interactive mode (default; requires a real terminal)
 blood-code --tui                    # same as above
+blood-code --continue ["prompt"]    # resume the latest session with user input in this directory
 blood-code --tui --resume <id>      # resume into VT interactive mode (history pre-filled)
 blood-code --resume <id>            # same as above
 blood-code --resume <id> "prompt"   # resume, single turn (streams to stdout)

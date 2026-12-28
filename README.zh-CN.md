@@ -66,6 +66,7 @@ make lint     # blood lint
 ```sh
 blood-code                          # VT 交互（无参即进；需要真终端）
 blood-code --tui                    # 同上
+blood-code --continue ["一句话"]     # 继续当前目录最近一次有用户输入的会话
 blood-code --tui --resume <id>      # 续会话进 VT 交互（预填历史）
 blood-code --resume <id>            # 同上
 blood-code --resume <id> "一句话"    # 续会话单轮（stdout 流式输出）
