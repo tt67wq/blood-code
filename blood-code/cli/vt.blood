@@ -1169,21 +1169,25 @@ pub fn dispatch_slash(s: Slash, mut t: Turn, mut messages: Vec<gateway.ChatMessa
             if s.name == "resume" {
                 // T-49: 列当前路径会话供选择；/resume <n|id> 直切。
                 let cwd = std.sys.Env.var("PWD") ?? ""
+                let arg = s.payload.trim()
+                let k = std.num.parse_u64(arg) ?? 0u64
                 let cands = Vec.new<SessionInfo>()
                 for e in sessions_in_workspace(t.home, cwd)?.view_of() {
                     if e.id == t.id { continue }
-                    cands.push(e.clone())
+                    // 完整的 16 位十六进制 id 也可能全是数字；只有序号受展示条数限制。
+                    if e.id == arg && (k == 0 || arg.len() == 16) {
+                        resume_into(e.id, mut t, mut messages, mut ctx, mut out)?
+                        return out
+                    }
+                    if cands.len() < 20 { cands.push(e.clone()) }
                 }
-                let n = std.num.min(cands.len(), 20u64)
-                let arg = s.payload.trim()
+                let n = cands.len()
                 if !arg.is_empty() {
-                    let ids = Vec.new<str>()
-                    for i in 0..n { ids.push(cands[i].id.clone()) }
-                    let .Some(id) = pick_hit(arg, ids.view_of()) else {
+                    if k == 0 || k > n {
                         out.line("no such session: ${arg}")
                         return out
                     }
-                    resume_into(id, mut t, mut messages, mut ctx, mut out)?
+                    resume_into(cands[k - 1].id, mut t, mut messages, mut ctx, mut out)?
                     return out
                 }
                 if n == 0 {

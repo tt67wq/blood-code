@@ -2513,6 +2513,41 @@ fn t49_make_session(home: str, id: str, ws: str, q: str, a: str) -> str needs { 
     return dir
 }
 
+test "vt t49 slash: /resume finds an exact id beyond the 20 displayed sessions" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+        provide { std.sys.Stdio.Capture, std.sim.SimDisk(), std.sys.SimFs, std.sim.SimClockStore(), std.sim.SimClock, std.sys.Env.Fixed(std.sys.EnvMap.from([("PWD", "/ws")])?) } {
+            let t = slash_turn_for(resume_dir("/home", "cur"), "cur", "fake-model")?
+            let messages = slash_messages()
+            let ctx = VtContext {}
+            // SimFs 的 mtime 相同时按 id 降序，保证 old 排第 21。
+            let old = "17abcdef01234567"
+            let _ = t49_make_session(t.home, old, "/ws", "old question", "answer")?
+            let _ = t49_make_session(t.home, "1890123456789012", "/ws", "q", "a")?
+            for i in 0..19 {
+                let _ = t49_make_session(t.home, "recent-${i}", "/ws", "q", "a")?
+            }
+            let _ = t49_make_session(t.home, "other", "/elsewhere", "q", "a")?
+            let list = dispatch_slash(slash_req("/resume"), mut t, mut messages, 128_000, mut ctx)?
+            let .Some(pick) = ctx.resume_pick else {
+                assert false
+                return
+            }
+            assert pick.len() == 20
+            assert !slash_text(list).contains(old)
+            for arg in ["21", "other", "cur"] {
+                let out = dispatch_slash(slash_req("/resume ${arg}"), mut t, mut messages, 128_000, mut ctx)?
+                assert slash_text(out).contains("no such session: ${arg}")
+                assert t.id == "cur"
+            }
+            let out = dispatch_slash(slash_req("/resume ${old}"), mut t, mut messages, 128_000, mut ctx)?
+            assert slash_text(out).contains("resumed ${old}")
+            assert t.id == old && messages[1].content == "old question"
+            let _ = dispatch_slash(slash_req("/resume 1890123456789012"), mut t, mut messages, 128_000, mut ctx)?
+            assert t.id == "1890123456789012"
+        }
+    }
+}
+
 test "vt t49 slash: /resume lists current-path sessions numbered, excludes current, sets resume_pick" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
         provide { std.sys.Stdio.Capture } {
