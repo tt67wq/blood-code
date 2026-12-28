@@ -170,6 +170,67 @@ test "vt wiring: busy scan_quit strips Ctrl+C/Ctrl+D, keeps type-ahead, CR->LF" 
     assert scan_quit(mut d)
     assert d.to_str()? == "x"
 }
+
+test "vt wiring: busy scan_quit strips kitty and modifyOtherKeys Ctrl+C/Ctrl+D" {
+    for key in ["\x1b[99;5u", "\x1b[100;5u", "\x1b[99;5:2u", "\x1b[27;5;99~", "\x1b[27;5;100~"] {
+        let ahead = std.bytes.Bytes.new()
+        ahead.push_str("前${key}后\r")
+        assert scan_quit(mut ahead)
+        assert ahead.to_str()? == "前后\n"
+    }
+}
+
+test "vt wiring: busy scan_quit spares arrow keys, ordinary CSI-u and key releases" {
+    let text = "a\x1b[A\x1bOD\x1b[99u\x1b[99;5:3u\x1b[100;5:3u\x1b[27;1:3ub"
+    let ahead = std.bytes.Bytes.new()
+    ahead.push_str(text)
+    assert !scan_quit(mut ahead)
+    assert ahead.to_str()? == text
+}
+
+test "vt wiring: busy scan_quit waits for split CSI and SS3 before cancelling" {
+    let scan = BusyScan {}
+    let ahead = std.bytes.Bytes.new()
+    scan.pending.push_bytes(b"ab\x1b")
+    assert !scan.drain(mut ahead, false)
+    assert ahead.to_str()? == "ab"
+    scan.pending.push_bytes(b"[A\x1bO")
+    assert !scan.drain(mut ahead, false)
+    scan.pending.push_bytes(b"D\x1b[99;")
+    assert !scan.drain(mut ahead, false)
+    assert !scan.drain(mut ahead, true)
+    scan.pending.push_bytes(b"5ucd")
+    assert scan.drain(mut ahead, false)
+    scan.pending.push_bytes(b"\x1b[27;5;")
+    assert !scan.drain(mut ahead, false)
+    scan.pending.push_bytes(b"100~")
+    assert scan.drain(mut ahead, false)
+    assert ahead.to_str()? == "ab\x1b[A\x1bODcd"
+}
+
+test "vt wiring: busy scan_quit resolves lone ESC on the next idle poll" {
+    let scan = BusyScan {}
+    let ahead = std.bytes.Bytes.new()
+    scan.pending.push_bytes(b"\x1b")
+    assert !scan.drain(mut ahead, false)
+    assert scan.drain(mut ahead, true)
+    assert scan.pending.len() == 0 && ahead.len() == 0
+}
+
+test "vt wiring: busy scan_quit reaches Ctrl+C after kitty text subevents" {
+    let ahead = std.bytes.Bytes.new()
+    ahead.push_bytes(b"\x1b[97;1;97:98u\x03")
+    assert scan_quit(mut ahead)
+    assert ahead.to_str()? == "\x1b[97;1;97:98u"
+}
+
+test "vt wiring: busy scan_quit preserves input following ESC" {
+    let ahead = std.bytes.Bytes.new()
+    ahead.push_bytes(b"\x1bx\x1b\r\x1b\x03\x1b\x1b[A\x1b\x1b")
+    assert scan_quit(mut ahead)
+    assert ahead.to_str()? == "x\n\x1b[A"
+}
+
 // ---- T-17 空闲 raw 自绘接线（红阶段先行）----
 // raw_loop：字节流 → decode → LineState.feed → redraw_seq；cooked 路径无此面。
 
@@ -342,6 +403,13 @@ test "vt t19 wiring: settings context_window feeds status denominator (Capture f
         }
     }
     }
+}
+
+fn esc_interrupt(bs: [u8]) -> bool {
+    let scan = BusyScan {}
+    scan.pending.push_bytes(bs)
+    let _ = scan.drain(mut std.bytes.Bytes.new(), true)
+    return scan.esc
 }
 
 test "vt t25 wiring: esc_interrupt recognizes lone ESC, kitty CSI-u ESC, spares real sequences" {

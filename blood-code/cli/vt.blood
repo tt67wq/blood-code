@@ -196,133 +196,63 @@ pub struct VtContext {
     pub user_count: u64 = 0,
 }
 
-/// 从 type-ahead 中剥掉退出字节（3=Ctrl+C、4=Ctrl+D），返回是否要求退出。
-/// 其余字节留在 ahead（\r 归一 \n 由取行处做）。
-pub fn scan_quit(mut ahead: std.bytes.Bytes) -> bool {
+/// 键盘泵跨 read 保留解码器和未完成的序列，只把已解码的普通输入送进 ahead。
+struct BusyScan {
+    stream: terminal.InputStream = terminal.input_stream(),
+    pending: std.bytes.Bytes = std.bytes.Bytes.new(),
+    esc: bool = false,
+}
+
+fn BusyScan.drain(mut s: BusyScan, mut ahead: std.bytes.Bytes, idle: bool) -> bool {
+    let now = std.perf.now_ns()
     let quit = false
-    let keep = std.bytes.Bytes.new()
-    let n = ahead.len()
-    let i: u64 = 0
-    for b in ahead.view_of() {
-        if b == 3 || b == 4 {
-            quit = true
-        } else if b == 13 {
-            keep.push_byte(10)
-        } else {
-            keep.push_byte(b)
+    s.esc = false
+    let bs = s.pending.view_of()
+    loop {
+        let start = s.stream.cursor.at
+        // T-25: ESC + 普通字节只剥 ESC。末尾 ESC 等下一轮（50ms）无续片才确认。
+        if start < bs.len() && bs[start] == 27 {
+            let next = start + 1
+            if next == bs.len() && !idle { break }
+            if next == bs.len() || (bs[next] != '[' && bs[next] != 'O') {
+                s.esc = true
+                s.stream.cursor.at = next
+                continue
+            }
         }
-        i = i + 1
+        let ev = terminal.decode(mut s.stream, bs, now)
+        let end = s.stream.cursor.at
+        // 同一个 kitty 文本序列可产生多个事件，后续事件不再消耗字节。
+        if end == start && ev is .None { break }
+        if ev is .Key { code, mods, kind } {
+            if code == terminal.KEY_ESCAPE && kind != terminal.KEY_RELEASE {
+                s.esc = true
+                continue
+            }
+            // 复用编辑器的 busy 判断（含 kitty / modifyOtherKeys 和松键）。
+            if mods & terminal.MOD_CTRL != 0 || code == 3 || code == 4 {
+                let line = vt.LineState.new(80)
+                let _ = vt.LineState.feed(mut line, ev, true)
+                if line.quit_pending {
+                    quit = true
+                    continue
+                }
+            }
+        }
+        for b in bs[start..end] {
+            ahead.push_byte(if b == 13 { 10 } else { b })
+        }
     }
-    // T-25: ESC 判定交给 vt.esc_interrupt（kitty CSI-u 形态也认）
-    if esc_interrupt(keep.view_of()) { quit = true }
-    ahead.clear()
-    if !quit {
-        ahead.push_bytes(keep.view_of())
-    } else {
-        // 中断时剥掉 ESC 键本体（孤立 ESC / CSI 27u / 末尾孤立 ESC），
-        // 其余 type-ahead 保留
-        let stripped = strip_esc(keep.view_of())
-        ahead.push_bytes(stripped.view_of())
-    }
-    let _ = i
-    let _ = n
+    terminal.compact_input(mut s.stream, mut s.pending)
+    return quit || s.esc
+}
+
+/// 扫完整批 type-ahead：剥中断键，保留未完序列给编辑器，CR 归一为 LF。
+pub fn scan_quit(mut ahead: std.bytes.Bytes) -> bool {
+    let scan = BusyScan { pending: std.mem.replace(mut ahead, std.bytes.Bytes.new()) }
+    let quit = scan.drain(mut ahead, true)
+    ahead.push_bytes(scan.pending.view_of())
     return quit
-}
-
-/// T-25: 字节流里是否有「作为按键的 ESC」：
-/// 孤立 ESC（后面不是 [ 或 O，即非转义序列开头）、kitty CSI `27u` / `27;…u`、
-/// 或末尾悬空 ESC（消歧交给 25ms 后的下一片——序列会先补全）。
-pub fn esc_interrupt(bs: [u8]) -> bool {
-    let n = bs.len()
-    let i: u64 = 0
-    loop {
-        if i >= n { break }
-        if bs[i] == 27 {
-            if i + 1 >= n { return true } // 末尾孤立 ESC
-            let nx = bs[i + 1]
-            if nx != 91u8 && nx != 79u8 { return true } // ESC+普通字节 = Alt 组合或独立 ESC，都算中断
-            // CSI 序列：找终结字节；27u / 27;…u = kitty 编码的 ESC 键
-            if nx == 91u8 {
-                let j = i + 2
-                let params = std.bytes.Bytes.new()
-                loop {
-                    if j >= n { break }
-                    let c = bs[j]
-                    if c >= 0x40 && c <= 0x7e {
-                        // 终结字节
-                        if c == 117u8 {
-                            let ps = params.to_str() ?? ""
-                            if ps == "27" || ps.starts_with("27;") || ps.starts_with("27:") { return true }
-                        }
-                        break
-                    }
-                    params.push_byte(c)
-                    j = j + 1
-                }
-                if j >= n {
-                    // 未完成的 CSI：先不算，等下一片补全
-                    return false
-                }
-                i = j + 1
-                continue
-            }
-            // SS3 (ESC O X)：三字节序列
-            if i + 2 >= n { return false }
-            i = i + 3
-            continue
-        }
-        i = i + 1
-    }
-    return false
-}
-
-/// 剥掉 ESC 键本体，保留其余字节（type-ahead 不丢）。
-fn strip_esc(bs: [u8]) -> std.bytes.Bytes {
-    let out = std.bytes.Bytes.new()
-    let n = bs.len()
-    let i: u64 = 0
-    loop {
-        if i >= n { break }
-        if bs[i] == 27 {
-            if i + 1 >= n { break } // 末尾孤立 ESC：丢弃
-            let nx = bs[i + 1]
-            if nx != 91u8 && nx != 79u8 {
-                // ESC+普通字节：丢 ESC 保留后续（Alt 组合在 busy 期无意义）
-                i = i + 1
-                continue
-            }
-            if nx == 91u8 {
-                let j = i + 2
-                let params = std.bytes.Bytes.new()
-                loop {
-                    if j >= n { break }
-                    let c = bs[j]
-                    if c >= 0x40 && c <= 0x7e { break }
-                    params.push_byte(c)
-                    j = j + 1
-                }
-                if j < n && bs[j] == 117u8 {
-                    let ps = params.to_str() ?? ""
-                    if ps == "27" || ps.starts_with("27;") || ps.starts_with("27:") {
-                        i = j + 1
-                        continue
-                    }
-                }
-                // 非 ESC 键的 CSI：整段保留
-                let end = if j >= n { n } else { j + 1 }
-                out.push_bytes(bs[i..end])
-                i = end
-                continue
-            }
-            let end = if i + 3 > n { n } else { i + 3 }
-            out.push_bytes(bs[i..end])
-            i = end
-            continue
-        }
-        out.push_byte(bs[i])
-        i = i + 1
-    }
-    return out
 }
 
 /// cooked 行读交互循环（Stdio 服务面，Capture 可测）：
@@ -962,7 +892,7 @@ pub fn image_placeholder(images: [str]) -> str {
 
 /// T-43: 字节流里是否有 kitty CSI-u 编码的 Cmd+V（`\x1b[118;<mods>u`，
 /// code 'v'=118，mods-1 含 MOD_SUPER=8；super+shift 的 13 也认）。
-/// 与 esc_interrupt 同款 CSI 扫描：未完成的序列不算（等下一片补全）。
+/// 未完成的序列不算（等下一片补全）。
 pub fn has_super_v(bs: [u8]) -> bool {
     let n = bs.len()
     let i: u64 = 0
@@ -2387,11 +2317,11 @@ fn keyboard_pump(move quit_tx: std.sync.Sink<bool>, move ahead_tx: std.sync.Sink
     needs { std.os.Libc, std.tasks.Tasks, std.sys.Stdio }
 {
     let scratch: [u8; 1024] = [0; 1024]
-    let pending = std.bytes.Bytes.new()
+    let scan = BusyScan {}
     loop {
         if stop.is_cancelled() {
             std.sync.Shared.release_atomic(move spin)
-            pump_finish(quit_tx, ahead_tx, cancel, mut pending)
+            pump_finish(quit_tx, ahead_tx, cancel, mut scan.pending)
             return
         }
         // T-59: 等待 spinner——首输出前每 50ms 片重画（帧 ~120ms 一换）。
@@ -2407,21 +2337,23 @@ fn keyboard_pump(move quit_tx: std.sync.Sink<bool>, move ahead_tx: std.sync.Sink
             }
         }
         let ready = std.os.term_poll(0, std.os.POLLIN, 0)
-        if ready > 0 {
-            let n = try { std.os.Libc.read(0, mut scratch)? } catch { std.os.Errno { .. } => 0 }
-            if n > 0 { pending.push_bytes(scratch[0..n.to_u64()]) }
-            if scan_quit(mut pending) {
+        let n = if ready > 0 {
+            try { std.os.Libc.read(0, mut scratch)? } catch { std.os.Errno { .. } => 0 }
+        } else { 0 }
+        if n > 0 { scan.pending.push_bytes(scratch[0..n.to_u64()]) }
+        if scan.pending.len() > 0 {
+            let ahead = std.bytes.Bytes.new()
+            if scan.drain(mut ahead, n <= 0) {
                 match quit_tx.try_send(true) { .Ok(_) => (), .Err(_) => () }
                 cancel.cancel()
             }
-            if pending.len() > 0 {
-                let bs = std.mem.replace(mut pending, std.bytes.Bytes.new())
-                match ahead_tx.try_send(bs) { .Ok(_) => (), .Err(_) => () }
+            if ahead.len() > 0 {
+                match ahead_tx.try_send(ahead) { .Ok(_) => (), .Err(_) => () }
             }
         }
         let _ = try { std.tasks.sleep(std.time.millis(50))? } catch { std.tasks.Cancelled { .. } => {
             std.sync.Shared.release_atomic(move spin)
-            pump_finish(quit_tx, ahead_tx, cancel, mut pending)
+            pump_finish(quit_tx, ahead_tx, cancel, mut scan.pending)
             return
         } }
     }
