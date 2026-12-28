@@ -26,16 +26,14 @@ pub fn slim(root: str, id: str, new_id: str) -> SlimStats
     needs { std.sys.Fs, std.sys.Clock }
     fails { CopyError, BadLine, std.sys.IoError, std.Malformed, std.json.Bad }
 {
-    let (lines, frames) = copy_source(root, id, new_id)?
-    let src = "${root}/${id}"
-    let dst = "${root}/${new_id}"
-    let tmp = "${root}/.slim-${new_id}"
+    let copy = SessionCopy.begin(root, id, new_id)?
+    errdefer { copy.discard() }
     let latest = 0u64
     let title = 0u64
     let last_turn = 0u64
     let last_turn_seq = 0u64
-    for i in 1..frames.len() {
-        let f = frames[i]
+    for i in 1..copy.frames.len() {
+        let f = copy.frames[i]
         if f.turn > last_turn {
             last_turn = f.turn
             last_turn_seq = f.seq
@@ -44,46 +42,33 @@ pub fn slim(root: str, id: str, new_id: str) -> SlimStats
         if f.item_type == "title" && !f.text.is_empty() { title = f.seq }
     }
     if latest == 0 { fail CopyError { why: "no checkpoint; run /compact first" } }
-    let cp = frames[latest]
+    let cp = copy.frames[latest]
     if cp.summary.trim().is_empty() || cp.covers_through_seq >= cp.seq {
         fail CopyError { why: "invalid context checkpoint" }
     }
-    let before = session_bytes(src)?
-    std.sys.Fs.create_dir(tmp)?
-    errdefer { std.sys.Fs.remove_tree(tmp) ?? () }
-    let log = Log { dir: tmp.clone(), seq: 1 }
-    let path = "${tmp}/log.jsonl"
+    // A missing coverage field differs from an explicit zero when re-slimming.
+    if cp.covers_through_seq == 0 {
+        let raw = copy.lines[copy.rows[latest]]
+        let _ = std.json.Cursor.new(raw).field("data")?.field("covers_through_seq")?.as_u64()?
+    }
+    let before = session_bytes(copy.source)?
+    // Keep turn continuity even if the checkpoint covers the whole log.
+    let covered_turn = if last_turn_seq <= cp.covers_through_seq || last_turn_seq == cp.seq { last_turn } else { 0 }
+    copy.log.append_checkpoint(0, cp.summary, covered_turn)?
     let turns = 0u64
     let last = 0u64
-    let i = 0u64
-    for line in lines.view_of() {
-        if line.is_empty() { continue }
-        let f = frames[i]
-        if i == 0 {
-            append_line(path, reissue(line, "id", std.json.encode(new_id))?)?
-            // Keep turn continuity even if the checkpoint covers the whole log.
-            let covered_turn = if last_turn_seq <= cp.covers_through_seq || last_turn_seq == cp.seq { last_turn } else { 0 }
-            log.append_checkpoint(0, cp.summary, covered_turn)?
-        }
-        // Replay tolerates a missing coverage field as zero. A new copy must
-        // distinguish that from an explicit zero (including re-slimming).
-        if i == latest && cp.covers_through_seq == 0 {
-            let _ = std.json.Cursor.new(line).field("data")?.field("covers_through_seq")?.as_u64()?
-        }
-        i += 1
-        if f.kind != "item" || f.item_type == "context_checkpoint" { continue }
+    for i in 1..copy.frames.len() {
+        let f = copy.frames[i]
+        if f.item_type == "context_checkpoint" { continue }
         // A /rename before the cut still names the resumed session.
         if f.seq <= cp.covers_through_seq && f.seq != title { continue }
-        if f.item_type == "user" { copy_images(src, tmp, line)? }
-        log.seq += 1
-        append_line(path, reissue(line, "seq", "${log.seq}")?)?
         if f.turn > last {
             turns += 1
             last = f.turn
         }
+        copy.append(i)?
     }
-    verify_copy(tmp, log.seq_now(), frames[0].workspace)?
-    let after = session_bytes(tmp)?
-    std.sys.Fs.rename(tmp, dst)?
+    let after = session_bytes(copy.log.dir)?
+    copy.publish()?
     return SlimStats { history_turns: turns, before: before, after: after }
 }
