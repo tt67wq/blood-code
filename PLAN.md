@@ -78,6 +78,7 @@ T-31..T-45（全绿，当前 278）：
 - T-48 图片路径提升（提交时文本里的图片路径 token → 附件 + 文本替换 `[image #N]`；`/image <path>` / `/img`；已知 slash 命令优先）；rex Cmd+V 的 rex-clipboard-*.png 路径走此路径；320 测试绿
 - T-49 `/resume [number|id]`：列当前路径（workspace=cwd）会话编号列表 → 输编号/id 进程内切换（重建 messages/log/turn）；新会话 workspace 记启动 cwd；`/resume <n|id>` 直切；331 测试绿
 - T-50 图片路径提升边界：扩展名后紧贴全角标点/中文/ASCII 句尾标点（`.` 除外）时路径在此结束（fx 只认 ASCII，我们补边界）；336 测试绿
+- T-47 fix：命名目标改当前 rex tab（`rex window rename`，不再改 session label）；rex spawn 只在真实 `vt_run`（`VtContext.rex_tab=true`）——测试/库调用继承 `REX_BLOCK` 也不再改所在终端标签（“渲染我”事故）；337 测试绿
 收官门（未过）：双版本跑同一任务集，行为一致后 Blood 版转正。
 wave-2 候选（自用撞到再做）：blobs 外置、二进制回放缓存、JSONL 治理、
 fx 31% 比例压缩策略对齐、网关 /models 能力查询。
@@ -105,7 +106,6 @@ bug（closed）：ISSUE-2 resume 回放历史时 Markdown 渲染丢失（T-45 �
 功能 plan（待排期）：
 - 输入栏多行：输入框支持多行文本，Shift+Enter 或 Ctrl+J 换行（Enter 仍提交），raw 自绘提示符随行数撑高
 - `/editor`：打开 `$EDITOR`（回退 `vi`）编辑多行输入，保存退出后作为待提交文本填回输入栏（可再编辑/提交）
-- rex 会话命名 bug（T-47 遗留，用户报）：自动命名 / `/rename` 常把不相关的 session 名字改掉；应该改的是当前 tab（window label，`rex window rename`），不是 session label；根因/改法待查（现状 `rex_rename` 调 `rex session rename <title>`）
 
 活页（未做）：
 - [ ] 双版本同任务集对照 → 转正（M5 收官门）
