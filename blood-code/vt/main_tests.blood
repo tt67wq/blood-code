@@ -351,24 +351,84 @@ test "vt t17: byte wiring — arrow keys move caret, redraw jumps by width" {
 }
 
 
-// ---- T-18: Thinking 暗色行渲染 ----
+// ---- T-18/T-59: Thinking 折叠（ThinkingView；event_lines 不再直出思考）----
 
-test "vt: Thinking renders dim-wrapped streaming increments, Delta stays plain" {
+test "vt: event_lines Thinking is now a no-op (ThinkingView owns it), Delta stays plain" {
     let lines = event_lines(Ev.Thinking { text: "先比较" })
-    assert lines.len() == 1
-    assert !lines[0].err
-    assert lines[0].text == "\u{1b}[38;5;245m先比较\u{1b}[0m"
-    // 流式增量直接追加（与 Delta 同构不攒整段）：每段独立包暗色
-    let more = event_lines(Ev.Thinking { text: "整数部分" })
-    assert more.len() == 1
-    assert more[0].text == "\u{1b}[38;5;245m整数部分\u{1b}[0m"
-    // 正文恢复正常色（Delta 无任何 ANSI 包裹）
+    assert lines.len() == 0
     let body = event_lines(Ev.Delta { text: "9.9" })
     assert body.len() == 1
     assert body[0].text == "9.9"
-    // 空 thinking 增量不出行
-    let none = event_lines(Ev.Thinking { text: "" })
-    assert none.len() == 0
+}
+
+fn tv_text(lines: Vec<Line>) -> str {
+    let out = ""
+    for l in lines.view_of() {
+        assert !l.err
+        out.push(l.text)
+    }
+    return out
+}
+
+test "vt t59: ThinkingView label on first thinking, preview up to 3 lines" {
+    let tv = ThinkingView.new()
+    // 空思考不出行
+    assert tv_text(tv.feed("")) == ""
+    // 首个非空思考 → 标签行 + 第一行预览（跨 chunk 行缓冲：无 \n 不出预览）
+    assert tv_text(tv.feed("先比较")) == "\u{1b}[38;5;245m⋯ thinking\u{1b}[0m\n"
+    assert tv_text(tv.feed("整数部分\n")) == "\u{1b}[3;38;5;245m先比较整数部分\u{1b}[0m\n"
+    // 第 2、3 行预览
+    assert tv_text(tv.feed("第二行\n第三行\n")) == "\u{1b}[3;38;5;245m第二行\u{1b}[0m\n\u{1b}[3;38;5;245m第三行\u{1b}[0m\n"
+    // 第 4 行起不显示
+    assert tv_text(tv.feed("第四行\n第五行\n")) == ""
+    // 结算：残行计入总行数（5 完整 + 1 残余 = 6 → 折叠 3）
+    assert tv_text(tv.finish("残余")) == "\u{1b}[38;5;245m  … 已折叠 3 行思考\u{1b}[0m\n"
+    // 结算后复位：可复用（下一回合）
+    assert tv_text(tv.finish("")) == ""
+}
+
+test "vt t59: ThinkingView finish flushes residual preview, <=3 lines no fold note" {
+    let tv = ThinkingView.new()
+    assert tv_text(tv.feed("一行\n二行")) == "\u{1b}[38;5;245m⋯ thinking\u{1b}[0m\n\u{1b}[3;38;5;245m一行\u{1b}[0m\n"
+    // finish 吐残行预览（第 2 行 ≤3）；≤3 行不补折叠注
+    assert tv_text(tv.finish("")) == "\u{1b}[3;38;5;245m二行\u{1b}[0m\n"
+    // 空思考全程不出行
+    let empty = ThinkingView.new()
+    assert tv_text(empty.feed("")) == ""
+    assert tv_text(empty.finish("")) == ""
+    // 恰 3 行不补注
+    let three = ThinkingView.new()
+    let _ = three.feed("a\nb\nc\n")
+    assert tv_text(three.finish("")) == ""
+}
+
+test "vt t59: ThinkingView fold count counts all lines beyond preview" {
+    let tv = ThinkingView.new()
+    let _ = tv.feed("1\n2\n3\n4\n5\n6\n7\n")
+    // 7 行 → 折叠 4
+    assert tv_text(tv.finish("")) == "\u{1b}[38;5;245m  … 已折叠 4 行思考\u{1b}[0m\n"
+}
+
+test "vt t59: spinner frame cycles braille, elapsed formats tenths" {
+    assert spinner_frame(0) == "⠋"
+    assert spinner_frame(1) == "⠙"
+    assert spinner_frame(9) == "⠏"
+    assert spinner_frame(10) == "⠋"
+    assert spinner_frame(23) == "⠸"
+    assert spinner_elapsed(0) == "0.0s"
+    assert spinner_elapsed(400_000_000) == "0.4s"
+    assert spinner_elapsed(1_250_000_000) == "1.2s"
+    assert spinner_elapsed(61_000_000_000) == "61.0s"
+}
+
+test "vt t59: spinner_line renders dim in-place refresh with 2-col margin" {
+    // 自带 2 列左边距（不走 wrap_margined）；\r + ESC[K 原地刷新
+    let s = spinner_line(0, 400_000_000)
+    assert s == "\r\u{1b}[K  \u{1b}[38;5;245m⠋ thinking… 0.4s\u{1b}[0m"
+    let t = spinner_line(3, 1_250_000_000)
+    assert t == "\r\u{1b}[K  \u{1b}[38;5;245m⠸ thinking… 1.2s\u{1b}[0m"
+    // 清 spinner 序列
+    assert spinner_clear() == "\r\u{1b}[K"
 }
 
 // ---- T-24: busy ESC = 中断回合（对齐 Ctrl+C），空闲 ESC 仍是清行 ----
