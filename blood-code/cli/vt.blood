@@ -1122,11 +1122,21 @@ pub fn submit_slash_or_text(text: str, mut t: Turn, mut messages: Vec<gateway.Ch
     needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, std.tasks.Tasks  }
     fails { std.sys.IoError, std.Malformed }
 {
-    // T-48: 先做图片路径判定、再走 parse_slash——rex 剪贴板路径以 / 开头，
-    // 整行是存在的图片路径时按图片提交而不是 unknown command。
-    let promoted = promote_image_paths(text, mut t, mut ctx)
-    if promoted != text {
-        return .Engine { text: promoted }
+    // T-48: 图片路径提升。已知 slash 命令优先——`/image <path>` 的命令名是
+    // 已知命令，不能被路径提升抢走；只有非命令文本（含 rex 剪贴板那种以 /
+    // 开头的整行绝对路径）才按图片路径提升，否则走 parse_slash。
+    let is_unknown = match parse_slash(text) {
+        .None => true,
+        .Some(s) => match classify_action(s) {
+            .Output { lines } => lines.len() == 1 && lines[0].starts_with("unknown command "),
+            _ => false,
+        },
+    }
+    if is_unknown {
+        let promoted = promote_image_paths(text, mut t, mut ctx)
+        if promoted != text {
+            return .Engine { text: promoted }
+        }
     }
     match parse_slash(text) {
         .None => return .Engine { text: text.clone() },

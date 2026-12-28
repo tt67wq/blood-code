@@ -2419,3 +2419,28 @@ test "vt t48 /image: empty usage, missing file, non-image leave pending unchange
     }
     }
 }
+
+/// T-48 回归：`/image <path>` 是已知 slash 命令，不能被图片路径提升抢走
+/// （submit_slash_or_text 先判已知命令）。此前实测 /image /tmp/x.png 被
+/// 当普通文本发给模型。
+test "vt t48 submit: /image <path> routes to the slash command, not path promotion" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+    provide { std.sys.Stdio.Capture, std.sys.Process.Test } {
+        let td = std.r#test.TempDir.with_prefix("t48r1")?
+        defer td.close()?
+        let src_img = td.join("shot.png")?
+        std.sys.Fs.write(src_img, t48_png())?
+        let dir = td.join("r1")?
+        let t = slash_turn_for(dir, "sid-t48-r1", "fake-model")?
+        let messages = slash_messages()
+        let ctx = VtContext {}
+        let next = submit_slash_or_text("/image ${src_img}", mut t, mut messages, 128_000, false, mut ctx)?
+        assert next is .Handled
+        // 命令打印了 attached image，pending 挂了 1 张，文本没进 messages
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        assert out.contains("attached image: shot.png")
+        assert ctx.pending_images.len() == 1
+        assert messages.len() == 1
+    }
+    }
+}
