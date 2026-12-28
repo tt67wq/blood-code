@@ -115,6 +115,23 @@ pub fn Log.append_checkpoint(mut l: Log, covers_through_seq: u64, summary: str) 
     l.emit("item", "\"turn\":0,\"type\":\"context_checkpoint\",\"data\":{\"covers_through_seq\":${covers_through_seq},\"summary\":${std.json.encode(summary)}}")?
 }
 
+/// T-65: persisted session title (manual /rename or first auto title).
+/// Last non-empty title frame wins; history rebuild ignores it.
+pub fn Log.append_title(mut l: Log, title: str) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    l.emit("item", "\"turn\":0,\"type\":\"title\",\"data\":{\"text\":${std.json.encode(title)}}")?
+}
+
+/// T-65: newest non-empty title frame ("" when old/silent logs have none).
+pub fn title_of(frames: [Frame]) -> str {
+    let found = ""
+    for f in frames {
+        if f.kind == "item" && f.item_type == "title" && !f.text.is_empty() {
+            found = f.text.clone()
+        }
+    }
+    return found
+}
+
 /// Reopen from already-replayed frames: same seq continuation as
 /// open_existing but without a second file read (T-8 review minor).
 pub fn Log.from_frames(dir: str, frames: [Frame]) -> Log {

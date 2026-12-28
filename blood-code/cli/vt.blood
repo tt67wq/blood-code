@@ -397,7 +397,7 @@ pub fn vt_session(id: str) -> u8
         for f in frames.view_of() {
             if f.turn > last_turn { last_turn = f.turn }
         }
-        Turn { msg: "", settings: settings, home: home, id: sid.clone(), dir: dir.clone(), log: log, turn: last_turn + 1, history: hist }
+        Turn { msg: "", settings: settings, home: home, id: sid.clone(), dir: dir.clone(), log: log, turn: last_turn + 1, history: hist, title: session.title_of(frames.view_of()) }
     }
     let messages = Vec.new<gateway.ChatMessage>()
     messages.push(gateway.ChatMessage { role: "system", content: system_prompt() })
@@ -1059,7 +1059,7 @@ fn pick_hit(arg: str, ids: [str]) -> Option<str> {
 /// 重建、t.log seq 续号、t.turn 续号）。坏日志一行报错不切换；旧日志只读，
 /// 切换后 Log.from_frames 保证后续 append 的 seq 连续。
 fn resume_into(id: str, mut t: Turn, mut messages: Vec<gateway.ChatMessage>, mut ctx: VtContext, mut out: SlashOutcome)
-    needs { std.sys.Fs }
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio }
     fails { std.sys.IoError }
 {
     let dir = resume_dir(t.home, id)
@@ -1100,11 +1100,15 @@ fn resume_into(id: str, mut t: Turn, mut messages: Vec<gateway.ChatMessage>, mut
     t.turn = last_turn + 1
     t.msg = ""
     t.history = hist
+    // T-65: target session's persisted title (if any) replaces the old one
+    let stored_title = session.title_of(frames.view_of())
+    t.title = stored_title.clone()
     // 会话级状态重置（status 报告器去重状态可留，不清）
     ctx.last_prompt_tokens = 0
     ctx.last_reply = ""
     ctx.pending_images.clear()
     ctx.title = ""
+    if !stored_title.is_empty() { set_session_title(stored_title, mut ctx) }
     ctx.resume_pick = .None
     out.line("resumed ${id} (${messages.len()} messages)")
 }
@@ -1264,6 +1268,9 @@ pub fn dispatch_slash(s: Slash, mut t: Turn, mut messages: Vec<gateway.ChatMessa
             t.turn = 1
             t.msg = ""
             t.history.clear()
+            // T-65: new session has no persisted title yet (auto-title next turn)
+            t.title = ""
+            ctx.title = ""
             // T-38: 新会话无实测计数
             ctx.last_prompt_tokens = 0
             // T-39: 新会话没有可复制的回复
@@ -1318,6 +1325,8 @@ pub fn dispatch_slash(s: Slash, mut t: Turn, mut messages: Vec<gateway.ChatMessa
                 out.line("usage: /rename <title>")
                 return out
             }
+            // T-65: persist manual title so resume never auto-overwrites it
+            t.log.append_title(want)?
             set_session_title(want, mut ctx)
             out.line("renamed to \"${want}\"")
             return out
@@ -1517,7 +1526,9 @@ fn vt_run(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, them
     // T-38: 显示口径上下文贯穿整个交互会话（slash 与回合共享）。
     // T-47 fix: 唯一真实运行入口，允许改当前 rex tab 标签。
     // T-64: resume 按历史可见 user 数初始化编号（prefill 1..k，实时续 k+1）
-    let ctx = VtContext { rex_tab: true, theme: theme.clone(), user_count: vt.count_user_msgs(hist_of(t.history.view_of()).view_of()) }
+    let ctx = VtContext { rex_tab: true, theme: theme.clone(), user_count: vt.count_user_msgs(hist_of(t.history.view_of()).view_of()), title: t.title.clone() }
+    // T-65: resume restores the persisted title (and rex tab label) once.
+    if !ctx.title.is_empty() { set_session_title(ctx.title.clone(), mut ctx) }
     if input_mode(entered) == "raw" {
         let code = vt_run_raw(mut t, mut messages, budget, mut ctx)?
         let _ = std.os.term_exit_finish_for(1, 1)
@@ -2139,6 +2150,11 @@ fn vt_turn(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, tex
     // 空文本/仅 slash 推导 None 不改；/rename 已设过则不再自动改）
     if ctx.title.is_empty() {
         if vt.derive_title(text) is .Some(title) {
+            let _ = try {
+                t.log.append_title(title)?
+                true
+            } catch { std.sys.IoError { .. } => false }
+            t.title = title.clone()
             set_session_title(title, mut ctx)
         }
     }
