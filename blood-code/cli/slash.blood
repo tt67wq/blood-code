@@ -26,6 +26,8 @@ pub enum Action {
     Paste,
     /// T-47: 设会话标题并调 rex session rename（空 title 由 dispatch 打用法）
     Rename { title: str },
+    /// T-48: 按路径挂图到待发列表（空 path 由 dispatch 打用法；不立即发消息）
+    Image { path: str },
     /// 退出进程
     Quit,
 }
@@ -87,6 +89,7 @@ pub fn help_lines() -> Vec<str> {
     out.push(help_line("/skills", "list available skills"))
     out.push(help_line("/copy", "copy the last assistant response"))
     out.push(help_line("/paste", "attach a clipboard image to the next message"))
+    out.push(help_line("/image <path>", "attach an image by path"))
     out.push(help_line("/compact", "summarize context into a fresh window"))
     out.push(help_line("/rename <title>", "rename session"))
     out.push(help_line("/quit", "exit the interactive shell"))
@@ -129,6 +132,10 @@ pub fn classify_action(s: Slash) -> Action {
     if s.name == "paste" {
         return Action.Paste
     }
+    // T-48: /image <path>（别名 /img，fx 口径）
+    if s.name == "image" || s.name == "img" {
+        return Action.Image { path: s.payload.clone() }
+    }
     if s.name == "rename" {
         return Action.Rename { title: s.payload.clone() }
     }
@@ -161,6 +168,7 @@ pub fn completable_commands() -> Vec<(str, bool)> {
     out.push(("skills", true))
     out.push(("copy", false))
     out.push(("paste", false))
+    out.push(("image", true))
     out.push(("compact", false))
     out.push(("clear", false))
     out.push(("reset", false))

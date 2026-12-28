@@ -68,7 +68,7 @@ test "slash classify_action help returns the help lines" {
         return
     }
     let want = cli.help_lines()
-    assert want.len() == 13
+    assert want.len() == 14
     assert lines.len() == want.len()
     for i in 0..lines.len() {
         assert lines[i] == want[i]
@@ -109,7 +109,7 @@ test "slash classify_action unknown command yields one guidance line" {
 
 test "slash help_lines lists fx commands in fx order with padded columns" {
     let lines = cli.help_lines()
-    let cmds = ["/help", "/clear", "/new", "/reset", "/resume", "/status", "/effort [level]", "/skills", "/copy", "/paste", "/compact", "/rename <title>", "/quit"]
+    let cmds = ["/help", "/clear", "/new", "/reset", "/resume", "/status", "/effort [level]", "/skills", "/copy", "/paste", "/image <path>", "/compact", "/rename <title>", "/quit"]
     let descs = [
         "show available slash commands",
         "start a fresh conversation while keeping managed processes",
@@ -121,6 +121,7 @@ test "slash help_lines lists fx commands in fx order with padded columns" {
         "list available skills",
         "copy the last assistant response",
         "attach a clipboard image to the next message",
+        "attach an image by path",
         "summarize context into a fresh window",
         "rename session",
         "exit the interactive shell",
@@ -362,3 +363,49 @@ test "slash completable_commands lists rename as has_args and /ren completes wit
     assert cli.complete_count("/res") == 2
 }
 
+// ---- T-48: /image <path> 命令 ----
+
+test "slash classify_action routes image and img alias to Action.Image with payload" {
+    assert cli.classify_action(cli.Slash { name: "image", payload: "/tmp/x.png" }) == cli.Action.Image { path: "/tmp/x.png" }
+    assert cli.classify_action(cli.Slash { name: "img", payload: "/tmp/x.png" }) == cli.Action.Image { path: "/tmp/x.png" }
+    // 空参也走 Image（dispatch 打用法）
+    assert cli.classify_action(cli.Slash { name: "image", payload: "" }) == cli.Action.Image { path: "" }
+}
+
+test "slash help_lines includes image with the fx description" {
+    let lines = cli.help_lines()
+    let hit = false
+    for l in lines.view_of() {
+        if l.starts_with("/image <path>") {
+            hit = true
+            // 命令列宽 15 + 两空格 = 描述从第 17 字节起
+            assert l[17..].clone() == "attach an image by path"
+        }
+    }
+    assert hit
+}
+
+test "slash completable_commands lists image as has_args; /im completes, /img not listed" {
+    let found = false
+    let img_listed = false
+    for (cmd, has_args) in cli.completable_commands().view_of() {
+        if cmd == "image" {
+            found = true
+            assert has_args
+        }
+        if cmd == "img" { img_listed = true }
+    }
+    assert found
+    // completion 只列主名：/img 别名不进清单
+    assert !img_listed
+    assert cli.complete_count("/im") == 1
+    assert cli.complete_command("/im", 0) == "/image "
+    assert cli.complete_count("/ima") == 1
+    assert cli.complete_command("/ima", 0) == "/image "
+    // /img 是别名不是可补全前缀：无命中
+    assert cli.complete_count("/img") == 0
+    assert cli.complete_command("/img", 0) == ""
+    // /i 只命中 image
+    assert cli.complete_count("/i") == 1
+    assert cli.complete_command("/i", 0) == "/image "
+}
