@@ -1,0 +1,114 @@
+namespace cli
+
+// Shared loopback HTTP fixture for engine and VT tests.
+
+/// 一个 SSE 回复：把若干 data 行 + [DONE]（可选）包成 HTTP/1.1 响应体。
+fn sse_reply(lines: [str], with_done: bool) -> str {
+    let b = std.bytes.Bytes.new()
+    b.push_str("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n")
+    for l in lines {
+        b.push_str("data: ")
+        b.push_str(l)
+        b.push_str("\n\n")
+    }
+    if with_done {
+        b.push_str("data: [DONE]\n\n")
+    }
+    return b.to_str() ?? ""
+}
+
+fn delta_chunk(text: str) -> str {
+    return "{\"choices\":[{\"delta\":{\"content\":${std.json.encode(text)}}}]}"
+}
+
+fn tool_chunk(id: str, arguments: str) -> str {
+    return "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"function\":{\"arguments\":${std.json.encode(arguments)},\"name\":\"codemode\"},\"id\":${std.json.encode(id)},\"index\":0,\"type\":\"function\"}]}}]}"
+}
+
+fn finish_chunk() -> str {
+    return "{\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}"
+}
+
+/// 先在父任务完成监听，首个请求不依赖 fork 的调度顺序。
+struct FakeGateway {
+    listener: std.os.Fd,
+    stop: std.tasks.CancelSource,
+    addr: std.sys.SocketAddr,
+}
+
+fn FakeGateway.listen(port: u16) -> FakeGateway needs { std.sys.Net } fails { std.sys.IoError } {
+    let addr = std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f00_0001 }, port: port }
+    let listener = std.sys.Net.listen(addr, std.sys.ListenOptions {})?
+    return FakeGateway { listener: listener, stop: std.tasks.CancelSource.new(), addr: addr }
+}
+
+fn FakeGateway.close(move g: FakeGateway) needs { std.sys.Net } {
+    let FakeGateway { listener, stop, .. } = g
+    stop.close()
+    std.sys.Net.close_quiet(move listener)
+}
+
+/// 少于预期请求时 accept 仍可能阻塞。先取消再唤醒，空连接不计入 served。
+fn FakeGateway.cancel(g: FakeGateway) needs { std.sys.Net, std.tasks.Tasks } {
+    if g.stop.token().is_cancelled() { return }
+    g.stop.cancel()
+    let poke = try { std.sys.Net.connect(g.addr, .None)? } catch { std.sys.IoError { .. } => return }
+    std.sys.Net.close_quiet(move poke)
+}
+
+/// 按请求顺序回放 replies，读满 Content-Length 再回应。
+fn FakeGateway.serve(g: FakeGateway, replies: [str]) -> u64 needs { std.sys.Net, std.tasks.Tasks } fails { std.sys.IoError } {
+    let tok = g.stop.token()
+    defer g.stop.cancel() // 回放已经结束时，父任务无需再唤醒 accept。
+    let served: u64 = 0
+    for reply in replies {
+        if tok.is_cancelled() { return served }
+        let conn = std.sys.Net.accept(g.listener)?
+        defer std.sys.Net.close_quiet(move conn)
+        let buf = std.bytes.Bytes.new()
+        loop {
+            if tok.is_cancelled() { return served }
+            let n = std.sys.Net.recv_upto(conn, mut buf, 65536)?
+            if n == 0 { break () }
+            let s = buf.to_str() ?? ""
+            let .Some(at) = try { .Some(s.find("\r\n\r\n")?) } catch { NotFound {} => .None } else { continue () }
+            let head_end = at + 4
+            let want = content_length(s)
+            if buf.len() >= head_end + want { break () }
+        }
+        std.sys.Net.send(conn, std.bytes.of_str(reply).view_of())?
+        std.sys.Net.shutdown_write(conn)?
+        served += 1
+    }
+    return served
+}
+
+fn content_length(head: str) -> u64 {
+    let lower = head.lower()
+    let .Some(at) = try { .Some(lower.find("content-length:")?) } catch { NotFound {} => .None } else { return 0 }
+    let rest = lower[at + 15..]
+    let .Some(nl) = try { .Some(rest.find("\r\n")?) } catch { NotFound {} => .None } else { return 0 }
+    return std.num.parse_u64(rest[0..nl].trim()) ?? 0
+}
+
+test "fake gateway: accepts the first request before the worker starts and stops before the second" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let mock = FakeGateway.listen(39990)?
+        defer mock.close()
+        // No worker has run yet. Connecting now must not depend on scheduling.
+        let client = std.sys.Net.connect(mock.addr, .None)?
+        defer std.sys.Net.close_quiet(move client)
+        std.sys.Net.send(client, b"POST / HTTP/1.1\r\nContent-Length: 0\r\n\r\n")?
+        let replies = [sse_reply([delta_chunk("first")], true), sse_reply([], true)]
+        scope {
+            let server = fork { mock.serve(replies)? }
+            let buf = std.bytes.Bytes.new()
+            let read = try { std.sys.Net.recv_upto(client, mut buf, 4096)? } catch {
+                std.sys.IoError { .. } => 0u64,
+            }
+            mock.cancel()
+            assert server.join()? == 1
+            assert read > 0
+        }
+    }
+}
