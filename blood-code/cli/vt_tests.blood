@@ -1353,6 +1353,92 @@ test "vt t39 copy: vt_turn stores final_text into ctx.last_reply" {
     }
     }
 }
+
+test "vt path Tab: descend one directory at a time, quote spaces and preserve the draft" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Env.Fixed(std.sys.EnvMap.from([])?) } {
+        std.sys.Fs.make_dir_all("项目 文档")?
+        std.sys.write_text("项目 文档/使用 说明.md", "body")?
+        let ed = vt.Editor.new(80, move vt.Theme.dark())
+        let origin = std.bytes.Bytes.new()
+        let idx: u64 = 0
+        let _ = vt.Editor.feed_bytes(mut ed, std.bytes.of_str("看 @old\n  对照 @项\t").view_of(), 1_000_000)
+        let edits = vt.Editor.take_edits(mut ed)
+        assert edits.len() == 1 && edits[0] == vt.Edit.Complete
+        complete_tab(mut ed, "", mut idx, mut origin)
+        assert vt.Editor.text(ed) == "看 @old\n  对照 @\"项目 文档/"
+        complete_tab(mut ed, "", mut idx, mut origin)
+        assert vt.Editor.text(ed) == "看 @old\n  对照 \"项目 文档/使用 说明.md\" "
+        assert ed.line.history.is_empty() && vt.Editor.take_edits(mut ed).is_empty()
+    }
+}
+
+test "vt path Tab: cycle siblings by prefix, skip non-tokens and missing paths" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Env.Fixed(std.sys.EnvMap.from([])?) } {
+        std.sys.Fs.make_dir_all("src")?
+        std.sys.write_text("src/map.blood", "")?
+        std.sys.write_text("src/main.blood", "")?
+        let ed = vt.Editor.new(80, move vt.Theme.dark())
+        let origin = std.bytes.Bytes.new()
+        let idx: u64 = 0
+        for line in ["@main", "@src/no", "@missing/m", "a@src/m", "读 @src/m 后续", "读 @src/m "] {
+            ed.line.input.set_text(line.clone())
+            complete_tab(mut ed, "", mut idx, mut origin)
+            assert vt.Editor.text(ed) == line
+        }
+        ed.line.input.set_text("读 @src/m")
+        let _ = vt.Editor.feed_bytes(mut ed, b"\x1b[D", 1_000_000)
+        complete_tab(mut ed, "", mut idx, mut origin)
+        assert vt.Editor.text(ed) == "读 @src/m"
+        let _ = vt.Editor.feed_bytes(mut ed, b"\x1b[C", 2_000_000)
+        complete_tab(mut ed, "", mut idx, mut origin)
+        assert vt.Editor.text(ed) == "读 src/main.blood "
+        complete_tab(mut ed, "", mut idx, mut origin)
+        assert vt.Editor.text(ed) == "读 src/map.blood "
+    }
+}
+
+test "vt path Tab: ghost, slash and skills keep priority" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Env.Fixed(std.sys.EnvMap.from([])?) } {
+        std.sys.Fs.make_dir_all("/home/.agents/skills/alpha")?
+        std.sys.write_text("/home/.agents/skills/alpha/SKILL.md", "---\nname: alpha\n---\n")?
+        std.sys.write_text("abc", "")?
+        let ed = vt.Editor.new(80, move vt.Theme.dark())
+        let origin = std.bytes.Bytes.new()
+        let idx: u64 = 0
+        vt.Editor.install_suggestion(mut ed, "读 @a")
+        complete_tab(mut ed, "/home", mut idx, mut origin)
+        assert vt.Editor.text(ed) == "读 @a"
+        ed.line.input.set_text("/skills @a")
+        complete_tab(mut ed, "/home", mut idx, mut origin)
+        assert vt.Editor.text(ed) == "/skills @a"
+        ed.line.input.set_text("/skills al")
+        complete_tab(mut ed, "/home", mut idx, mut origin)
+        assert vt.Editor.text(ed) == "/skills alpha"
+        idx = 0
+        ed.line.input.set_text("/c")
+        complete_tab(mut ed, "/home", mut idx, mut origin)
+        assert vt.Editor.text(ed) == "/copy"
+        complete_tab(mut ed, "/home", mut idx, mut origin)
+        assert vt.Editor.text(ed) == "/compact"
+        // T-51: 多行消息首行的 / 不进入 slash 分派。
+        idx = 0
+        ed.line.input.set_text("/help\n看：@a")
+        complete_tab(mut ed, "/home", mut idx, mut origin)
+        assert vt.Editor.text(ed) == "/help\n看：abc "
+    }
+}
+
+test "vt path Tab: a file name cannot clear the screen, quit or invoke a slash command" {
+    provide { std.sim.SimDisk(), std.sys.SimFs } {
+        std.sys.write_text("bad\x1b[2J", "")?
+        std.sys.write_text("q", "")?
+        std.sys.write_text("/help", "")?
+        assert complete_path("@bad", 0) == ""
+        assert complete_path("@q", 0) == "\"q\" "
+        assert complete_path("@/hel", 0) == "\"/help\" "
+    }
+}
+
 // ---- T-41: Up/Down 输入历史接线（红阶段先行）----
 // raw_edit_loop 提交入库；Up/Down 经 Editor.feed_bytes 的同一解码路径。
 // cooked 无按键事件（终端自带行编辑），历史浏览仅 raw 生效（契约声明）。

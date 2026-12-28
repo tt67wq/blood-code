@@ -1677,6 +1677,81 @@ fn suggest_wanted(ed: view vt.Editor, busy: view BusyKeys, settings: view config
     return should_generate(gate) && ctx.pending_images.len() == 0
 }
 
+/// 只取末尾独立的 @ 路径，返回原文前缀、目录（含末尾 /）和文件名前缀。
+/// 目录含空格时保留打开的双引号，下一次 Tab 可继续补全。
+fn path_fragment(line: str) -> Option<(str, str, str)> {
+    for i in 0..line.len() {
+        if line.byte(i) != '@' { continue }
+        let before = line[0..i]
+        if i > 0 && !img_is_sep(line.byte(i - 1)) && !before.ends_with("：") { continue }
+        if img_token_end(line, i) != line.len() { continue }
+        let raw = line[i + 1..]
+        let path = if raw.starts_with("\"") { raw[1..].clone() } else { img_decode(raw) }
+        let split: u64 = 0
+        for j in 0..path.len() {
+            let b = path.byte(j)
+            if b == '"' || b < 32 { return .None }
+            if b == '/' { split = j + 1 }
+        }
+        return .Some((before.clone(), path[0..split].clone(), path[split..].clone()))
+    }
+    return .None
+}
+
+fn complete_path(line: str, idx: u64) -> str needs { std.sys.Fs } {
+    let .Some((before, dir, prefix)) = path_fragment(line) else { return "" }
+    let base = if dir.is_empty() { "." } else { dir.clone() }
+    let entries = try { std.sys.Fs.list(base)? } catch { std.sys.IoError { .. } => return "" }
+    let hits = Vec.new<str>()
+    let low = std.text.lower(prefix)
+    for e in entries {
+        if !std.text.lower(e.name).starts_with(low) { continue }
+        // 文件名会直接进入终端重绘，跳过控制字符和无法原样引用的名字。
+        if e.name.find_byte_from(0, { b => b < 32 || b == 127 || b == '"' || b == '\\' }) is .Some(_) { continue }
+        hits.push(if e.kind == std.sys.FileKind.Dir { "${e.name}/" } else { e.name.clone() })
+    }
+    if hits.is_empty() { return "" }
+    hits.sort()
+    let path = "${dir}${hits[idx % hits.len()]}"
+    // 去掉 @ 后，行首的绝对路径和 q 不能变成命令。
+    let command = before.trim().is_empty() && (path.starts_with("/") || path == "q")
+    let quote = if command || path.contains(" ") || path.contains("'") { "\"" } else { "" }
+    if path.ends_with("/") { return "${before}@${quote}${path}" }
+    return "${before}${quote}${path}${quote} "
+}
+
+/// 空闲 Tab 只回填输入栏。连续 Tab 用首轮前缀重算候选。
+fn complete_tab(mut ed: vt.Editor, home: str, mut idx: u64, mut origin: std.bytes.Bytes)
+    needs { std.sys.Fs, std.sys.Env }
+{
+    if vt.Editor.accept_suggestion(mut ed) is .Some(sug) {
+        ed.line.input.set_text(sug)
+        idx = 0
+        origin.clear()
+        return
+    }
+    let cur = vt.Editor.text(ed)
+    if idx == 0 {
+        origin.clear()
+        origin.push_str(cur)
+    }
+    let line = origin.to_str() ?? ""
+    let slash = !line.contains("\n") && line.trim_start().starts_with("/")
+    let filled = if slash && skill_arg_prefix(line) is .Some(_) {
+        complete_skill_arg(line, idx, skill_names(home).view_of())
+    } else if slash {
+        complete_command(line, idx)
+    } else if ed.line.input.caret() == cur.len() {
+        complete_path(line, idx)
+    } else {
+        ""
+    }
+    if filled.is_empty() { return }
+    // 目录从新前缀继续，文件与命令仍用原前缀轮换。
+    idx = if filled.ends_with("/") { 0 } else { idx + 1 }
+    ed.line.input.set_text(filled)
+}
+
 /// T-63: 带建议的 raw 输入循环（vt_run_raw 主体）。channel/cancel/job
 /// 会话级常驻一个 scope；提交失败落警告回提示符（主循环无逃逸失败路径，
 /// 线性飞行得以在唯一出口收编）。
@@ -1851,38 +1926,7 @@ fn raw_suggest_loop(mut ed: vt.Editor, mut t: Turn, mut messages: Vec<gateway.Ch
                 .HistPrev => std.sys.Stdio.write_out(redraw_prompt(mut ed, ctx.pending_images.view_of()).view_of()) ?? (),
                 .HistNext => std.sys.Stdio.write_out(redraw_prompt(mut ed, ctx.pending_images.view_of()).view_of()) ?? (),
                 .Complete => {
-                    // T-63: ghost 可见时 Tab 接受建议（填入不提交），优先于 slash 补全
-                    let accepted = vt.Editor.accept_suggestion(mut ed)
-                    if accepted is .Some(sug) {
-                        ed.line.input.set_text(sug)
-                        complete_idx = 0
-                        complete_origin.clear()
-                        std.sys.Stdio.write_out(redraw_prompt(mut ed, ctx.pending_images.view_of()).view_of()) ?? ()
-                        continue
-                    }
-                    let cur = vt.Editor.text(ed)
-                    // 首次 Tab：记下原前缀；后续 Tab 用原前缀重算候选集合
-                    if complete_idx == 0 {
-                        complete_origin.clear()
-                        complete_origin.push_str(cur)
-                    }
-                    let origin = complete_origin.to_str() ?? ""
-                    // T-31: /skills <name> 参数区补 skill 名；否则补命令名
-                    let names = skill_names(t.home)
-                    let arg_filled = complete_skill_arg(origin, complete_idx, names.view_of())
-                    if !arg_filled.is_empty() {
-                        ed.line.input.set_text(arg_filled)
-                        complete_idx = complete_idx + 1
-                    } else {
-                        let n = complete_count(origin)
-                        if n > 0 {
-                            let filled = complete_command(origin, complete_idx % n)
-                            if !filled.is_empty() {
-                                ed.line.input.set_text(filled)
-                                complete_idx = complete_idx + 1
-                            }
-                        }
-                    }
+                    complete_tab(mut ed, t.home, mut complete_idx, mut complete_origin)
                     std.sys.Stdio.write_out(redraw_prompt(mut ed, ctx.pending_images.view_of()).view_of()) ?? ()
                 },
                 .Continue => (),

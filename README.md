@@ -84,13 +84,15 @@ Prompt character: `❯`.
 |---|---|
 | Enter | Send (slash commands only apply on a single line) |
 | Ctrl+J / Shift+Enter | Insert a newline at the cursor (multi-line input) |
-| Tab | Accept the visible prompt suggestion first; otherwise complete slash command names / `/skills` arguments (repeated Tab cycles candidates) |
+| Tab | Accept a visible suggestion first. Otherwise, complete a slash command, a `/skills` argument, or a trailing `@path`. Press again to cycle matches. |
 | Up / Down | Recall input history (raw path) |
 | ESC | Clear input when idle; interrupt the current turn during a turn |
 | Ctrl+C | Interrupt the current turn; quit when idle |
 | Ctrl+D | Quit (EOF; a pending line is submitted first) |
 | Cmd+V | Attach a clipboard image to the pending message list (macOS, kitty keyboard protocol terminals) |
 | `q` | Type `q` on an empty prompt to quit |
+
+Type `@prefix` or `@src/prefix` and press Tab to match names in the current or specified directory only. After `@src/`, Tab continues inside the directory. Selecting a file replaces the `@` fragment with its path, quoted if it contains spaces. Completion never reads the file or sends the prompt.
 
 During a turn, ESC / Ctrl+C only interrupt that turn and return to the prompt; the process does not exit.
 
