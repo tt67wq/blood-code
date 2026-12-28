@@ -144,6 +144,30 @@ fn history_in(dir: str, frames: [session.Frame]) -> Vec<gateway.ChatMessage> {
     return out
 }
 
+/// All resume paths derive their state from the same appendable snapshot.
+struct ResumeState {
+    log: session.Log,
+    history: Vec<gateway.ChatMessage>,
+    turn: u64,
+    title: str,
+}
+
+fn read_resume(dir: str) -> ResumeState
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, session.BadLine }
+{
+    let (log, frames) = session.Log.open_with_frames(dir)?
+    let last_turn = 0u64
+    for f in frames.view_of() {
+        if f.turn > last_turn { last_turn = f.turn }
+    }
+    return ResumeState {
+        log: log, turn: last_turn + 1,
+        history: history_from(dir, frames.view_of()),
+        title: session.title_of(frames.view_of()),
+    }
+}
+
 /// Everything ask_resume() needs before the network call: crc-verified
 /// reopen, prior history, continued turn number, user frame already appended.
 pub fn prepare_resume(id: str, args: [str]) -> Turn
@@ -157,17 +181,12 @@ pub fn prepare_resume(id: str, args: [str]) -> Turn
     if !std.sys.Fs.exists("${dir}/log.jsonl")? {
         fail BadArgs { why: "no such session: ${id}" }
     }
-    // One crc-verified replay feeds history, seq continuation and turn scan
-    // (T-8 review minor: was 3 reads).
-    let (log, frames) = session.Log.open_with_frames(dir)?
-    let hist = history_from(dir, frames.view_of())
-    let last_turn = 0u64
-    for f in frames.view_of() {
-        if f.turn > last_turn { last_turn = f.turn }
+    let state = read_resume(dir)?
+    state.log.append_user(state.turn, msg)?
+    return Turn {
+        msg: msg, settings: settings, home: home, id: id.clone(), dir: dir,
+        log: state.log, turn: state.turn, history: state.history, title: state.title,
     }
-    let turn = last_turn + 1u64
-    log.append_user(turn, msg)?
-    return Turn { msg: msg, settings: settings, home: home, id: id.clone(), dir: dir, log: log, turn: turn, history: hist, title: session.title_of(frames.view_of()) }
 }
 
 /// One row of --list: session id, log mtime (ns), first user text preview.

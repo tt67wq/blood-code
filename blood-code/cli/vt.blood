@@ -390,13 +390,11 @@ pub fn vt_session(id: str) -> u8
         if !std.sys.Fs.exists("${dir}/log.jsonl")? {
             fail BadArgs { why: "no such session: ${sid}" }
         }
-        let (log, frames) = session.Log.open_with_frames(dir)?
-        let hist = history_from(dir, frames.view_of())
-        let last_turn = 0
-        for f in frames.view_of() {
-            if f.turn > last_turn { last_turn = f.turn }
+        let state = read_resume(dir)?
+        Turn {
+            msg: "", settings: settings, home: home, id: sid.clone(), dir: dir.clone(),
+            log: state.log, turn: state.turn, history: state.history, title: state.title,
         }
-        Turn { msg: "", settings: settings, home: home, id: sid.clone(), dir: dir.clone(), log: log, turn: last_turn + 1, history: hist, title: session.title_of(frames.view_of()) }
     }
     let messages = Vec.new<gateway.ChatMessage>()
     messages.push(gateway.ChatMessage { role: "system", content: system_prompt() })
@@ -1062,7 +1060,7 @@ fn resume_into(id: str, mut t: Turn, mut messages: Vec<gateway.ChatMessage>, mut
     fails { std.sys.IoError }
 {
     let dir = resume_dir(t.home, id)
-    let (log, frames) = try { session.Log.open_with_frames(dir)? } catch {
+    let state = try { read_resume(dir)? } catch {
         std.sys.IoError { .. } => {
             out.line("cannot resume ${id}: log unreadable")
             return
@@ -1076,11 +1074,7 @@ fn resume_into(id: str, mut t: Turn, mut messages: Vec<gateway.ChatMessage>, mut
             return
         },
     }
-    let hist = history_from(dir, frames.view_of())
-    let last_turn = 0u64
-    for f in frames.view_of() {
-        if f.turn > last_turn { last_turn = f.turn }
-    }
+    let hist = state.history
     // messages 重建：保留现有 system content（没有则重新 system_prompt 由
     // 调用方保证——messages[0] 恒为 system），再逐条 push 历史（images 已由
     // history_from 按 dir 还原成绝对路径）。
@@ -1094,12 +1088,12 @@ fn resume_into(id: str, mut t: Turn, mut messages: Vec<gateway.ChatMessage>, mut
     }
     t.id = id.clone()
     t.dir = dir
-    t.log = log
-    t.turn = last_turn + 1
+    t.log = state.log
+    t.turn = state.turn
     t.msg = ""
     t.history = hist
     // T-65: target session's persisted title (if any) replaces the old one
-    let stored_title = session.title_of(frames.view_of())
+    let stored_title = state.title
     t.title = stored_title.clone()
     // 会话级状态重置（status 报告器去重状态可留，不清）
     ctx.last_prompt_tokens = 0
