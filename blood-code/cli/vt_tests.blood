@@ -600,7 +600,9 @@ test "vt t27b slash: /new opens a new session log; /resume lists current-path se
             let t = Turn { msg: "", settings: settings, home: home.clone(), id: t0.id, dir: t0.dir, log: t0.log }
             let messages = slash_messages()
             messages.push(gateway.ChatMessage { role: "user", content: "hi" })
-            let out = dispatch_slash(slash_req("/new"), mut t, mut messages, 128_000, mut VtContext {})?
+            let ctx = VtContext { user_count: 1 }
+            let out = dispatch_slash(slash_req("/new"), mut t, mut messages, 128_000, mut ctx)?
+            assert ctx.user_count == 0
             let txt = slash_text(out)
             assert t.id != "old-session"
             assert t.dir == "${sessions_dir(t.home)}/${t.id}"
@@ -616,7 +618,6 @@ test "vt t27b slash: /new opens a new session log; /resume lists current-path se
             assert old_after.len() == before.len()
             // T-49: /new 记录启动 cwd；无参 /resume 列当前路径会话（排除当前）
             assert fresh[0].workspace == "/work/dir"
-            let ctx = VtContext {}
             let out2 = dispatch_slash(slash_req("/resume"), mut t, mut messages, 128_000, mut ctx)?
             let txt2 = slash_text(out2)
             assert txt2.contains("old-session")
@@ -2596,6 +2597,7 @@ test "vt t49 slash: /resume <n> switches in-process; old log untouched, new log 
                 assert t.id == "t49-old"
                 assert t.dir == old_dir
                 assert t.turn == 2
+                assert ctx.user_count == 1
                 // messages 重建：保留现有 system content + 历史 user/assistant
                 assert messages.len() == 3
                 assert messages[0].role == "system" && messages[0].content == "sys"
@@ -2657,7 +2659,7 @@ test "vt t49 slash: /resume <id> exact switch; bad number or id prints one error
             let settings = config.Settings { provider: "magpie", base_url: "http://127.0.0.1:1/v1", model: "fake-model" }
             let t = Turn { msg: "", settings: settings, home: home.clone(), id: "t49-cur", dir: cur_dir.clone(), log: cur_log }
             let messages = slash_messages()
-            let ctx = VtContext {}
+            let ctx = VtContext { user_count: 3 }
             provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("PWD", "/work/dir"), ("HOME", home.clone())])?) } {
                 // 越界编号：一行错误，不切
                 let out1 = dispatch_slash(slash_req("/resume 99"), mut t, mut messages, 128_000, mut ctx)?
@@ -2665,14 +2667,17 @@ test "vt t49 slash: /resume <id> exact switch; bad number or id prints one error
                 assert txt1.contains("no such session: 99")
                 assert out1.lines.len() == 1
                 assert t.id == "t49-cur"
+                assert ctx.user_count == 3
                 // 未知 id：一行错误，不切
                 let out2 = dispatch_slash(slash_req("/resume nope"), mut t, mut messages, 128_000, mut ctx)?
                 assert slash_text(out2).contains("no such session: nope")
                 assert t.id == "t49-cur"
+                assert ctx.user_count == 3
                 // 精确 id：切换
                 let out3 = dispatch_slash(slash_req("/resume t49-old"), mut t, mut messages, 128_000, mut ctx)?
                 assert slash_text(out3).contains("resumed t49-old")
                 assert t.id == "t49-old" && t.dir == old_dir
+                assert ctx.user_count == 1
                 assert messages.len() == 3
             }
         }
@@ -2686,6 +2691,10 @@ test "vt t49 submit: pending pick number switches; other text clears pick and go
             defer td.close()?
             let home = td.join("home")?
             let old_dir = t49_make_session(home.clone(), "t49-old", "/work/dir", "旧问题甲", "旧答复甲")?
+            // 和启动恢复一样，摘要不占号，只计可见的尾段提问。
+            let old_log = session.Log.open_existing(old_dir)?
+            old_log.append_checkpoint(3, "旧摘要")?
+            old_log.append_user(2, "尾段提问")?
             let cur_dir = t49_make_session(home.clone(), "t49-cur", "/work/dir", "当前问题", "当前答复")?
             let cur_log = session.Log.open_existing(cur_dir)?
             let settings = config.Settings { provider: "magpie", base_url: "http://127.0.0.1:1/v1", model: "fake-model" }
@@ -2702,6 +2711,7 @@ test "vt t49 submit: pending pick number switches; other text clears pick and go
                 assert next1 is .Handled
                 assert ctx.resume_pick is .None
                 assert t.id == "t49-old" && t.dir == old_dir
+                assert ctx.user_count == 1
                 let out = std.sys.Stdio.Capture.stdout_text()?
                 assert out.contains("resumed t49-old")
                 // 再建待选，提交其他文本 → 不当选，清待选并当普通文本进引擎
@@ -2739,11 +2749,12 @@ test "vt t49 slash: /resume with a corrupt target log prints one error and keeps
             let settings = config.Settings { provider: "magpie", base_url: "http://127.0.0.1:1/v1", model: "fake-model" }
             let t = Turn { msg: "", settings: settings, home: home.clone(), id: "t49-cur", dir: cur_dir, log: cur_log }
             let messages = slash_messages()
-            let ctx = VtContext {}
+            let ctx = VtContext { user_count: 1 }
             provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("PWD", "/work/dir"), ("HOME", home.clone())])?) } {
                 let out = dispatch_slash(slash_req("/resume t49-old"), mut t, mut messages, 128_000, mut ctx)?
                 let txt = slash_text(out)
                 assert txt.contains("cannot resume t49-old")
+                assert ctx.user_count == 1
                 assert out.lines.len() == 1
                 assert t.id == "t49-cur"
                 assert messages.len() == 1
