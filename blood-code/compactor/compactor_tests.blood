@@ -125,6 +125,20 @@ test "summarize_prompt asks in Chinese and carries every message" {
     assert p.contains("tool")
 }
 
+test "summarize_prompt pairs tool results and carries forward previous decisions" {
+    let messages = [
+        summary_message("使用 src/main.blood"),
+        assistant_calls("[\"call-7\"]"),
+        tool_result("call-7", "check passed"),
+    ]
+    let prompt = summarize_prompt(messages[..])
+    assert prompt.contains("任务目标") && prompt.contains("未完成事项")
+    assert prompt.contains("已定决策") && prompt.contains("关键错误与修复")
+    assert prompt.contains("src/main.blood")
+    assert prompt.contains("tool_call_id: call-7")
+    assert prompt.contains("check passed")
+}
+
 /// Project the recorded session fixture into gateway chat messages.
 fn fixture_messages() -> Vec<gateway.ChatMessage> needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let home = std.sys.Env.var("HOME") ?? "/Users/admin"
