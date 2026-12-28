@@ -1104,6 +1104,7 @@ fn resume_into(id: str, mut t: Turn, mut messages: Vec<gateway.ChatMessage>, mut
     let stored_title = session.title_of(frames.view_of())
     t.title = stored_title.clone()
     // 会话级状态重置（status 报告器去重状态可留，不清）
+    t.reset_seq = 0
     ctx.last_prompt_tokens = 0
     ctx.last_reply = ""
     ctx.pending_images.clear()
@@ -1246,6 +1247,8 @@ pub fn dispatch_slash(s: Slash, mut t: Turn, mut messages: Vec<gateway.ChatMessa
         },
         .Reset => {
             reset_messages(mut messages)
+            // 不写重置帧。下次压缩只匹配此后追加的消息。
+            t.reset_seq = t.log.seq_now()
             // T-38: 历史已清空，旧实测计数不再代表当前上下文
             ctx.last_prompt_tokens = 0
             // T-39: 旧回复不再属于当前上下文
@@ -1265,6 +1268,7 @@ pub fn dispatch_slash(s: Slash, mut t: Turn, mut messages: Vec<gateway.ChatMessa
             t.id = nid.clone()
             t.dir = dir
             t.log = log
+            t.reset_seq = 0
             t.turn = 1
             t.msg = ""
             t.history.clear()

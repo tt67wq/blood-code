@@ -970,6 +970,89 @@ test "vt t36 compact: checkpoint covers_through_seq stays > 0 after a skill enab
     }
 }
 
+test "vt reset compact: match the skill after reset and replay only the new summary and tail" {
+    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, http.LiteralLookup, std.tasks.PoolTasks } {
+        let t = slash_turn_for(resume_dir("/home", "old"), "old", "fake-model")?
+        t.log.append_user(1, "first")?
+        t.log.append_assistant(1, "reply")?
+        t.log.append_user(2, "second")?
+        t.log.append_checkpoint(3, "old summary")?
+        t.log.append_assistant(2, "")?
+        t.turn = 3
+        let path = "${t.dir}/log.jsonl"
+        let messages = slash_messages()
+        for m in history(path)?.view_of() { messages.push(m.clone()) }
+        let ctx = VtContext {}
+        let before = std.sys.Fs.read_text(path)?
+        let _ = dispatch_slash(slash_req("/reset"), mut t, mut messages, 200, mut ctx)?
+        assert messages.len() == 1
+        assert std.sys.Fs.read_text(path)? == before
+        // 没有新 checkpoint 时重启仍读到旧摘要、尾问和空回复。
+        let prior = history(path)?
+        assert prior.len() == 3
+        assert prior[0].content == compactor.summary_message("old summary").content
+        assert prior[1].content == "second" && prior[2].content.is_empty()
+
+        let skdir = "/home/.claude/skills/alpha"
+        std.sys.Fs.make_dir_all(skdir)?
+        std.sys.write_text("${skdir}/SKILL.md", std.text.repeat("long skill rules ", 80))?
+        let _ = dispatch_slash(slash_req("/skills alpha"), mut t, mut messages, 200, mut ctx)?
+        assert messages.len() == 2 && messages[1].content.contains("skill_content")
+        t.log.append_user(t.turn, "tail")?
+        messages.push(gateway.ChatMessage { role: "user", content: "tail" })
+        let frames = session.replay(path)?
+        // 此时重启没有 /reset 下界，旧摘要和空回复也参与配对，终点应相同。
+        let resumed = slash_messages()
+        for m in history_from(t.dir, frames.view_of()).view_of() { resumed.push(m.clone()) }
+        let control = compactor.plan(resumed.view_of(), 200)
+        assert covered_seq(frames.view_of(), resumed.view_of(), control.summarize_through) == 7
+
+        let p = compactor.plan(messages.view_of(), 200)
+        assert p.summarize_through == 2
+        let covers = covered_seq(frames.view_of(), messages.view_of(), p.summarize_through, t.reset_seq)
+        t.log.append_checkpoint(covers, "new summary")?
+        let hist = history(path)?
+        assert hist.len() == 2
+        assert covers == 7
+        assert hist[0].content == compactor.summary_message("new summary").content
+        assert hist[1].content == "tail"
+
+        // 再次压缩时新摘要沿用覆盖点，尾问在 checkpoint 之前，仍可继续匹配。
+        let next = session.replay(path)?
+        let compacted = compact_messages(messages.view_of(), p, "new summary")
+        assert covered_seq(next.view_of(), compacted.view_of(), 2, t.reset_seq) == 7
+        assert covered_seq(next.view_of(), compacted.view_of(), 3, t.reset_seq) == 8
+    }
+}
+
+test "vt reset compact: identical user text in an uncompacted log belongs to the active session" {
+    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, http.LiteralLookup, std.tasks.PoolTasks } {
+        std.sim.EnvCtrl.set("PWD", "/ws")
+        let t = slash_turn_for(resume_dir("/home", "old"), "old", "fake-model")?
+        t.log.append_user(1, "repeat")?
+        t.log.append_assistant(1, "reply")?
+        let messages = slash_messages()
+        let ctx = VtContext {}
+        let _ = dispatch_slash(slash_req("/reset"), mut t, mut messages, 200, mut ctx)?
+        t.log.append_user(2, "repeat")?
+        messages.push(gateway.ChatMessage { role: "user", content: "repeat" })
+        let frames = session.replay("${t.dir}/log.jsonl")?
+        assert covered_seq(frames.view_of(), messages.view_of(), 2, t.reset_seq) == 4
+
+        // 旧日志可能已经写过 covers=0 的摘要。切回时仍按原覆盖范围重放。
+        t.log.append_checkpoint(0, "legacy")?
+        let _ = dispatch_slash(slash_req("/new"), mut t, mut messages, 200, mut ctx)?
+        assert t.id != "old" && t.reset_seq == 0
+        let _ = dispatch_slash(slash_req("/reset"), mut t, mut messages, 200, mut ctx)?
+        let _ = dispatch_slash(slash_req("/resume old"), mut t, mut messages, 200, mut ctx)?
+        assert t.id == "old" && messages.len() == 5
+        assert messages[1].content == compactor.summary_message("legacy").content
+        let legacy = session.replay("${t.dir}/log.jsonl")?
+        assert covered_seq(legacy.view_of(), messages.view_of(), 2, t.reset_seq) == 0
+        assert covered_seq(legacy.view_of(), messages.view_of(), 3, t.reset_seq) == 2
+    }
+}
+
 test "vt t36 resume: history_from replays the skill user message exactly once, in order" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
       provide { std.sys.Stdio.Capture } {
