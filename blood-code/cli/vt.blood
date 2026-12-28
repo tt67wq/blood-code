@@ -1350,6 +1350,27 @@ fn run_editor(path: str) -> bool needs { std.sys.Env, std.sys.Process } {
     return ok
 }
 
+/// T-53: busy 回合收尾 type-ahead 按批循环喂回同一编辑器——连续多个 busy
+/// 回合各自的 ahead 都不丢（多层消费；T-26 语义不变：按 busy 解码，中断键
+/// 出 quit_pending，绝不产生 Quit/Submit）。某批含中断键 → 丢弃该批及其后
+/// （恢复该批喂入前文本），返回 true；调用方重绘回提示符。
+fn consume_ahead(mut ed: vt.Editor, layers: [std.bytes.Bytes]) -> bool {
+    ed.busy = true
+    let residual = for bs in layers {
+        // 批前快照：该批被中断时整批丢弃（输入回到批前形态）
+        let before = ed.line.input.text()
+        let _ = vt.Editor.feed_bytes(mut ed, bs.view_of(), std.perf.now_ns())
+        if ed.line.quit_pending {
+            ed.line.input.set_text(before)
+            break true
+        }
+    } else { false }
+    ed.line.quit_pending = false
+    ed.busy = false
+    let _ = vt.Editor.take_edits(mut ed)
+    return residual
+}
+
 /// T-52: 取走 ctx.prefill 设进输入编辑器（set_text 光标在末尾；不自动提交，
 /// Enter 才提交）。无 prefill 不动输入。raw 循环 .Handled 后单点调用。
 fn apply_prefill(mut ed: vt.Editor, mut ctx: VtContext) {
@@ -1489,7 +1510,12 @@ fn redraw_prompt(ed: view vt.Editor, images: [str]) -> std.bytes.Bytes {
 }
 
 /// raw 自绘主循环：enter_seq → 编辑/回合共用一个 Editor（type-ahead 字节
-/// 不丢：回合泵收集的 ahead 喂回同一解码器）→ leave_seq。
+/// 不丢：回合泵收集的 ahead 经 consume_ahead 多批喂回同一解码器）→ leave_seq。
+/// T-53 镜像声明：与 raw_edit_loop（Capture 测试面）是两份相似循环，T-17
+/// review 结论保持不合并（I/O 层不同：此处 term_poll+Libc.read 真终端，
+/// 彼处 Stdio.read_in 可注入）。共享行为须两处同步：T-51 submit_clear_seq
+/// 清块两处一致；差异（有意）：本面跑 slash 分派 / /editor prefill /
+/// 图片占位 / 回合引擎，raw_edit_loop 无 Turn/ctx 只回调 on_submit。
 fn vt_run_raw(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, mut ctx: VtContext) -> u8
     needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, std.sys.Random, lua.LuaC, std.Unsafe, std.mem.Arena, std.os.Libc, std.tasks.Tasks, std.sys.ProcSys  }
     fails { std.sys.IoError, std.Malformed }
@@ -1562,16 +1588,10 @@ fn vt_run_raw(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, 
                                         // 打断即收尾：不把 type-ahead 当新回合提交
                                         let _ = std.mem.replace(mut busy.ahead, std.bytes.Bytes.new())
                                     } else if busy.ahead.len() > 0 {
-                                        // type-ahead 喂回同一编辑器（不丢字节，语义沿 T-16）。
-                                        // T-26: 这是回合残留，按 busy 语义解码——中断键出
-                                        // quit_pending，不会变成 Quit 退出或 Submit 新回合。
-                                        ed.busy = true
+                                        // T-53: type-ahead 走 consume_ahead 多批消费（不丢字节，
+                                        // T-26 语义不变：busy 解码，中断批丢弃该批及其后）。
                                         let ahead = std.mem.replace(mut busy.ahead, std.bytes.Bytes.new())
-                                        let _ = vt.Editor.feed_bytes(mut ed, ahead.view_of(), std.perf.now_ns())
-                                        let residual_quit = ed.line.quit_pending
-                                        ed.line.quit_pending = false
-                                        ed.busy = false
-                                        let _ = vt.Editor.take_edits(mut ed)
+                                        let residual_quit = consume_ahead(mut ed, [ahead])
                                         if residual_quit {
                                             // 用户在回合收尾瞬间又按了中断键：丢弃残留输入，回提示符
                                             std.sys.Stdio.write_out(redraw_prompt(ed, ctx.pending_images.view_of()).view_of())?
@@ -1912,8 +1932,12 @@ priv fn raw_loop(on_submit: str -> (), now_ns: u64) -> u8 needs { std.sys.Stdio,
     return code
 }
 
-/// 编辑循环本体（enter/leave 序列外置；vt_run 真路径同款复用）。
+/// 编辑循环本体（enter/leave 序列外置）。
 /// 返回值：0 正常退出（q/Ctrl+C/Ctrl+D/EOF）。
+/// T-53 镜像声明：vt_run_raw（真终端面）的 Capture 镜像，T-17 review 结论
+/// 保持两份不合并。共享行为须两处同步（T-51 submit_clear_seq 已一致）；
+/// 差异（有意）：本面无 Turn/home/ctx——不跑 slash 分派、/editor prefill、
+/// 图片占位与回合引擎，提交只回调 on_submit；补全只补命令名。
 priv fn raw_edit_loop(mut ed: vt.Editor, on_submit: str -> (), now_ns: u64) -> u8 needs { std.sys.Stdio, std.os.Libc } fails { std.sys.IoError } {
     std.sys.Stdio.write_out(vt.Editor.redraw(ed).view_of())?
     let injected = now_ns != 0
