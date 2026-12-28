@@ -122,6 +122,13 @@ bug（closed）：ISSUE-2 resume 回放历史时 Markdown 渲染丢失（T-45 �
 
 - [x] T-64 用户消息一眼定位（✅ 合并 768ce37，473 测试绿；PTY rail/you #N/OSC133 验证通过；Rex 动作待用户开 Remote Control 后实测跳转）：① 用户消息每物理行左侧 cyan 色条 `▌` + 反色 ` you #N ` 徽标（多行/折行续行都有条）；③ 编号从 1 递增、resume 续号；② 首行发 OSC 133 A/B（BEL）让 Rex/Ghostty `client.prompt.next/previous` 在自己的消息间跳（不发 1337 SetMark）；plain 零 SGR 保留结构字符与 OSC 133
 
+- [ ] session slim（参考 fx `fx session slim <id>`，ISSUE-77 plan A；待排期，未派发）：
+      **把已压缩的会话瘦身成新会话**（生成新 id；源会话不动、仍可正常 resume/删除）；只保留最新 `context_checkpoint` 的摘要 + 该 checkpoint `covers_through_seq` 之后的尾段帧，旧前缀帧全部丢弃。
+      参考 fx：`src/core/session_manager/session.zig`（openSlim / findSlimPoint / findSlimTurnStart / slimWriteLine / blob 闭包硬链接）、`api.zig`（Manager.openSlim）、`session/session_adapter.zig`（slim + 磁盘大小统计）、`cli/cli_surface.zig`（runSessionSlim）、`output_contracts.zig`（SessionSlimSnapshot）。fx 入口为 `fx session slim <id> [--json]`，输出 `copied/history_turns/size_bytes/resume`；无 compacted → `NoCompaction` 报错，不产生文件。
+      适配 blood-code（差异：无 turn_started/child/settings-blob/codemode_store，无压缩后自动 slim）：① 切点 = 日志最新 `context_checkpoint`（记其 `covers_through_seq=C`、summary）；② 新 log = `session_created`（新 id、原 workspace）+ 最新 checkpoint（重发时 `covers_through_seq=0` 表示摘要照用、尾段按序重放）+ 原 seq > C 且非 checkpoint 的帧按原顺序重编号（保留原 `turn`，下一轮 turn = max+1）；③ 只复制被保留帧引用的 `images/*` 侧文件（未引用丢）；缺失引用/坏 CRC → 报错不发布；④ 新会话先写临时目录再原子改名，失败零残留；副本 CRC 全有效、`--list` 可见、`--resume` 后历史与源 `summary + 尾段` 一致且可继续对话；⑤ CLI 入口按现有 flag 风格立契约（建议 `blood-code --slim <id>`，输出 copied / history_turns / size_bytes -> / resume 三到四行；不做 fx 的 --json）；无 checkpoint → 非零退出并提示先 `/compact`，零残留。
+      测试点：有 checkpoint 的会话 slim 后源字节 < 新字节、源不变且可 resume、副本 `history_from` 与源等价（含工具轮/多代 checkpoint 只取最新）、resume 续聊 turn 号接续；无 checkpoint 拒绝且零残留；被保留图片复制、未引用图片不复制；坏日志/缺失摘要/缺失图片拒绝不发布；`--list` 含新 id；源 `--resume` 不受影响。
+      非目标：不自动删源（节省 SSD 再配合 JSONL 治理/手动删旧）；不替代压缩策略（A-D 仍是压缩本身升级）。
+
 上下文压缩升级（借鉴 billion-context 机制；待排期，未派发；不改 80% 触发与 40% 保留口径 ≈ 51K ≈ 其 ~50K 工作区）：
 - [ ] A（P0，小）摘要质量：`summarize_prompt` 结构化模板（任务目标/已定决策/关键事实与路径/未完成事项/关键错误与修复；保留精确标识符与路径）+ 摘要长度上限（参考其摘要中位数 185 token）；首条 user 消息固定保留不压进摘要。落点 `compactor/main.blood:73,115`、`cli/engine.blood:368`
 - [ ] B（P0，中）大工具结果外置（CCR 思路）：单个 tool 结果 > 12–16KB → 全文写会话 blob 文件，tool 消息只留头部预览 + 文件路径；模型需要细节用已有 `read_file`/`run_command` 读回。日志原始帧保留全文供审计；发请求与 resume 重建走同一截断替换，避免 resume 后重新变大
