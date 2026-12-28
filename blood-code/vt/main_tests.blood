@@ -171,7 +171,8 @@ test "vt: prefill_lines prints summary + user/assistant rows, skips tools" {
     assert joined.contains("第三答")
     assert rows.len() == 3
     assert rows[0].text == "\u{1b}[38;5;245m· [conversation summary] 前两轮要点\u{1b}[0m\n"
-    assert rows[1].text == "\u{1b}[1;36myou:\u{1b}[0m 第三问\n"
+    // T-64: user 行 = OSC133 A + rail + 反色 you #N + OSC133 B + 正文
+    assert rows[1].text == "\u{1b}]133;A\u{7}\u{1b}[36m▌\u{1b}[0m \u{1b}[1;7;36m you #1 \u{1b}[0m\u{1b}]133;B\u{7}第三问\n"
     assert rows[2].text == "\u{1b}[38;5;245mblood-code:\u{1b}[0m 第三答\n"
     assert !joined.contains("工具结果不上屏")
     // 空 assistant（tool_calls 帧）不成行
@@ -200,13 +201,13 @@ test "vt t45: prefill renders assistant markdown (heading/bold/inline code/fence
 
 test "vt t45: user_line cyan bold prefix shared by realtime and prefill; style consts" {
     let th = Theme.dark()
-    assert user_line("hi", th) == "\u{1b}[1;36myou:\u{1b}[0m hi\n"
-    assert th.s_you == "\u{1b}[1;36myou:\u{1b}[0m "
+    // T-64: OSC133 A + rail + 反色 you #N 徽标 + OSC133 B + 正文
+    assert user_line("hi", 1, th) == "\u{1b}]133;A\u{7}\u{1b}[36m▌\u{1b}[0m \u{1b}[1;7;36m you #1 \u{1b}[0m\u{1b}]133;B\u{7}hi\n"
     assert th.s_md == "\u{1b}[38;5;245mblood-code:\u{1b}[0m "
     // prefill 与实时 user 行同一形式
     let rows = prefill_lines([HistMsg { role: "user", content: "hi" }], Theme.dark())
     assert rows.len() == 1
-    assert rows[0].text == user_line("hi", Theme.dark())
+    assert rows[0].text == user_line("hi", 1, Theme.dark())
 }
 
 fn rows_to_texts(rows: [Line]) -> Vec<str> {
@@ -1180,7 +1181,7 @@ test "vt t60: plain theme renders no SGR anywhere (markdown/card/status/prefix)"
     assert warn[0].err
     // 状态行/前缀/spinner/思考
     assert !has_sgr(status_line(154914, 128000, 1000000, p))
-    assert !has_sgr(user_line("hi", p))
+    assert !has_sgr(user_line("hi", 1, p))
     assert !has_sgr(spinner_line(0, 400_000_000, p))
     let tv = ThinkingView.new(p.clone())
     let tf = join_lines(tv.feed("a\nb\nc\nd\n").view_of())
@@ -1257,6 +1258,42 @@ test "vt t60: strip_osc11_reply removes reply bytes, keeps user type-ahead in or
     // 无回复原样
     let plain = std.bytes.of_str("xyz")
     assert (strip_osc11_reply(plain.view_of()).to_str() ?? "") == "xyz"
+}
+
+/// T-64: 去掉 ESC 序列（CSI 到终结字节；OSC 到 BEL/ST）后的纯文本。
+fn strip_esc(s: str) -> str {
+    let out = ""
+    let n = s.len()
+    let i: u64 = 0
+    while i < n {
+        if s.byte(i) == 27 && i + 1 < n {
+            let nx = s.byte(i + 1)
+            if nx == 91 {
+                let j = i + 2
+                while j < n && (s.byte(j) < 0x40 || s.byte(j) > 0x7e) { j += 1 }
+                i = if j < n { j + 1 } else { n }
+                continue
+            }
+            if nx == 93 {
+                let j = i + 2
+                while j < n {
+                    if s.byte(j) == 7 { j += 1
+                        break }
+                    if s.byte(j) == 27 && j + 1 < n && s.byte(j + 1) == 92 { j += 2
+                        break }
+                    j += 1
+                }
+                i = j
+                continue
+            }
+            i += 2
+            continue
+        }
+        let d = std.text.decode_char(s, i)
+        out.push(s[i..i + d.len])
+        i += d.len
+    }
+    return out
 }
 
 fn has_sgr(s: str) -> bool {
@@ -1374,4 +1411,116 @@ test "vt t63: ghost clips to usable-2 display width, no wrap" {
     assert seq.contains("继续吧汉\u{1b}[0m")
     assert !seq.contains("字")
     assert ed.geom == .Some(BlockGeom { caret_row: 0, caret_col: 4, total: 1 })
+}
+
+// ---- T-64: user 消息一眼定位（rail + 反色 you #N + OSC 133）红阶段 ----
+
+test "vt t64: user_line first line = OSC133 A + rail + reversed chip you #N + OSC133 B + text" {
+    let th = Theme.dark()
+    let line = user_line("你好", 3, th)
+    let want = "\u{1b}]133;A\u{7}${th.rail}▌${th.reset} ${th.chip} you #3 ${th.reset}\u{1b}]133;B\u{7}你好\n"
+    assert line == want
+    // 不发 OSC 1337 SetMark
+    assert !line.contains("]1337")
+}
+
+test "vt t64: theme rail/chip slots (dark/light same chip; plain empty)" {
+    let d = Theme.dark()
+    let l = Theme.light()
+    let p = Theme.plain()
+    assert d.rail == "\u{1b}[36m"
+    assert d.chip == "\u{1b}[1;7;36m"
+    assert l.rail == "\u{1b}[36m"
+    assert l.chip == "\u{1b}[1;7;36m"
+    assert p.rail == "" && p.chip == ""
+}
+
+test "vt t64: plain user_line keeps rail/chip structure + OSC133, zero SGR" {
+    let p = Theme.plain()
+    let line = user_line("hi", 2, p)
+    assert !has_sgr(line)
+    assert line.contains("▌")
+    assert line.contains(" you #2 ")
+    assert line.contains("\u{1b}]133;A\u{7}")
+    assert line.contains("\u{1b}]133;B\u{7}")
+}
+
+test "vt t64: wrap_user long CJK — every physical row starts with rail, right margin kept, no lost chars" {
+    let th = Theme.dark()
+    // cols=20 → usable=16；首行 chip " you #1 " 占 9 列（内容列），rail 2 列另计
+    let text = std.text.repeat("汉", 20)
+    let rows = wrap_user(user_line(text, 1, th), 1, 20, th)
+    assert rows.len() > 1
+    let texts = Vec.new<str>()
+    for r in rows.view_of() { texts.push(r.clone()) }
+    let joined = std.text.join(texts, "")
+    // 无丢字：20 个汉字都在
+    let han_count = joined.split("汉").len() - 1
+    assert han_count == 20
+    // 每物理行行首 rail（▌ 只染自身，内容 col2 起）；首行 OSC A 在 rail 前
+    let idx: u64 = 0
+    for r in rows.view_of() {
+        let head = if idx == 0 { "\u{1b}]133;A\u{7}${th.rail}▌${th.reset} " } else { "${th.rail}▌${th.reset} " }
+        assert r.starts_with(head)
+        assert r.ends_with("\n")
+        idx += 1
+    }
+    // 右缘留白：每行可见宽 <= cols - RIGHT
+    for r in rows.view_of() {
+        assert std.text.str_width(strip_esc(r)) <= 18
+    }
+}
+
+test "vt t64: wrap_user multiline input — each embedded-newline row gets rail" {
+    let th = Theme.dark()
+    let rows = wrap_user(user_line("甲\n乙", 1, th), 1, 80, th)
+    assert rows.len() == 2
+    assert rows[0].starts_with("\u{1b}]133;A\u{7}${th.rail}▌${th.reset} ")
+    assert rows[1].starts_with("${th.rail}▌${th.reset} ")
+    assert rows[1].contains("乙")
+    // OSC133 只在首行
+    assert rows[0].contains("]133;A") && rows[0].contains("]133;B")
+    assert !rows[1].contains("]133;")
+}
+
+test "vt t64: wrap_user OSC133 zero-width — not counted in wrap width, survives wrap path" {
+    let th = Theme.dark()
+    // cols=20 usable=16：首行 chip 9 列 + 3 个汉字(6) = 15 恰好一行
+    let text = std.text.repeat("汉", 3)
+    let rows = wrap_user(user_line(text, 1, th), 1, 20, th)
+    assert rows.len() == 1
+    assert rows[0].contains("\u{1b}]133;A\u{7}")
+    assert rows[0].contains("\u{1b}]133;B\u{7}")
+}
+
+test "vt t64: prefill numbers user rows 1..k, skips summary and empty; assistant rows no rail" {
+    let hist = [
+        HistMsg { role: "user", content: "[conversation summary]\n要点" },
+        HistMsg { role: "user", content: "" },
+        HistMsg { role: "user", content: "第一问" },
+        HistMsg { role: "assistant", content: "第一答" },
+        HistMsg { role: "user", content: "第二问" },
+    ]
+    let rows = prefill_lines(hist, Theme.dark())
+    // summary + 2 user + 1 assistant = 4 行
+    assert rows.len() == 4
+    assert rows[1].user == 1
+    assert rows[1].text.contains(" you #1 ")
+    assert rows[1].text.contains("]133;A")
+    assert rows[3].user == 2
+    assert rows[3].text.contains(" you #2 ")
+    // assistant 行不带 user 标记
+    assert rows[2].user == 0
+    assert !rows[2].text.contains("▌")
+}
+
+test "vt t64: count_user_msgs skips summary and empty content" {
+    let hist = [
+        HistMsg { role: "user", content: "[conversation summary]\n要点" },
+        HistMsg { role: "user", content: "" },
+        HistMsg { role: "user", content: "一" },
+        HistMsg { role: "assistant", content: "答" },
+        HistMsg { role: "user", content: "二" },
+    ]
+    assert count_user_msgs(hist) == 2
 }
