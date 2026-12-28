@@ -264,6 +264,60 @@ test "compact_messages keeps system first, summary second, tail verbatim" {
     assert compacted[compacted.len() - 1].content == "最新问题"
 }
 
+test "compact_messages keeps retained images and a complete tool round" {
+    let messages = Vec.new<gateway.ChatMessage>()
+    messages.push(gateway.ChatMessage { role: "system", content: "sys" })
+    messages.push(gateway.ChatMessage { role: "user", content: "summarized prefix" })
+    messages.push(gateway.ChatMessage { role: "assistant", content: "", tool_calls_json: "[{\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"codemode\",\"arguments\":\"{}\"}}]" })
+    messages.push(gateway.ChatMessage { role: "tool", content: "tool result", tool_call_id: "call_1" })
+    let images = Vec.new<str>()
+    images.push("/session/images/1.png")
+    messages.push(gateway.ChatMessage { role: "user", content: "image tail", images: images })
+    let p = compactor.Plan { keep_from: 2, summarize_through: 2 }
+
+    let compacted = cli.compact_messages(messages.view_of(), p, "prefix summary")
+    assert compacted.len() == 5
+    assert compacted[2].tool_calls_json == messages[2].tool_calls_json
+    assert compacted[3].tool_call_id == "call_1"
+    assert compacted[3].content == "tool result"
+    assert compacted[4].images.len() == 1
+    assert compacted[4].images[0] == "/session/images/1.png"
+    assert !compacted[1].content.contains("/session/images/1.png")
+}
+
+test "prepare_resume restores images and tool round for multipart request" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sim.SimClockStore(), std.sim.SimClock, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home")])?) } {
+        std.sys.Fs.make_dir_all("/home/.blood-code/sessions/v2/ridimg/images")?
+        std.sys.write_text("/home/.blood-code/settings.json",
+            "{\"provider\":\"fake\",\"providers\":{\"fake\":{\"base_url\":\"http://127.0.0.1:3425/v1\"}},\"models\":{\"fake\":\"fake-model\"}}")?
+        std.sys.Fs.write("/home/.blood-code/sessions/v2/ridimg/images/1.png", [137, 80, 78, 71, 13, 10, 26, 10])?
+        let dir = "/home/.blood-code/sessions/v2/ridimg"
+        let log = session.Log.create(dir, "ridimg", "/ws")?
+        let rel = ["images/1.png"]
+        log.append_user_images(1, "image question", rel)?
+        let calls = "[{\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"codemode\",\"arguments\":\"{}\"}}]"
+        log.append_assistant_tools(1, calls)?
+        log.append_tool_result(1, "call_1", "tool result")?
+        log.append_assistant(1, "answer")?
+
+        let t = cli.prepare_resume("ridimg", ["next question"])?
+        assert t.history.len() == 4
+        assert t.history[0].images.len() == 1
+        assert t.history[0].images[0] == "${dir}/images/1.png"
+        assert t.history[1].tool_calls_json == calls
+        assert t.history[2].role == "tool" && t.history[2].tool_call_id == "call_1"
+
+        let messages = messages_with_history("system", t.history.view_of())
+        assert messages[1].images.len() == 1
+        assert messages[2].tool_calls_json == calls
+        assert messages[3].role == "tool" && messages[3].tool_call_id == "call_1"
+        let body = gateway.request_body("m", messages.view_of())?
+        assert body.contains("data:image/png;base64,iVBORw0KGgo=")
+        assert body.contains("\"tool_calls\":${calls}")
+        assert body.contains("\"tool_call_id\":\"call_1\"")
+    }
+}
+
 test "round_status: 16 rounds without final text exits 1" {
     // hit_limit dominates: even a DONE stream without final text exits 1
     assert cli.round_status(true, true) == 1

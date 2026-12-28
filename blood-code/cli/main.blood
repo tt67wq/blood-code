@@ -62,6 +62,16 @@ pub struct Turn {
     pub title: str = "",
 }
 
+/// Build the request history shared by one-shot --resume and VT startup.
+fn messages_with_history(system: str, history: [gateway.ChatMessage]) -> Vec<gateway.ChatMessage> {
+    let messages = Vec.new<gateway.ChatMessage>()
+    messages.push(gateway.ChatMessage { role: "system", content: system.clone() })
+    for m in history {
+        messages.push(m.clone())
+    }
+    return messages
+}
+
 pub fn prepare_turn(args: [str]) -> Turn
     needs { std.sys.Fs, std.sys.Env, std.sys.Clock }
     fails { NoMessage, config.MissingSettings, config.BadSettings, std.sys.IoError, std.Malformed, std.json.Bad }
@@ -101,11 +111,7 @@ pub fn ask_resume(id: str, args: [str]) -> u8
     fails { NoMessage, BadArgs, config.MissingSettings, config.BadSettings, std.sys.IoError, std.Malformed, std.json.Bad, http.ClientError, session.BadLine }
 {
     let t = prepare_resume(id, args)?
-    let messages = Vec.new<gateway.ChatMessage>()
-    messages.push(gateway.ChatMessage { role: "system", content: system_prompt() })
-    for m in t.history.view_of() {
-        messages.push(gateway.ChatMessage { role: m.role.clone(), content: m.content.clone(), tool_calls_json: m.tool_calls_json.clone(), tool_call_id: m.tool_call_id.clone() })
-    }
+    let messages = messages_with_history(system_prompt(), t.history.view_of())
     messages.push(gateway.ChatMessage { role: "user", content: t.msg.clone() })
     return stdout_turn(mut t, mut messages)?
 }
@@ -190,12 +196,10 @@ pub fn round_status(hit_limit: bool, done: bool) -> u8 {
 pub fn compact_messages(messages: [gateway.ChatMessage], p: compactor.Plan, summary: str) -> Vec<gateway.ChatMessage> {
     let out = Vec.new<gateway.ChatMessage>()
     if messages.len() == 0u64 { return out }
-    let sys = messages[0]
-    out.push(gateway.ChatMessage { role: sys.role.clone(), content: sys.content.clone() })
+    out.push(messages[0].clone())
     out.push(compactor.summary_message(summary))
     for i in p.keep_from..messages.len() {
-        let m = messages[i]
-        out.push(gateway.ChatMessage { role: m.role.clone(), content: m.content.clone(), tool_calls_json: m.tool_calls_json.clone(), tool_call_id: m.tool_call_id.clone() })
+        out.push(messages[i].clone())
     }
     return out
 }

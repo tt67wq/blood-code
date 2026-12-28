@@ -399,11 +399,7 @@ pub fn vt_session(id: str) -> u8
         }
         Turn { msg: "", settings: settings, home: home, id: sid.clone(), dir: dir.clone(), log: log, turn: last_turn + 1, history: hist, title: session.title_of(frames.view_of()) }
     }
-    let messages = Vec.new<gateway.ChatMessage>()
-    messages.push(gateway.ChatMessage { role: "system", content: system_prompt() })
-    for m in t.history.view_of() {
-        messages.push(gateway.ChatMessage { role: m.role.clone(), content: m.content.clone(), tool_calls_json: m.tool_calls_json.clone(), tool_call_id: m.tool_call_id.clone() })
-    }
+    let messages = messages_with_history(system_prompt(), t.history.view_of())
     // T-37: env 覆盖优先，否则 settings auto_compact_*（fx 口径）算预算。
     let budget = budget_for_settings(std.sys.Env.var("BLOOD_CODE_COMPACT_BUDGET"), t.settings)
     // T-60: 启动主题——NO_COLOR > BLOOD_CODE_THEME > COLORFGBG > dark 默认；
