@@ -146,11 +146,13 @@ test "engine: two-round tool turn emits Delta/ToolStart/ToolDone in order and pe
                 assert out.final_text == "最终回答"
                 assert out.done
                 assert !out.hit_limit
-                // system,user,assistant(tool_calls),tool —— final 文本只在 outcome/落盘
-                assert out.messages.len() == 4
+                // T-55: system,user,assistant(tool_calls),tool,assistant(final) —— final 也进 messages
+                assert out.messages.len() == 5
                 assert out.messages[2].role == "assistant"
                 assert out.messages[3].role == "tool"
                 assert out.messages[3].tool_call_id == "call_e1"
+                assert out.messages[4].role == "assistant"
+                assert out.messages[4].content == "最终回答"
                 let frames = session.replay("${dir}/log.jsonl")?
                 // session_created + user + assistant_tools + tool_result + assistant final
                 assert frames.len() == 5
@@ -254,7 +256,8 @@ test "engine: summary request failure warns and continues uncompacted" {
                 assert events[0] == "W:warning: compaction summary was empty; continuing with full history"
                 assert events[1] == "D:照常回答"
                 assert out.final_text == "照常回答"
-                assert out.messages.len() == 4
+                // T-55: 末尾追加 assistant(final)
+                assert out.messages.len() == 5
                 let frames = session.replay("${dir}/log.jsonl")?
                 assert frames.len() == 3
                 assert frames[2].text == "照常回答"
@@ -778,8 +781,8 @@ test "engine: reasoning stream emits Thinking before Delta, zero thinking frames
                 assert events[1] == "K:部分"
                 assert events[2] == "D:9.9"
                 assert out.final_text == "9.9"
-                // messages 不含 thinking（不喂回）：system + user，final 只落盘
-                assert out.messages.len() == 2
+                // messages 不含 thinking（不喂回）：system + user + assistant(final)（T-55）
+                assert out.messages.len() == 3
                 // 落盘帧形态与不带 effort 完全一致：created + user + assistant final
                 let frames = session.replay("${dir}/log.jsonl")?
                 assert frames.len() == 3
@@ -1600,5 +1603,180 @@ test "engine t53 e2e: overflow 400 body after summary failure keeps overflow wor
                 assert events[1] == "W:warning: gateway rejected the request with HTTP 400 (context overflow) after compaction summary failed; aborting this turn without retry"
             } catch { e => { src.cancel(); fail e } }
         }
+    }
+}
+
+// ---- T-55: 回合结束最终 assistant 回复必须进 messages（VT 多轮上下文不丢自己的答案）----
+
+/// 记录版假网关：与 fake_gateway 同构，另把每个请求原文写进 rec_dir/req-N.json。
+fn fake_gateway_record(port: u16, replies: [str], tok: std.tasks.CancelToken, rec_dir: str) -> u64 needs { std.sys.Net, std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(rec_dir)?
+    let listener = std.sys.Net.listen(.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f00_0001 }, port: port }, std.sys.ListenOptions {})?
+    defer std.sys.Net.close_quiet(move listener)
+    let served: u64 = 0
+    for reply in replies {
+        if tok.is_cancelled() { return served }
+        let conn = loop {
+            if tok.is_cancelled() { return served }
+            let c: Option<std.os.Fd> = try { .Some(std.sys.Net.accept_nonblocking(listener)?) } catch { std.sys.IoError { .. } => .None }
+            let .Some(fd) = c else {
+                let _ = try { std.tasks.sleep(std.time.millis(2))? } catch { std.tasks.Cancelled { .. } => () }
+                continue ()
+            }
+            break fd
+        }
+        defer std.sys.Net.close_quiet(move conn)
+        std.sys.Net.set_nonblocking(conn, false)?
+        let buf = std.bytes.Bytes.new()
+        loop {
+            if tok.is_cancelled() { return served }
+            let n = std.sys.Net.recv_upto(conn, mut buf, 65536)?
+            if n == 0 { break () }
+            let s = buf.to_str() ?? ""
+            let .Some(at) = try { .Some(s.find("\r\n\r\n")?) } catch { NotFound {} => .None } else { continue () }
+            let head_end = at + 4
+            let want = content_length(s)
+            if buf.len() >= head_end + want { break () }
+        }
+        std.sys.write_text("${rec_dir}/req-${served}.json", buf.to_str() ?? "")?
+        std.sys.Net.send(conn, std.bytes.of_str(reply).view_of())?
+        std.sys.Net.shutdown_write(conn)?
+        served += 1
+    }
+    return served
+}
+
+test "engine t55: tool turn final assistant text lands in out.messages, aligned with log frames" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+        let port: u16 = 39991
+        let script_args = "{\"script\": \"text(\\\"t55-ok\\\")\"}"
+        let replies = [
+            sse_reply([tool_chunk("call_t55", script_args), finish_chunk()], true),
+            sse_reply([delta_chunk("收尾"), delta_chunk("回答")], true),
+        ]
+        let td = std.r#test.TempDir.with_prefix("t55a")?
+        defer td.close()?
+        let dir = td.join("a1")?
+        let t0 = turn_with_log(dir, "t55a")?
+        let src = std.tasks.CancelSource.new()
+        defer src.close()
+        scope {
+            let server = fork { fake_gateway(port, replies, src.token())? }
+            try {
+                let t = t0
+                let events = Vec.new<str>()
+                let outcome: Option<TurnOutcome> = try run_turn(settings_for(port), mut t, mut base_messages(), 128_000, .None, { ev => events.push(event_line(ev)) })
+                src.cancel()
+                let poke: Option<std.os.Fd> = try { .Some(std.sys.Net.connect(.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f00_0001 }, port: port }, .None)?) } catch { std.sys.IoError { .. } => .None }
+                match poke { .Some(pfd) => std.sys.Net.close_quiet(move pfd), .None => () }
+                let served = server.join()?
+                let .Some(out) = outcome else { fail std.sys.IoError { path: "run_turn failed", kind: .Other { code: 1 } } }
+                assert served == 2
+                assert out.final_text == "收尾回答"
+                // 末尾是纯文本 assistant 消息：role/content 正确，无 tool_calls
+                assert out.messages.len() == 5
+                let last = out.messages[4]
+                assert last.role == "assistant"
+                assert last.content == "收尾回答"
+                assert last.tool_calls_json.is_empty()
+                assert last.tool_call_id.is_empty()
+                // 与日志帧一一对应（system ↔ session_created，其余逐条对齐）
+                let frames = session.replay("${dir}/log.jsonl")?
+                assert frames.len() == out.messages.len()
+                assert frames[4].item_type == "assistant"
+                assert frames[4].text == last.content
+            } catch { e => { src.cancel(); fail e } }
+        }
+    }
+}
+
+test "engine t55: second run_turn request carries first turn assistant reply (system,user,assistant,user)" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+        let port: u16 = 39992
+        let replies = [
+            sse_reply([delta_chunk("第一轮回复")], true),
+            sse_reply([delta_chunk("第二轮回复")], true),
+        ]
+        let td = std.r#test.TempDir.with_prefix("t55b")?
+        defer td.close()?
+        let dir = td.join("b1")?
+        let t0 = turn_with_log(dir, "t55b")?
+        let src = std.tasks.CancelSource.new()
+        defer src.close()
+        scope {
+            let server = fork { fake_gateway_record(port, replies, src.token(), "${dir}/req")? }
+            try {
+                let t = t0
+                let events = Vec.new<str>()
+                let o1: Option<TurnOutcome> = try run_turn(settings_for(port), mut t, mut base_messages(), 128_000, .None, { ev => events.push(event_line(ev)) })
+                // 第二轮上下文的 VT 同款形态：上一轮 out.messages 复制 + 新 user
+                let m2_opt: Option<Vec<gateway.ChatMessage>> = match o1 {
+                    .Some(out1) => {
+                        assert out1.final_text == "第一轮回复"
+                        let m2 = out1.messages.clone()
+                        m2.push(gateway.ChatMessage { role: "user", content: "第二问" })
+                        .Some(m2)
+                    },
+                    .None => .None,
+                }
+                let o2: Option<TurnOutcome> = try {
+                    let .Some(m2) = m2_opt else { fail std.sys.IoError { path: "run_turn 1 failed", kind: .Other { code: 1 } } }
+                    t.log.append_user(2u64, "第二问")?
+                    t.turn = 2
+                    let r2: Option<TurnOutcome> = try run_turn(settings_for(port), mut t, mut m2, 128_000, .None, { ev => events.push(event_line(ev)) })
+                    let .Some(out2) = r2 else { fail std.sys.IoError { path: "run_turn 2 failed", kind: .Other { code: 1 } } }
+                    out2
+                }
+                src.cancel()
+                let poke: Option<std.os.Fd> = try { .Some(std.sys.Net.connect(.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f00_0001 }, port: port }, .None)?) } catch { std.sys.IoError { .. } => .None }
+                match poke { .Some(pfd) => std.sys.Net.close_quiet(move pfd), .None => () }
+                let served = server.join()?
+                assert served == 2
+                let .Some(out2) = o2 else { fail std.sys.IoError { path: "run_turn 2 failed", kind: .Other { code: 1 } } }
+                assert out2.final_text == "第二轮回复"
+                // 网关实际收到的第 2 轮请求体：system,user,assistant,user，含第 1 轮回复
+                let raw = std.sys.Fs.read_text("${dir}/req/req-1.json")?
+                let .Some(at) = try { .Some(raw.find("\r\n\r\n")?) } catch { NotFound {} => .None } else { fail std.sys.IoError { path: "no header end in recorded request", kind: .Other { code: 1 } } }
+                let v = std.json.decode<std.json.Value>(raw[at + 4..])?
+                let ms = v.get("messages")?
+                assert ms.len() == 4
+                assert (ms.at(0)?.get("role")?.as_str() ?? "") == "system"
+                assert (ms.at(1)?.get("role")?.as_str() ?? "") == "user"
+                assert (ms.at(2)?.get("role")?.as_str() ?? "") == "assistant"
+                assert (ms.at(2)?.get("content")?.as_str() ?? "") == "第一轮回复"
+                let has_tc = try { let _ = ms.at(2)?.get("tool_calls")?; true } catch { NotFound {} => false }
+                assert !has_tc
+                assert (ms.at(3)?.get("role")?.as_str() ?? "") == "user"
+                assert (ms.at(3)?.get("content")?.as_str() ?? "") == "第二问"
+            } catch { e => { src.cancel(); fail e } }
+        }
+    }
+}
+
+test "engine t55: pre-cancelled turn still pushes empty assistant message aligned with the frame" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+        let port: u16 = 39993
+        let td = std.r#test.TempDir.with_prefix("t55c")?
+        defer td.close()?
+        let dir = td.join("c1")?
+        let t0 = turn_with_log(dir, "t55c")?
+        let src = std.tasks.CancelSource.new()
+        defer src.close()
+        src.cancel()
+        let t = t0
+        let events = Vec.new<str>()
+        // 无假网关：预取消在请求前干净停下，空 final 也要 push（帧↔消息对齐）
+        let out = run_turn(settings_for(port), mut t, mut base_messages(), 128_000, .Some(src.token()), { ev => events.push(event_line(ev)) })?
+        assert out.cancelled
+        assert out.final_text == ""
+        assert out.messages.len() == 3
+        let last = out.messages[2]
+        assert last.role == "assistant"
+        assert last.content == ""
+        assert last.tool_calls_json.is_empty()
+        let frames = session.replay("${dir}/log.jsonl")?
+        assert frames.len() == out.messages.len()
+        assert frames[2].item_type == "assistant"
+        assert frames[2].text == last.content
     }
 }
