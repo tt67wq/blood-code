@@ -88,6 +88,13 @@ test "slash classify_action stubs status effort resume as empty output" {
     }
 }
 
+test "slash known_action distinguishes output commands and aliases from unknown names and paths" {
+    assert known_action(Slash { name: "status", payload: "" }) is .Some(_)
+    assert known_action(Slash { name: "img", payload: "/tmp/x.png" }) == .Some(Action.Image { path: "/tmp/x.png" })
+    assert known_action(Slash { name: "New", payload: "" }) is .None
+    assert known_action(Slash { name: "tmp/x.png", payload: "" }) is .None
+}
+
 test "slash classify_action unknown command yields one guidance line" {
     let action = cli.classify_action(cli.Slash { name: "zzz", payload: "whatever" })
     let .Output { lines } = action else {

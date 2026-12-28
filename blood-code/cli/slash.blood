@@ -123,48 +123,54 @@ pub fn effort_levels(efforts: Map<str, str>) -> Vec<str> {
     return out
 }
 
-/// 纯决策：slash 解析结果 → Action（不碰 IO，unknown → Output 一行 "unknown command /X; try /help"）
-pub fn classify_action(s: Slash) -> Action {
+/// 未知命令返回 None，提交点可先尝试把绝对路径提升为图片。
+fn known_action(s: Slash) -> Option<Action> {
     if s.name == "help" {
-        return Action.Output { lines: help_lines() }
+        return .Some(Action.Output { lines: help_lines() })
     }
     // status / effort / resume 的行由 T-27b 填；分类层不校验 payload
     if s.name == "status" || s.name == "effort" || s.name == "resume" || s.name == "skills" {
         let lines = Vec.new<str>()
-        return Action.Output { lines: lines }
+        return .Some(Action.Output { lines: lines })
     }
     if s.name == "compact" {
-        return Action.Compact
+        return .Some(Action.Compact)
     }
     if s.name == "copy" {
-        return Action.Copy
+        return .Some(Action.Copy)
     }
     if s.name == "paste" {
-        return Action.Paste
+        return .Some(Action.Paste)
     }
     // T-48: /image <path>（别名 /img，fx 口径）
     if s.name == "image" || s.name == "img" {
-        return Action.Image { path: s.payload.clone() }
+        return .Some(Action.Image { path: s.payload.clone() })
     }
     if s.name == "rename" {
-        return Action.Rename { title: s.payload.clone() }
+        return .Some(Action.Rename { title: s.payload.clone() })
     }
     // T-52: /editor（无参；payload 忽略）
     if s.name == "editor" {
-        return Action.Editor
+        return .Some(Action.Editor)
     }
     if s.name == "clear" {
-        return Action.Clear
+        return .Some(Action.Clear)
     }
     if s.name == "reset" {
-        return Action.Reset
+        return .Some(Action.Reset)
     }
     if s.name == "new" {
-        return Action.New { id: "" }
+        return .Some(Action.New { id: "" })
     }
     if s.name == "quit" || s.name == "exit" {
-        return Action.Quit
+        return .Some(Action.Quit)
     }
+    return .None
+}
+
+/// 纯决策：slash 解析结果 → Action（不碰 IO，unknown → Output 一行 "unknown command /X; try /help"）
+pub fn classify_action(s: Slash) -> Action {
+    if known_action(s) is .Some(action) { return action }
     let lines = Vec.new<str>()
     lines.push("unknown command /${s.name}; try /help")
     return Action.Output { lines: lines }

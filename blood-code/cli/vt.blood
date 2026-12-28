@@ -1450,29 +1450,14 @@ pub fn submit_slash_or_text(text: str, mut t: Turn, mut messages: Vec<gateway.Ch
         // 未命中：待选已清，按普通提交继续
     }
     // T-51: 多行文本（哪怕首行 /...）按普通消息走引擎，绝不进 slash 分派。
-    // 图片路径提升照走（非命令文本路径）。
-    if text.contains("\n") {
+    let slash: Option<Slash> = if text.contains("\n") { .None } else { parse_slash(text) }
+    // T-48: 已知命令优先，未知命令可能是粘贴的绝对图片路径。
+    if slash is .Some(cmd) && known_action(cmd) is .None {
         let promoted = promote_image_paths(text, mut t, mut ctx)
-        return .Engine { text: promoted }
+        if promoted != text { return .Engine { text: promoted } }
     }
-    // T-48: 图片路径提升。已知 slash 命令优先——`/image <path>` 的命令名是
-    // 已知命令，不能被路径提升抢走；只有非命令文本（含 rex 剪贴板那种以 /
-    // 开头的整行绝对路径）才按图片路径提升，否则走 parse_slash。
-    let is_unknown = match parse_slash(text) {
-        .None => true,
-        .Some(s) => match classify_action(s) {
-            .Output { lines } => lines.len() == 1 && lines[0].starts_with("unknown command "),
-            _ => false,
-        },
-    }
-    if is_unknown {
-        let promoted = promote_image_paths(text, mut t, mut ctx)
-        if promoted != text {
-            return .Engine { text: promoted }
-        }
-    }
-    match parse_slash(text) {
-        .None => return .Engine { text: text.clone() },
+    match slash {
+        .None => return .Engine { text: promote_image_paths(text, mut t, mut ctx) },
         .Some(s) => {
             // T-52: /editor 在真终端上临时退出 raw（leave_seq + finish），spawn
             // 阻塞等编辑器退出，再重进 raw + enter_seq。测试管道（is_tty=false）
