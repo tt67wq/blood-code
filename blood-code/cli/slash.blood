@@ -24,7 +24,7 @@ pub enum Action {
     Copy,
     /// T-43: 取剪贴板图片挂到待发列表，随下条 user 消息发送（无参）
     Paste,
-    /// T-47: 设会话标题并调 rex session rename（空 title 由 dispatch 打用法）
+    /// T-47: 设会话标题并调 rex window rename（当前 tab；空 title 由 dispatch 打用法）
     Rename { title: str },
     /// T-48: 按路径挂图到待发列表（空 path 由 dispatch 打用法；不立即发消息）
     Image { path: str },
@@ -98,7 +98,7 @@ pub fn help_lines() -> Vec<str> {
     out.push(help_line("/paste", "attach a clipboard image to the next message"))
     out.push(help_line("/image <path>", "attach an image by path"))
     out.push(help_line("/compact", "summarize context into a fresh window"))
-    out.push(help_line("/rename <title>", "rename session"))
+    out.push(help_line("/rename <title>", "rename tab"))
     out.push(help_line("/quit", "exit the interactive shell"))
     return out
 }

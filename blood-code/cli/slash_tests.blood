@@ -123,7 +123,7 @@ test "slash help_lines lists fx commands in fx order with padded columns" {
         "attach a clipboard image to the next message",
         "attach an image by path",
         "summarize context into a fresh window",
-        "rename session",
+        "rename tab",
         "exit the interactive shell",
     ]
     assert lines.len() == cmds.len()
@@ -338,7 +338,7 @@ test "slash help_lines includes rename with the fx entry and description" {
         if l.starts_with("/rename <title>") {
             hit = true
             // 命令列宽 19 + 两空格 = 描述从第 21 字符起
-            assert l[21..].clone() == "rename session"
+            assert l[21..].clone() == "rename tab"
         }
     }
     assert hit

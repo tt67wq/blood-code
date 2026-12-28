@@ -29,16 +29,18 @@ fn status_clear() needs { std.sys.Stdio } {
     status_write(vt.clear_seq())
 }
 
-// ---- T-47: rex 会话命名（session label 不跟 OSC 2 自动同步，必须调 rex）----
+// ---- T-47: rex 命名（tab/window label 不跟 OSC 2 自动同步，必须调 rex）----
 
-/// 真改名执行：仅当 $REX_BLOCK 非空（rex 终端注入）才 spawn `rex session
-/// rename <title>`（标题单独 argv，不拼 shell）；无 REX_BLOCK / 找不到 rex /
-/// 非 0 退出一律静默（true = 已执行或按契约静默跳过），绝不影响回合。
+/// T-47 fix: 改当前 tab（window label）而不是 session label——`rex window
+/// rename <title>` 默认选 $REX_BLOCK 所在 window（实测只动该 tab）。
+/// 仅当 $REX_BLOCK 非空（rex 终端注入）才 spawn（标题单独 argv，不拼 shell）；
+/// 无 REX_BLOCK / 找不到 rex / 非 0 退出一律静默（true = 已执行或按契约静默跳过），
+/// 绝不影响回合。
 fn rex_rename(title: str) -> bool needs { std.sys.Env, std.sys.Process } {
     let block = std.sys.Env.var("REX_BLOCK") ?? ""
     if block.is_empty() { return true }
     let cmd = std.sys.command("rex")
-    std.sys.arg(mut cmd, "session")
+    std.sys.arg(mut cmd, "window")
     std.sys.arg(mut cmd, "rename")
     std.sys.arg(mut cmd, title)
     let ok = try { let _ = std.sys.Process.run(cmd)?

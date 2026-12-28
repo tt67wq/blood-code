@@ -1978,7 +1978,7 @@ test "vt t47 wiring: cooked loop exit clears the OSC 2 title" {
     }
 }
 
-test "vt t47 wiring: rex_rename runs rex session rename with title as one argv" {
+test "vt t47 wiring: rex_rename runs rex window rename with title as one argv" {
     let spy_ch = std.sync.Channel.unbounded<std.sys.Command>()
     let spy_tx = spy_ch.sink()
     defer spy_ch_release(move spy_ch)
@@ -1989,7 +1989,7 @@ test "vt t47 wiring: rex_rename runs rex session rename with title as one argv" 
         assert cmds.len() == 1
         assert cmds[0].program == "rex"
         assert cmds[0].args.len() == 3
-        assert cmds[0].args[0] == "session"
+        assert cmds[0].args[0] == "window"
         assert cmds[0].args[1] == "rename"
         // 标题整体单 argv，不拼 shell
         assert cmds[0].args[2] == "a b; rm -rf /"
