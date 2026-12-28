@@ -70,15 +70,25 @@ pub fn request_body(model: str, messages: [ChatMessage]) -> str needs { std.sys.
     body.to_str()?
 }
 
-/// T-43: readable image files → image_url parts (base64 data URLs, PNG paste
-/// contract). Unreadable paths are skipped silently: the request must still
-/// go out with the text rather than fail the whole turn.
+/// Session attachments use images/<n>.png regardless of the source format.
+/// Match the same header on CLI admission and when building the data URL.
+pub fn image_mime(head: [u8]) -> Option<str> {
+    if head.len() < 8 { return .None }
+    if head[0] == 0x89 && head[1] == 'P' && head[2] == 'N' && head[3] == 'G' { return .Some("image/png") }
+    if head[0] == 0xff && head[1] == 0xd8 { return .Some("image/jpeg") }
+    if head[0] == 'G' && head[1] == 'I' && head[2] == 'F' && head[3] == '8' { return .Some("image/gif") }
+    if head.len() >= 12 && head[0] == 'R' && head[1] == 'I' && head[2] == 'F' && head[3] == 'F' && head[8] == 'W' && head[9] == 'E' && head[10] == 'B' && head[11] == 'P' { return .Some("image/webp") }
+    return .None
+}
+
+/// T-43: skip unreadable paths and keep the PNG fallback for unknown bytes.
 fn image_parts(paths: [str]) -> Vec<str> needs { std.sys.Fs } {
     let out = Vec.new<str>()
     for p in paths {
         let bytes = try { std.sys.Fs.read(p)? } catch { std.sys.IoError { .. } => continue }
         let part = std.bytes.Bytes.new()
-        part.push_str("{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,")
+        let mime = image_mime(bytes.view_of()) ?? "image/png"
+        part.push_str("{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:${mime};base64,")
         let b64 = ""
         std.enc.push_base64(mut b64, bytes.view_of(), bytes.len(), .Standard)
         part.push_str(b64)

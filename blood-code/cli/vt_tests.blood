@@ -1479,6 +1479,29 @@ test "vt t43 paste: pending images attach to the user frame and message, then cl
     }
 }
 
+test "vt t43 resume: image data URLs follow file headers despite numbered png names" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sim.SimClockStore(), std.sim.SimClock } {
+        std.sys.Fs.make_dir_all("/s/images")?
+        let log = session.Log.create("/s", "s", "/ws")?
+        std.sys.Fs.write("/s/images/1.png", std.bytes.of_str("GIF89a.."))?
+        std.sys.Fs.write("/s/images/2.png", [255, 216, 255, 224, 0, 16, 74, 70, 73, 70])?
+        std.sys.Fs.write("/s/images/3.png", std.bytes.of_str("RIFF....WEBPVP8 "))?
+        std.sys.Fs.write("/s/images/4.png", t48_png())?
+        std.sys.Fs.write("/s/images/5.png", std.bytes.of_str("unknown!"))?
+        let imgs = Vec.new<str>()
+        for i in 1..6 { imgs.push("images/${i}.png") }
+        log.append_user_images(1, "看图", imgs)?
+        let frames = session.replay("/s/log.jsonl")?
+        let hist = history_from("/s", frames.view_of())
+        let body = gateway.request_body("m", hist.view_of())?
+        assert body.contains("data:image/gif;base64,R0lGODlhLi4=")
+        assert body.contains("data:image/jpeg;base64,/9j/4AAQSkZJRg==")
+        assert body.contains("data:image/webp;base64,UklGRi4uLi5XRUJQVlA4IA==")
+        assert body.contains("data:image/png;base64,iVBORw0KGgo=")
+        assert body.contains("data:image/png;base64,dW5rbm93biE=")
+    }
+}
+
 test "vt t43 paste: reset and new clear pending images" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
         provide { std.sys.Stdio.Capture, std.sys.Process.Test } {
