@@ -25,6 +25,29 @@ test "log writes and replays envelopes in order" {
     }
 }
 
+test "log create JSON-encodes id and workspace in one replayable first line" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sim.SimClockStore(), std.sim.SimClock } {
+        std.sys.Fs.make_dir_all("/s/v2/special")?
+        let id = "id\"\\line\n中文"
+        let workspace = "/work/quoted\"\\path\n中文"
+        let log = session.Log.create("/s/v2/special", id, workspace)?
+        log.append_user(1, "ordinary input")?
+
+        let raw = std.sys.Fs.read_text("/s/v2/special/log.jsonl")?
+        let lines = std.text.lines(raw)
+        assert lines.len() == 2
+        let first = std.json.Cursor.new(lines[0])
+        assert first.field("id")?.as_str()? == id
+        assert first.field("workspace")?.as_str()? == workspace
+        assert first.field("crc")?.as_str()?.len() == 8
+
+        let frames = session.replay("/s/v2/special/log.jsonl")?
+        assert frames.len() == 2
+        assert frames[0].workspace == workspace
+        assert frames[1].text == "ordinary input"
+    }
+}
+
 test "every sealed line is valid JSON as a whole (fixture parity)" {
     let line = session.seal("{\"v\":1,\"seq\":1,\"kind\":\"item\"")
     // whole line must decode; extra closing brace before ,"crc" breaks this

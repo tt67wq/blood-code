@@ -48,7 +48,7 @@ pub struct Log {
 
 pub fn Log.create(dir: str, id: str, workspace: str) -> Log needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
     let l = Log { dir: dir.clone(), seq: 0u64 }
-    l.emit("session_created", "\"id\":\"${id}\",\"workspace\":\"${workspace}\",\"role\":\"root\",\"host\":\"app\"")?
+    l.emit("session_created", "\"id\":${std.json.encode(id)},\"workspace\":${std.json.encode(workspace)},\"role\":\"root\",\"host\":\"app\"")?
     return l
 }
 
