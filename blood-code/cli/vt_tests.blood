@@ -3409,7 +3409,7 @@ test "vt t54 wiring: raw_loop second multiline redraw returns from caret to bloc
 test "vt t57 wiring: turn prints leading blank line and S_MD prefix on first body line only" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
     provide { std.sys.Stdio.Capture } {
-        let port: u16 = 39971
+        let port: u16 = 39973
         let replies = [sse_reply([delta_chunk("首行\n次行")], true)]
         let td = std.r#test.TempDir.with_prefix("t57e1")?
         defer td.close()?
@@ -3443,7 +3443,7 @@ test "vt t57 wiring: turn prints leading blank line and S_MD prefix on first bod
 test "vt t57 wiring: tool card before body — prefix lands on first body line, not the card" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
     provide { std.sys.Stdio.Capture } {
-        let port: u16 = 39972
+        let port: u16 = 39974
         let script_args = "{\"script\": \"text(\\\"t57-tool\\\")\"}"
         let replies = [
             sse_reply([tool_chunk("call_v1", script_args), finish_chunk()], true),
@@ -3623,7 +3623,7 @@ test "vt t59 wiring: short thinking (<=3 lines) has no fold note; thinking-only 
 
 test "vt t63 wiring: suggest_pump fetches suggestion via gateway, sanitized result on channel" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
-        let port: u16 = 39831
+        let port: u16 = 39836
         let replies = [ sse_reply([delta_chunk("  \"继续吧\"  ")], true) ]
         let url = "http://127.0.0.1:${port}/v1"
         let src = std.tasks.CancelSource.new()
@@ -3655,7 +3655,7 @@ test "vt t63 wiring: suggest_pump fetches suggestion via gateway, sanitized resu
 
 test "vt t63 wiring: NONE suggestion arrives as None (silent drop)" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
-        let port: u16 = 39832
+        let port: u16 = 39837
         let replies = [ sse_reply([delta_chunk("NONE")], true) ]
         let url = "http://127.0.0.1:${port}/v1"
         let src = std.tasks.CancelSource.new()
@@ -3688,7 +3688,7 @@ test "vt t63 wiring: full raw-loop steps — turn completes, ghost appears, Tab 
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
     provide { std.sys.Stdio.Capture } {
         std.sys.Stdio.Capture.set_tty(true)
-        let port: u16 = 39833
+        let port: u16 = 39838
         let replies = [
             sse_reply([delta_chunk("要不要继续？")], true),
             sse_reply([delta_chunk("继续吧")], true),
