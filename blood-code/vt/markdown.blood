@@ -350,14 +350,16 @@ fn table_end(mut s: MarkdownStream, mut out: Vec<Line>) {
         if cs.len() != cols { bad = true }
         cells.push(cs)
     }
-    if bad {
+    let max_total = if s.cols == 0 { 0 } else { usable_cols_local(s.cols) }
+    // 左框线 1 格，每列至少要 1 格内容、两侧空格和右框线。
+    if bad || (max_total > 0 && max_total < 1 + cols * 4) {
         for r in rows.view_of() {
             // 回退按普通行渲染（不走 render_line，避免 | 行再次入表格缓冲）
             out.push(Line { text: "${render_inline(r, s.theme)}\n", err: false })
         }
         return
     }
-    emit_table(cells, table_aligns(rows[1]), s.theme, s.cols, mut out)
+    emit_table(cells, table_aligns(rows[1]), s.theme, max_total, mut out)
 }
 
 /// 表格行拆格：去首尾 |（若有），按 | 切分，每格 trim。
@@ -551,8 +553,8 @@ fn widest_col(widths: Vec<u64>) -> u64 {
 }
 
 /// box-drawing 表格输出：格内先 render_inline（粗体/code/链接），列宽按
-/// 可见宽（去 ANSI）算；cols>0 时总宽 ≤ usable_cols(cols)，超宽列在格内折行。
-fn emit_table(cells: Vec<Vec<str>>, aligns: Vec<u64>, th: Theme, cols_arg: u64, mut out: Vec<Line>) {
+/// 可见宽（去 ANSI）算；max_total 为 0 时不限宽，否则超宽列在格内折行。
+fn emit_table(cells: Vec<Vec<str>>, aligns: Vec<u64>, th: Theme, max_total: u64, mut out: Vec<Line>) {
     let cols = aligns.len()
     // 先渲染内联，再按可见宽定列宽
     let rendered = Vec.new<Vec<str>>()
@@ -563,7 +565,6 @@ fn emit_table(cells: Vec<Vec<str>>, aligns: Vec<u64>, th: Theme, cols_arg: u64, 
         }
         rendered.push(rr)
     }
-    let max_total = if cols_arg == 0 { 0 } else { usable_cols_local(cols_arg) }
     let widths = fit_widths(rendered, cols, max_total)
     out.push(Line { text: "${table_border(widths, "┌", "┬", "┐")}\n", err: false })
     out.push(Line { text: "${table_row(rendered[0], widths, aligns, th)}\n", err: false })

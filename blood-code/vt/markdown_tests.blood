@@ -315,6 +315,19 @@ test "markdown: table clamps to terminal width by wrapping long cells in-place" 
     assert han >= 43
 }
 
+test "markdown: table falls back to plain lines below minimum box width" {
+    // 四列至少 13 列框线和留白 + 4 列内容，终端扣掉左右留白后需有 17 列。
+    let text = "|a|b|c|d|\n|---|---|---|---|\n|1|2|3|4|\n"
+    let narrow = MarkdownStream.new_with_cols(move Theme.dark(), 16)
+    assert feed_text(mut narrow, text) == ""
+    assert flush_text(mut narrow) == text
+    let short = MarkdownStream.new_with_cols(move Theme.dark(), 20)
+    assert feed_text(mut short, "${text}end\n") == "${text}end\n"
+    let exact = MarkdownStream.new_with_cols(move Theme.dark(), 21)
+    assert feed_text(mut exact, text) == ""
+    assert flush_text(mut exact).contains("│ 1 │ 2 │ 3 │ 4 │\n")
+}
+
 test "markdown: table without cols stays natural width (no clamp when cols=0)" {
     let s = MarkdownStream.new(move Theme.dark())
     assert feed_text(mut s, "| a | b |\n| --- | --- |\n| 1 | ${std.text.repeat("x", 80)} |\n") == ""
