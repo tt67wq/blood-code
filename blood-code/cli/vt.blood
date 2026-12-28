@@ -162,6 +162,8 @@ pub struct VtContext {
     /// T-47 fix: 仅真实 vt_run 会话置 true 才允许 spawn rex 改当前 tab 标签；
     /// 默认 false——测试/库调用即使继承 REX_BLOCK 也不会误改所在 rex tab。
     pub rex_tab: bool = false,
+    /// T-52: /editor 编辑结果待填回输入栏（raw 循环 .Handled 后取走设进编辑器）。
+    pub prefill: Option<str> = .None,
 }
 
 /// 从 type-ahead 中剥掉退出字节（3=Ctrl+C、4=Ctrl+D），返回是否要求退出。
@@ -1282,6 +1284,32 @@ pub fn dispatch_slash(s: Slash, mut t: Turn, mut messages: Vec<gateway.ChatMessa
             out.line("renamed to \"${want}\"")
             return out
         },
+        .Editor => {
+            // T-52: 临时文件 → spawn $EDITOR（阻塞等退出）→ 读回去尾换行 → prefill。
+            // 找不到/非 0 退出/读失败：一行提示，不改输入，绝不 fail 会话。
+            let path = "${t.dir}/editor-input.md"
+            let wrote = try { std.sys.Fs.write(path, [])?
+                true
+            } catch { std.sys.IoError { .. } => false }
+            if !wrote {
+                out.line("editor: cannot create temp file")
+                return out
+            }
+            let ran = run_editor(path)
+            let content: Option<str> = if ran {
+                try { editor_readback(std.sys.Fs.read_text(path)?) } catch { std.sys.IoError { .. } => .None, std.Malformed { .. } => .None }
+            } else { .None }
+            // 正常/失败路径都尽量删临时文件
+            let _ = try { std.sys.Fs.remove(path)?
+                true
+            } catch { std.sys.IoError { .. } => false }
+            if !ran {
+                out.line("editor: launch failed or non-zero exit; input unchanged")
+                return out
+            }
+            if content is .Some(text) { ctx.prefill = .Some(text) }
+            return out
+        },
         .Quit => {
             out.clear = true
             out.quit = true
@@ -1290,11 +1318,51 @@ pub fn dispatch_slash(s: Slash, mut t: Turn, mut messages: Vec<gateway.ChatMessa
     }
 }
 
+/// T-52: 编辑器临时文件读回：去掉末尾一个换行（编辑器保存通常带尾 \n）；
+/// 结果空/全空白 → None（不改当前输入）。内部换行原样保留。
+fn editor_readback(raw: str) -> Option<str> {
+    let body = if raw.ends_with("\n") { raw[0..raw.len() - 1].clone() } else { raw.clone() }
+    if body.trim().is_empty() { return .None }
+    return .Some(body)
+}
+
+/// T-52: spawn 外部编辑器编辑 path（阻塞等退出）。$EDITOR 非空按空白切
+/// argv（program + args），空/未设回退 vi；path 恒为最后一个 argv。
+/// stdio Inherit：子进程编辑器直接接管终端交互。exit 0 → true；
+/// 找不到/启动失败/非 0 退出 → false（不 fail）。
+fn run_editor(path: str) -> bool needs { std.sys.Env, std.sys.Process } {
+    let spec = (std.sys.Env.var("EDITOR") ?? "").trim()
+    let words = spec.split_whitespace()
+    let prog = if words.len() == 0 { "vi" } else { words[0].clone() }
+    let cmd = std.sys.command(prog)
+    for i in 1..words.len() {
+        std.sys.arg(mut cmd, words[i].clone())
+    }
+    std.sys.arg(mut cmd, path)
+    cmd.stdout = std.sys.Stream.Inherit
+    cmd.stderr = std.sys.Stream.Inherit
+    let ok = try { let _ = std.sys.Process.run(cmd)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+        std.sys.Nonzero { .. } => false,
+    }
+    return ok
+}
+
+/// T-52: 取走 ctx.prefill 设进输入编辑器（set_text 光标在末尾；不自动提交，
+/// Enter 才提交）。无 prefill 不动输入。raw 循环 .Handled 后单点调用。
+fn apply_prefill(mut ed: vt.Editor, mut ctx: VtContext) {
+    let pick = std.mem.replace(mut ctx.prefill, .None)
+    let .Some(text) = pick else { return }
+    ed.line.input.set_text(text)
+}
+
 /// T-27b: 提交点统一分流（classify_line 之后、引擎之前）：
 /// slash 行本地执行并落屏（raw=true 行尾 \r\n；/clear /quit 先写清屏序列），
 /// 普通文本原样返回 .Engine 交调用方进引擎。
 pub fn submit_slash_or_text(text: str, mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, raw: bool, mut ctx: VtContext) -> SubmitNext
-    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, std.tasks.Tasks  }
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, std.tasks.Tasks, std.os.Libc  }
     fails { std.sys.IoError, std.Malformed }
 {
     // T-49: /resume 待选期——下一次提交先当选择：命中序号/id 切换并清待选；
@@ -1338,7 +1406,29 @@ pub fn submit_slash_or_text(text: str, mut t: Turn, mut messages: Vec<gateway.Ch
     match parse_slash(text) {
         .None => return .Engine { text: text.clone() },
         .Some(s) => {
-            let out = dispatch_slash(s, mut t, mut messages, budget, mut ctx)?
+            // T-52: /editor 在真终端上临时退出 raw（leave_seq + finish），spawn
+            // 阻塞等编辑器退出，再重进 raw + enter_seq。测试管道（is_tty=false）
+            // 不动 termios。提示符重绘由调用方 .Handled 分支统一做。
+            let is_editor = classify_action(s) == Action.Editor
+            let live_tty = raw && is_editor && std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(1)
+            if live_tty {
+                std.sys.Stdio.write_out(vt.leave_seq().view_of())?
+                let _ = std.os.term_exit_finish_for(1, 1)
+            }
+            let outcome = try { dispatch_slash(s, mut t, mut messages, budget, mut ctx)? } catch {
+                e => {
+                    if live_tty {
+                        let _ = std.os.term_exit_enter_raw(0, 1)
+                        std.sys.Stdio.write_out(vt.enter_seq().view_of()) ?? ()
+                    }
+                    fail e
+                },
+            }
+            if live_tty {
+                let _ = std.os.term_exit_enter_raw(0, 1)
+                std.sys.Stdio.write_out(vt.enter_seq().view_of())?
+            }
+            let out = outcome
             if out.clear {
                 std.sys.Stdio.write_out(b"\x1b[2J\x1b[H")?
             }
@@ -1490,7 +1580,11 @@ fn vt_run_raw(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, 
                                     }
                                     std.sys.Stdio.write_out(redraw_prompt(ed, ctx.pending_images.view_of()).view_of())?
                                 },
-                                .Handled => std.sys.Stdio.write_out(redraw_prompt(ed, ctx.pending_images.view_of()).view_of())?,
+                                .Handled => {
+                                    // T-52: /editor 编辑结果填回输入栏（可再编辑，Enter 才提交）
+                                    apply_prefill(mut ed, mut ctx)
+                                    std.sys.Stdio.write_out(redraw_prompt(ed, ctx.pending_images.view_of()).view_of())?
+                                },
                                 .Quit => quitting = true,
                             }
                         },
