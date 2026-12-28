@@ -32,14 +32,14 @@ priv fn thousands(n: u64) -> str {
 /// T-19 语义保持：window 已知 → 分母=window、pct=used/window 封顶 100；
 /// window 0 → 分母=budget、pct 不封顶；compact@ 恒为 budget。
 /// 进度条 5 格 floor(pct*5/100) clamp 0..5；pct>=90 RED、>=70 YELLOW、否则 DIM。
-pub fn status_line(used: u64, budget: u64, window: u64) -> str {
+pub fn status_line(used: u64, budget: u64, window: u64, th: Theme) -> str {
     let den = if window == 0 { budget } else { window }
     let raw_pct = if den == 0 { 0 } else { (used * 100 + den / 2) / den }
     let pct = if window == 0 { raw_pct } else { std.num.min(raw_pct, 100) }
     let filled = std.num.min(pct * 5 / 100, 5)
     let bar = "${std.text.repeat("▰", filled)}${std.text.repeat("▱", 5 - filled)}"
-    let color = if pct >= 90 { RED } else if pct >= 70 { YELLOW } else { DIM }
-    return "${color}ctx ${bar} ${abbr_k(used)}/${abbr_k(den)} (${pct}%) · compact@${abbr_k(budget)}${RESET}"
+    let color = if pct >= 90 { th.red } else if pct >= 70 { th.yellow } else { th.dim }
+    return "${color}ctx ${bar} ${abbr_k(used)}/${abbr_k(den)} (${pct}%) · compact@${abbr_k(budget)}${th.reset}"
 }
 
 /// 数字缩写：<1000 原样；>=1000 用 k（<100k 一位小数，>=100k 取整）。
@@ -263,12 +263,12 @@ pub fn LineState.feed(mut s: LineState, ev: view terminal.Event, busy: bool) -> 
 /// 单行旧形态（\r + "> " + 文本 + 清行尾 + 同行光标回跳）；多行首行 "> "、
 /// 续行两空格缩进，逐行清尾 ESC[K，画完按显示列（CJK 2 列）移回光标行列。
 /// caret_cells 单行 = 光标前缀显示宽度；多行 = 光标字节偏移（拆行列用）。
-priv fn redraw_seq(text: str, caret_cells: u64, cols: u64) -> std.bytes.Bytes {
+priv fn redraw_seq(text: str, caret_cells: u64, cols: u64, th: Theme) -> std.bytes.Bytes {
     let out = std.bytes.Bytes.new()
     if !text.contains("\n") {
         out.push_str("\r")
         out.push_str(std.text.repeat(" ", GUTTER))
-        out.push_str(PROMPT)
+        out.push_str(th.prompt)
         out.push_str(text)
         out.push_str("\u{1b}[K")
         let total = std.text.str_width(text)
@@ -308,7 +308,7 @@ priv fn redraw_seq(text: str, caret_cells: u64, cols: u64) -> std.bytes.Bytes {
         let st = starts[i]
         let en = if i + 1 < starts.len() { starts[i + 1] - 1 } else { text.len() }
         out.push_str(std.text.repeat(" ", GUTTER))
-        if i == 0 { out.push_str(PROMPT) } else { out.push_str("  ") }
+        if i == 0 { out.push_str(th.prompt) } else { out.push_str("  ") }
         out.push_str(text[st..en])
         out.push_str("\u{1b}[K")
         if i + 1 >= starts.len() { break }
@@ -413,6 +413,8 @@ const THINK_PREVIEW_LINES: u64 = 3
 
 /// 思考折叠状态：跨 chunk 行缓冲；标签一次、预览 ≤3 行、结算折叠注。
 pub struct ThinkingView {
+    /// T-60: 渲染主题
+    theme: Theme,
     /// 未遇 \n 的残行（跨 feed 累积）
     pending: str,
     /// 标签行已出
@@ -423,8 +425,8 @@ pub struct ThinkingView {
     total: u64,
 }
 
-pub fn ThinkingView.new() -> ThinkingView {
-    return ThinkingView { pending: "", labeled: false, shown: 0, total: 0 }
+pub fn ThinkingView.new(move th: Theme) -> ThinkingView {
+    return ThinkingView { theme: th, pending: "", labeled: false, shown: 0, total: 0 }
 }
 
 /// 喂思考增量：首个非空思考出标签行；完整行按序预览前 3 行，其余只计数。
@@ -433,7 +435,7 @@ pub fn ThinkingView.feed(mut tv: ThinkingView, delta: str) -> Vec<Line> {
     if delta.is_empty() { return out }
     if !tv.labeled {
         tv.labeled = true
-        out.push(Line { text: "${DIM}⋯ thinking${RESET}\n", err: false })
+        out.push(Line { text: "${tv.theme.dim}⋯ thinking${tv.theme.reset}\n", err: false })
     }
     tv.pending.push(delta)
     let scanning = true
@@ -452,7 +454,7 @@ pub fn ThinkingView.feed(mut tv: ThinkingView, delta: str) -> Vec<Line> {
         tv.total += 1
         if tv.shown < THINK_PREVIEW_LINES {
             tv.shown += 1
-            out.push(Line { text: "\u{1b}[3;38;5;245m${line}${RESET}\n", err: false })
+            out.push(Line { text: "${tv.theme.think_preview}${line}${tv.theme.reset}\n", err: false })
         }
     }
     return out
@@ -468,11 +470,11 @@ pub fn ThinkingView.finish(mut tv: ThinkingView, tail: str) -> Vec<Line> {
         tv.total += 1
         if tv.shown < THINK_PREVIEW_LINES {
             tv.shown += 1
-            out.push(Line { text: "\u{1b}[3;38;5;245m${line}${RESET}\n", err: false })
+            out.push(Line { text: "${tv.theme.think_preview}${line}${tv.theme.reset}\n", err: false })
         }
     }
     if tv.total > tv.shown {
-        out.push(Line { text: "${DIM}  … 已折叠 ${tv.total - tv.shown} 行思考${RESET}\n", err: false })
+        out.push(Line { text: "${tv.theme.dim}  … 已折叠 ${tv.total - tv.shown} 行思考${tv.theme.reset}\n", err: false })
     }
     tv.labeled = false
     tv.shown = 0
@@ -496,8 +498,8 @@ pub fn spinner_elapsed(ns: u64) -> str {
 }
 
 /// spinner 行：\r + ESC[K 原地刷新；自带 2 列左边距（不走 wrap_margined）。
-pub fn spinner_line(frame: u64, elapsed_ns: u64) -> str {
-    return "\r\u{1b}[K  ${DIM}${spinner_frame(frame)} thinking… ${spinner_elapsed(elapsed_ns)}${RESET}"
+pub fn spinner_line(frame: u64, elapsed_ns: u64, th: Theme) -> str {
+    return "\r\u{1b}[K  ${th.dim}${spinner_frame(frame)} thinking… ${spinner_elapsed(elapsed_ns)}${th.reset}"
 }
 
 /// 清 spinner 序列（首输出前/收尾调用）。
@@ -510,7 +512,7 @@ pub fn spinner_clear() -> str {
 /// │ 脚本源码预览（至多 10 行），ToolDone 出 │ 嵌套调用行（绿✓/红✗ 粗体名
 /// 参数 暗色耗时）+ │ 输出预览（至多 5 行）+ ╰─ Took 尾部；头尾 visible 宽
 /// 40 列；Compacted 一行提示；Warning 一行 stderr。
-pub fn event_lines(ev: view Ev) -> Vec<Line> {
+pub fn event_lines(ev: view Ev, th: Theme) -> Vec<Line> {
     let out = Vec.new<Line>()
     match ev {
         .Delta { text } => out.push(Line { text: text.clone(), err: false }),
@@ -521,12 +523,12 @@ pub fn event_lines(ev: view Ev) -> Vec<Line> {
             let lines = script.lines()
             let shown = if lines.len() > CODE_PREVIEW_LINES { CODE_PREVIEW_LINES } else { lines.len() }
             let w = card_width("╭─ ${name} ", lines.view_of(), shown, lines.len())
-            out.push(Line { text: "${DIM}╭─ ${HEAD_ACCENT}${name}${RESET} ${DIM}${std.text.repeat("─", w - std.text.str_width("╭─ ${name} "))}${RESET}\n", err: false })
+            out.push(Line { text: "${th.dim}╭─ ${th.accent}${name}${th.reset} ${th.dim}${std.text.repeat("─", w - std.text.str_width("╭─ ${name} "))}${th.reset}\n", err: false })
             for i in 0..shown {
-                out.push(Line { text: "${DIM}│${RESET} ${lines[i]}\n", err: false })
+                out.push(Line { text: "${th.dim}│${th.reset} ${lines[i]}\n", err: false })
             }
             if lines.len() > shown {
-                out.push(Line { text: "${DIM}│ … (${lines.len() - shown} more lines)${RESET}\n", err: false })
+                out.push(Line { text: "${th.dim}│ … (${lines.len() - shown} more lines)${th.reset}\n", err: false })
             }
         },
         .ToolDone { result, calls, ms, .. } => {
@@ -548,22 +550,22 @@ pub fn event_lines(ev: view Ev) -> Vec<Line> {
                 if rw > w { w = std.num.min(rw, CARD_WIDTH_MAX) }
             }
             for c in calls {
-                let mark = if c.ok { "${GREEN}✓${RESET}" } else { "${RED}✗${RESET}" }
-                out.push(Line { text: "${DIM}│${RESET} ${mark} ${BOLD}${c.name}${RESET} ${preview(c.args, 60)} ${DIM}${format_ms(c.ms)}${RESET}\n", err: false })
+                let mark = if c.ok { "${th.green}✓${th.reset}" } else { "${th.red}✗${th.reset}" }
+                out.push(Line { text: "${th.dim}│${th.reset} ${mark} ${th.bold}${c.name}${th.reset} ${preview(c.args, 60)} ${th.dim}${format_ms(c.ms)}${th.reset}\n", err: false })
             }
             for i in 0..shown {
-                out.push(Line { text: "${DIM}│${RESET} ${lines[i]}\n", err: false })
+                out.push(Line { text: "${th.dim}│${th.reset} ${lines[i]}\n", err: false })
             }
             if lines.len() > shown {
-                out.push(Line { text: "${DIM}│ … (${lines.len() - shown} more lines)${RESET}\n", err: false })
+                out.push(Line { text: "${th.dim}│ … (${lines.len() - shown} more lines)${th.reset}\n", err: false })
             }
             // 尾行：全 ok 灰、有失败 RED；Took 右对齐到底
-            let color = if all_ok { DIM } else { RED }
+            let color = if all_ok { th.dim } else { th.red }
             let fill = w - 1 - std.text.str_width(tail)
-            out.push(Line { text: "${color}╰${std.text.repeat("─", fill)}${tail}${RESET}\n", err: false })
+            out.push(Line { text: "${color}╰${std.text.repeat("─", fill)}${tail}${th.reset}\n", err: false })
         },
-        .Compacted { .. } => out.push(Line { text: "${DIM}↻ context compacted (history summarized)${RESET}\n", err: false }),
-        .Warning { text } => out.push(Line { text: "${YELLOW}⚠ ${text}${RESET}\n", err: true }),
+        .Compacted { .. } => out.push(Line { text: "${th.dim}↻ context compacted (history summarized)${th.reset}\n", err: false }),
+        .Warning { text } => out.push(Line { text: "${th.yellow}⚠ ${text}${th.reset}\n", err: true }),
     }
     return out
 }
@@ -572,19 +574,231 @@ pub fn event_lines(ev: view Ev) -> Vec<Line> {
 const CODE_PREVIEW_LINES: u64 = 10
 const OUTPUT_PREVIEW_LINES: u64 = 5
 
-/// T-57 语义色板（256 色，值锁定便于断言）。
-const DIM: str = "\u{1b}[38;5;245m"
-const RESET: str = "\u{1b}[0m"
-const BOLD: str = "\u{1b}[1m"
-const HEAD_ACCENT: str = "\u{1b}[1;38;5;75m"
-const GREEN: str = "\u{1b}[38;5;72m"
-const RED: str = "\u{1b}[38;5;203m"
-const YELLOW: str = "\u{1b}[38;5;220m"
+// ---- T-60: 主题模型（dark/light/plain 三构造；NO_COLOR → plain）----
+
+/// 渲染主题：覆盖全部 SGR 样式槽位。plain = 所有样式串空（只留排版
+/// 字符与光标控制）；dark = T-57 锁定色板；light = 浅底更深灰/深色。
+pub struct Theme {
+    pub reset: str,
+    pub dim: str,
+    pub bold: str,
+    pub italic: str,
+    /// 强调（粗体蓝，头行/提示符/关键字用）
+    pub accent: str,
+    pub green: str,
+    pub red: str,
+    pub yellow: str,
+    /// markdown 专用槽位
+    pub h1: str,
+    pub h2: str,
+    /// 列表符号色（非粗蓝）
+    pub bullet: str,
+    pub hr: str,
+    pub code: str,
+    pub link: str,
+    pub hl_comment: str,
+    pub hl_string: str,
+    pub hl_number: str,
+    /// 思考预览（斜体灰）
+    pub think_preview: str,
+    /// 完整前缀（含样式）：提示符 / you: / blood-code:
+    pub prompt: str,
+    pub s_you: str,
+    pub s_md: str,
+}
+
+/// 深底主题（T-57 色板原值锁定，字节级向后兼容）。
+pub fn Theme.dark() -> Theme {
+    return Theme {
+        reset: "\u{1b}[0m",
+        dim: "\u{1b}[38;5;245m",
+        bold: "\u{1b}[1m",
+        italic: "\u{1b}[3m",
+        accent: "\u{1b}[1;38;5;75m",
+        green: "\u{1b}[38;5;72m",
+        red: "\u{1b}[38;5;203m",
+        yellow: "\u{1b}[38;5;220m",
+        h1: "\u{1b}[1;4;38;5;75m",
+        h2: "\u{1b}[1;38;5;75m",
+        bullet: "\u{1b}[38;5;75m",
+        hr: "\u{1b}[38;5;240m",
+        code: "\u{1b}[38;5;252;48;5;238m",
+        link: "\u{1b}[4;38;5;75m",
+        hl_comment: "\u{1b}[38;5;242m",
+        hl_string: "\u{1b}[38;5;179m",
+        hl_number: "\u{1b}[38;5;75m",
+        think_preview: "\u{1b}[3;38;5;245m",
+        prompt: "\u{1b}[1;38;5;75m❯\u{1b}[0m ",
+        s_you: "\u{1b}[1;36myou:\u{1b}[0m ",
+        s_md: "\u{1b}[38;5;245mblood-code:\u{1b}[0m ",
+    }
+}
+
+/// 浅底主题：灰更深、蓝/绿/红/黄取深色调、code 浅灰底深字。
+pub fn Theme.light() -> Theme {
+    return Theme {
+        reset: "\u{1b}[0m",
+        dim: "\u{1b}[38;5;240m",
+        bold: "\u{1b}[1m",
+        italic: "\u{1b}[3m",
+        accent: "\u{1b}[1;38;5;25m",
+        green: "\u{1b}[38;5;28m",
+        red: "\u{1b}[38;5;160m",
+        yellow: "\u{1b}[38;5;130m",
+        h1: "\u{1b}[1;4;38;5;25m",
+        h2: "\u{1b}[1;38;5;25m",
+        bullet: "\u{1b}[38;5;25m",
+        hr: "\u{1b}[38;5;250m",
+        code: "\u{1b}[38;5;236;48;5;254m",
+        link: "\u{1b}[4;38;5;25m",
+        hl_comment: "\u{1b}[38;5;245m",
+        hl_string: "\u{1b}[38;5;94m",
+        hl_number: "\u{1b}[38;5;25m",
+        think_preview: "\u{1b}[3;38;5;240m",
+        prompt: "\u{1b}[1;38;5;25m❯\u{1b}[0m ",
+        s_you: "\u{1b}[1;38;5;30myou:\u{1b}[0m ",
+        s_md: "\u{1b}[38;5;240mblood-code:\u{1b}[0m ",
+    }
+}
+
+/// 纯文本主题（NO_COLOR）：所有样式串空，只留排版字符与光标控制。
+pub fn Theme.plain() -> Theme {
+    return Theme {
+        reset: "", dim: "", bold: "", italic: "", accent: "",
+        green: "", red: "", yellow: "",
+        h1: "", h2: "", bullet: "", hr: "", code: "", link: "",
+        hl_comment: "", hl_string: "", hl_number: "",
+        think_preview: "",
+        prompt: "❯ ", s_you: "you: ", s_md: "blood-code: ",
+    }
+}
+
+/// 主题档位。
+@derive(std.Eq, Copy)
+pub enum ThemeChoice { Dark, Light, Plain }
+
+/// 环境优先级：NO_COLOR 非空 > BLOOD_CODE_THEME=light|dark > COLORFGBG
+/// 末段（<8 light / >=8 dark）> 默认 dark（终端多数深底；raw 路径另有
+/// OSC 11 实测覆盖）。非法值忽略落到下一级。
+pub fn theme_from_env(no_color: Option<str>, explicit: Option<str>, fgbg: Option<str>) -> ThemeChoice {
+    if no_color is .Some(v) && !v.is_empty() { return .Plain }
+    if explicit is .Some(v) {
+        if v == "light" { return .Light }
+        if v == "dark" { return .Dark }
+    }
+    if fgbg is .Some(v) && !v.is_empty() {
+        // 末段数字（"15;0" → 0）；非纯数字忽略
+        let parts = v.split(";")
+        let last = parts[parts.len() - 1]
+        if !last.is_empty() {
+            let digits = true
+            for b in std.bytes.of_str(last).view_of() {
+                if b < 48 || b > 57 { digits = false }
+            }
+            if digits {
+                let n = std.num.parse_u64(last) ?? 99
+                if n < 8 { return .Light }
+                return .Dark
+            }
+        }
+    }
+    return .Dark
+}
+
+/// 档位 → 主题实例。
+pub fn theme_of(c: ThemeChoice) -> Theme {
+    match c {
+        .Dark => return Theme.dark(),
+        .Light => return Theme.light(),
+        .Plain => return Theme.plain(),
+    }
+}
+
+/// OSC 11 回复解析：ESC]11;rgb:RRRR/GGGG/BBBB（BEL 或 ST 结尾）。
+/// 允许前缀噪声（窗口内用户键入混在前面）；半截/格式非法 → None。
+pub fn parse_osc11_reply(s: str) -> Option<str> {
+    let head = "\u{1b}]11;rgb:"
+    let found = try { s.find(head)? } catch { std.NotFound { .. } => return .None }
+    let at = found + head.len()
+    // 到终结符（BEL 或 ESC \）为止取 payload
+    let n = s.len()
+    let end = n
+    let i = at
+    while i < n {
+        let b = s.byte(i)
+        if b == 7 { end = i; break }
+        if b == 27 && i + 1 < n && s.byte(i + 1) == 92 { end = i; break }
+        i += 1
+    }
+    if end == n { return .None }
+    let payload = s[at..end].clone()
+    // 形态：hex{1,4} / hex{1,4} / hex{1,4}
+    let parts = payload.split("/")
+    if parts.len() != 3 { return .None }
+    for part in parts.view_of() {
+        if part.is_empty() || part.len() > 4 { return .None }
+        for b in std.bytes.of_str(part).view_of() {
+            let hex = (b >= 48 && b <= 57) || (b >= 97 && b <= 102) || (b >= 65 && b <= 70)
+            if !hex { return .None }
+        }
+    }
+    return .Some(payload)
+}
+
+/// 背景亮度判 light：三通道高字节均值 >= 128。
+pub fn osc11_is_light(rgb: str) -> bool {
+    let parts = rgb.split("/")
+    if parts.len() != 3 { return false }
+    let sum: u64 = 0
+    for part in parts.view_of() {
+        // 取前两位 hex 作高字节（1 位则左移补齐）
+        let hi = hex_val(part.byte(0))
+        let lo = if part.len() >= 2 { hex_val(part.byte(1)) } else { hi }
+        sum += hi * 16 + lo
+    }
+    return sum / 3 >= 128
+}
+
+fn hex_val(b: u8) -> u64 {
+    if b >= 48 && b <= 57 { return (b - 48).to_u64() }
+    if b >= 97 && b <= 102 { return (b - 97 + 10).to_u64() }
+    if b >= 65 && b <= 70 { return (b - 65 + 10).to_u64() }
+    return 0
+}
+
+/// 从输入字节剥离完整 OSC 11 回复（含前导 ESC]11; 到 BEL/ST）；
+/// 其余字节原序保留。半截回复不剥（等下一片收完再剥）。
+pub fn strip_osc11_reply(bs: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    let n = bs.len()
+    let i: u64 = 0
+    while i < n {
+        // 找 ESC ] 1 1 ;
+        if bs[i] == 27 && i + 4 < n && bs[i + 1] == 93 && bs[i + 2] == 49 && bs[i + 3] == 49 && bs[i + 4] == 59 {
+            // 找终结符
+            let j = i + 5
+            let end: u64 = 0
+            while j < n {
+                if bs[j] == 7 { end = j + 1; break }
+                if bs[j] == 27 && j + 1 < n && bs[j + 1] == 92 { end = j + 2; break }
+                j += 1
+            }
+            if end > 0 {
+                i = end
+                continue
+            }
+        }
+        out.push_byte(bs[i])
+        i += 1
+    }
+    return out
+}
+
+/// T-60: 色板移入 Theme（dark 构造锁定原值）。
 const CARD_WIDTH: u64 = 40
 const CARD_WIDTH_MAX: u64 = 72
 
 /// T-57: 提示符（❯ 显示宽 1 列 + 空格 = 2 列，与旧 "> " 几何同宽）。
-pub const PROMPT: str = "\u{1b}[1;38;5;75m❯\u{1b}[0m "
 /// T-57: 空闲空输入 placeholder（dim；不是输入内容，提交清块一并清掉）。
 const PLACEHOLDER: str = "输入消息，/help 查看命令"
 
@@ -611,7 +825,7 @@ fn block_unit(cols: u64) -> u64 {
 /// 断点处 SGR 活跃则行尾补 reset、续行 gutter 后重开；OSC8 跨物理行持续；
 /// 无换行残行原样返回（spinner 类路径不折不动）；空行只出 \n。
 /// cols=0（未知宽）只加 gutter 不折行；usable = max(cols-4, 10)。
-pub fn wrap_margined(line: str, cols: u64) -> Vec<str> {
+pub fn wrap_margined(line: str, cols: u64, th: Theme) -> Vec<str> {
     let out = Vec.new<str>()
     if !line.ends_with("\n") || line == "\n" {
         out.push(line.clone())
@@ -624,7 +838,7 @@ pub fn wrap_margined(line: str, cols: u64) -> Vec<str> {
         let n = parts.len()
         let i: u64 = 0
         while i + 1 < n {
-            for row in wrap_margined("${parts[i]}\n", cols).view_of() {
+            for row in wrap_margined("${parts[i]}\n", cols, th).view_of() {
                 out.push(row.clone())
             }
             i += 1
@@ -693,7 +907,7 @@ pub fn wrap_margined(line: str, cols: u64) -> Vec<str> {
         let cw = std.text.str_width(body[i..i + d.len])
         if usable > 0 && w + cw > usable && w > 0 {
             // 断点：SGR 活跃则行尾 reset；续行 gutter 后重开
-            let tail = if active.is_empty() { "" } else { RESET }
+            let tail = if active.is_empty() { "" } else { th.reset }
             out.push("${pad}${cur}${tail}\n")
             cur = ""
             if !active.is_empty() { cur.push(active) }
@@ -722,14 +936,10 @@ fn card_width(edge: str, lines: [str], shown: u64, total: u64) -> u64 {
 }
 
 // ---- T-45 user/assistant 行样式（对齐 T-34 ANSI 风格，不加卡片边框）----
-/// 用户输入行前缀：cyan+bold，正文默认色。实时输出与 prefill 同一形式。
-pub const S_YOU: str = "\u{1b}[1;36myou:\u{1b}[0m "
-/// assistant 前缀：256 灰。实时首条正文首行与 prefill 首行同用。
-pub const S_MD: str = "\u{1b}[38;5;245mblood-code:\u{1b}[0m "
 
 /// 用户输入整行（实时 vt_turn 与 prefill 共用；不渲染 markdown）。
-pub fn user_line(text: str) -> str {
-    return "${S_YOU}${text}\n"
+pub fn user_line(text: str, th: Theme) -> str {
+    return "${th.s_you}${text}\n"
 }
 
 /// T-33: 毫秒 → "12ms" / "0.1s"（PI formatDuration 同口径）。
@@ -742,18 +952,18 @@ fn format_ms(ms: u64) -> str {
 /// resume 预填行：摘要行（dim）+ 历史 user/assistant 行（工具帧/空 assistant 不上屏）。
 /// T-45/ISSUE-2: user 行走 user_line（cyan 前缀）；assistant 行经 MarkdownStream
 /// 渲染（与实时 Delta 同一路径），只首行加 dim 前缀，后续渲染行不加前缀。
-pub fn prefill_lines(history: [HistMsg]) -> Vec<Line> {
+pub fn prefill_lines(history: [HistMsg], th: Theme) -> Vec<Line> {
     let out = Vec.new<Line>()
     for m in history {
         if m.role == "user" {
             if m.content.starts_with("[conversation summary]\n") {
                 let summary = m.content[23..m.content.len()]
-                out.push(Line { text: "${DIM}· [conversation summary] ${summary}${RESET}\n", err: false })
+                out.push(Line { text: "${th.dim}· [conversation summary] ${summary}${th.reset}\n", err: false })
             } else if !m.content.is_empty() {
-                out.push(Line { text: user_line(m.content), err: false })
+                out.push(Line { text: user_line(m.content, th), err: false })
             }
         } else if m.role == "assistant" && !m.content.is_empty() {
-            for l in assistant_lines(m.content).view_of() {
+            for l in assistant_lines(m.content, th).view_of() {
                 out.push(Line { text: l.text.clone(), err: l.err })
             }
         }
@@ -763,8 +973,8 @@ pub fn prefill_lines(history: [HistMsg]) -> Vec<Line> {
 
 /// assistant 历史正文 → 渲染行：feed+flush 全量渲染（围栏/粗体/行内 code/标题），
 /// 首行前加 S_MD 前缀；content 非空但渲染零行（如仅围栏标记）兜底一条前缀行。
-fn assistant_lines(content: str) -> Vec<Line> {
-    let md = MarkdownStream.new()
+fn assistant_lines(content: str, th: Theme) -> Vec<Line> {
+    let md = MarkdownStream.new(th.clone())
     let rendered = md.feed(content)
     let tail = md.flush()
     for l in tail.view_of() {
@@ -772,10 +982,10 @@ fn assistant_lines(content: str) -> Vec<Line> {
     }
     let out = Vec.new<Line>()
     if rendered.len() == 0 {
-        out.push(Line { text: "${S_MD}\n", err: false })
+        out.push(Line { text: "${th.s_md}\n", err: false })
         return out
     }
-    out.push(Line { text: "${S_MD}${rendered[0].text}", err: rendered[0].err })
+    out.push(Line { text: "${th.s_md}${rendered[0].text}", err: rendered[0].err })
     for i in 1..rendered.len() {
         out.push(Line { text: rendered[i].text.clone(), err: rendered[i].err })
     }
@@ -842,7 +1052,7 @@ priv fn disp_col(c: u64, w: u64, cols: u64) -> u64 {
 /// （None = 屏上无块，当前光标行即块顶）。先从上次 caret 物理行回块顶，
 /// 逐逻辑行重画（行内超 cols 由终端 DECAWM 折行），新块变矮清掉多余物理行，
 /// 最后把光标移到新 caret 物理位置。单行 fits 首绘与旧单行字节完全一致。
-pub fn block_render(text: str, caret: u64, cols: u64, prev: Option<BlockGeom>) -> Rendered {
+pub fn block_render(text: str, caret: u64, cols: u64, prev: Option<BlockGeom>, th: Theme) -> Rendered {
     let out = std.bytes.Bytes.new()
     // 从上次 caret 物理位置回块顶（T-51 回归修复：多行时 caret 通常不在块顶）
     if prev is .Some(g) {
@@ -882,7 +1092,7 @@ pub fn block_render(text: str, caret: u64, cols: u64, prev: Option<BlockGeom>) -
     if single_fast {
         out.push_str("\r")
         out.push_str(std.text.repeat(" ", GUTTER))
-        out.push_str(PROMPT)
+        out.push_str(th.prompt)
         out.push_str(lines[0])
         out.push_str("\u{1b}[K")
         // 恰整列宽：末字符留末列（pending wrap），同行回跳按末列算
@@ -894,7 +1104,7 @@ pub fn block_render(text: str, caret: u64, cols: u64, prev: Option<BlockGeom>) -
     out.push_str("\r")
     loop (i: u64 = 0) {
         out.push_str(std.text.repeat(" ", GUTTER))
-        if i == 0 { out.push_str(PROMPT) } else { out.push_str("  ") }
+        if i == 0 { out.push_str(th.prompt) } else { out.push_str("  ") }
         out.push_str(lines[i])
         out.push_str("\u{1b}[K")
         if i + 1 >= lines.len() { break }
@@ -953,10 +1163,12 @@ pub struct Editor {
     pub busy: bool,
     /// T-54: 上次提示符块渲染几何（None = 屏上无块；提交清块后重置）。
     pub geom: Option<BlockGeom> = .None,
+    /// T-60: 渲染主题（提示符/占位样式）。
+    pub theme: Theme,
 }
 
-pub fn Editor.new(cols: u16) -> Editor {
-    return Editor { line: LineState.new(cols), stream: terminal.input_stream(), buf: std.bytes.Bytes.new(), edits: Vec.new<Edit>(), busy: false, geom: .None }
+pub fn Editor.new(cols: u16, move th: Theme) -> Editor {
+    return Editor { line: LineState.new(cols), stream: terminal.input_stream(), buf: std.bytes.Bytes.new(), edits: Vec.new<Edit>(), busy: false, geom: .None, theme: th }
 }
 
 /// T-54: 提交点清块：按上次渲染几何从 caret 清整块（含折行），
@@ -1065,10 +1277,10 @@ pub fn Editor.redraw_hint(mut ed: Editor, prefix: str, hint: bool) -> std.bytes.
         }
         out.push_str("\r")
         out.push_str(std.text.repeat(" ", GUTTER))
-        out.push_str(PROMPT)
-        out.push_str(DIM)
+        out.push_str(ed.theme.prompt)
+        out.push_str(ed.theme.dim)
         out.push_str(ph)
-        out.push_str(RESET)
+        out.push_str(ed.theme.reset)
         out.push_str("\u{1b}[K")
         // 光标回提示符后（绝对列 GUTTER+2）；行尾按 pending-wrap 口径取物理列
         let unit = block_unit(cols)
@@ -1099,7 +1311,7 @@ fn clip_width(s: str, limit: u64) -> str {
 pub fn Editor.redraw_with(mut ed: Editor, prefix: str) -> std.bytes.Bytes {
     let text = "${prefix}${ed.line.input.text()}"
     let caret = prefix.len() + ed.line.input.caret()
-    let r = block_render(text, caret, ed.line.cols.to_u64(), ed.geom)
+    let r = block_render(text, caret, ed.line.cols.to_u64(), ed.geom, ed.theme)
     ed.geom = .Some(r.geom)
     return r.seq
 }
