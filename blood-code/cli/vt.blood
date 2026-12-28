@@ -1350,6 +1350,20 @@ fn run_editor(path: str) -> bool needs { std.sys.Env, std.sys.Process } {
     return ok
 }
 
+/// T-53 红阶段 stub：busy 回合收尾 type-ahead 喂回编辑器（单层旧形态）。
+/// 返回残留中断（quit_pending）。绿阶段改多批循环消费。
+fn consume_ahead(mut ed: vt.Editor, layers: [std.bytes.Bytes]) -> bool {
+    ed.busy = true
+    for bs in layers {
+        let _ = vt.Editor.feed_bytes(mut ed, bs.view_of(), std.perf.now_ns())
+    }
+    let residual = ed.line.quit_pending
+    ed.line.quit_pending = false
+    ed.busy = false
+    let _ = vt.Editor.take_edits(mut ed)
+    return residual
+}
+
 /// T-52: 取走 ctx.prefill 设进输入编辑器（set_text 光标在末尾；不自动提交，
 /// Enter 才提交）。无 prefill 不动输入。raw 循环 .Handled 后单点调用。
 fn apply_prefill(mut ed: vt.Editor, mut ctx: VtContext) {

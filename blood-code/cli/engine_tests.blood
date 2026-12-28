@@ -1377,3 +1377,137 @@ test "engine t38: no usage anywhere keeps prompt_tokens 0" {
         }
     }
 }
+
+// ---- T-53: 硬路径 Warning 归因（红阶段先行）----
+// 溢出关键词 → "(context overflow)" 保持；普通 400 坏请求 → 不声称溢出。
+// 协议不变：恰 2 次请求、round_status=1、Warning 照发。
+
+test "engine t53: overflow_400 recognizes overflow keywords, rejects plain bad request" {
+    assert overflow_400(std.bytes.of_str("{\"error\":{\"message\":\"This model's maximum context length is 8192 tokens\"}}").view_of())
+    assert overflow_400(std.bytes.of_str("context_length_exceeded").view_of())
+    assert overflow_400(std.bytes.of_str("prompt is too long: 12000 tokens > 8192 maximum").view_of())
+    assert overflow_400(std.bytes.of_str("MAXIMUM CONTEXT LENGTH exceeded").view_of())
+    // 普通坏请求：无溢出关键词
+    assert !overflow_400(std.bytes.of_str("{\"error\":{\"message\":\"invalid model name\",\"code\":\"bad_request\"}}").view_of())
+    assert !overflow_400(std.bytes.of_str("").view_of())
+}
+
+test "engine t53: plain 400 after summary failure warns without claiming context overflow" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+        let port: u16 = 39829
+        let long = std.text.repeat("这是一段很长的历史消息内容用来把预算撑爆，", 40)
+        let err_body = "{\"error\":{\"message\":\"invalid model name\",\"type\":\"invalid_request_error\",\"code\":\"bad_request\"}}"
+        // 超长单行（>SSE_LINE_MAX）走 http.ClientError.Response{status:400} 形态（归因有错误体可判）
+        let big = "${err_body} ${std.text.repeat("x", 1_100_000u64)}"
+        let replies = [
+            http_400_reply(err_body),
+            http_400_reply(big),
+        ]
+        let td = std.r#test.TempDir.with_prefix("t53h1")?
+        defer td.close()?
+        let dir = td.join("h1")?
+        let t0 = turn_with_log(dir, "t53h1")?
+        let src = std.tasks.CancelSource.new()
+        defer src.close()
+        scope {
+            let server = fork { fake_gateway(port, replies, src.token())? }
+            try {
+                let t = t0
+                let messages = base_messages()
+                messages.push(gateway.ChatMessage { role: "user", content: long.clone() })
+                messages.push(gateway.ChatMessage { role: "assistant", content: long.clone() })
+                let events = Vec.new<str>()
+                let outcome: Option<TurnOutcome> = try run_turn(settings_for(port), mut t, mut messages, 200, .None, { ev => events.push(event_line(ev)) })
+                src.cancel()
+                let served = server.join()?
+                let .Some(out) = outcome else { fail std.sys.IoError { path: "run_turn failed", kind: .Other { code: 1 } } }
+                // 协议不变：恰 2 次、硬失败、不重试
+                assert served == 2
+                assert out.final_text == ""
+                assert round_status(out.hit_limit, out.done) == 1
+                assert events.len() == 2
+                assert events[0] == "W:warning: compaction summary was empty; continuing with full history"
+                // 普通坏请求：不声称 context overflow
+                assert events[1] == "W:warning: gateway rejected the request with HTTP 400 after compaction summary failed; aborting this turn without retry"
+                let frames = session.replay("${dir}/log.jsonl")?
+                assert frames.len() == 3
+            } catch { e => { src.cancel(); fail e } }
+        }
+    }
+}
+
+test "engine t53: overflow 400 after summary failure keeps the (context overflow) wording" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+        let port: u16 = 39830
+        let long = std.text.repeat("这是一段很长的历史消息内容用来把预算撑爆，", 40)
+        let err_body = "{\"error\":{\"message\":\"maximum context length exceeded\",\"code\":\"context_length_exceeded\"}}"
+        let big = "${err_body} ${std.text.repeat("x", 1_100_000u64)}"
+        let replies = [
+            http_400_reply(err_body),
+            http_400_reply(big),
+        ]
+        let td = std.r#test.TempDir.with_prefix("t53h2")?
+        defer td.close()?
+        let dir = td.join("h2")?
+        let t0 = turn_with_log(dir, "t53h2")?
+        let src = std.tasks.CancelSource.new()
+        defer src.close()
+        scope {
+            let server = fork { fake_gateway(port, replies, src.token())? }
+            try {
+                let t = t0
+                let messages = base_messages()
+                messages.push(gateway.ChatMessage { role: "user", content: long.clone() })
+                messages.push(gateway.ChatMessage { role: "assistant", content: long.clone() })
+                let events = Vec.new<str>()
+                let outcome: Option<TurnOutcome> = try run_turn(settings_for(port), mut t, mut messages, 200, .None, { ev => events.push(event_line(ev)) })
+                src.cancel()
+                let served = server.join()?
+                let .Some(out) = outcome else { fail std.sys.IoError { path: "run_turn failed", kind: .Other { code: 1 } } }
+                assert served == 2
+                assert round_status(out.hit_limit, out.done) == 1
+                assert events.len() == 2
+                // 明确溢出：保持现有文案
+                assert events[1] == "W:warning: gateway rejected the request with HTTP 400 (context overflow) after compaction summary failed; aborting this turn without retry"
+            } catch { e => { src.cancel(); fail e } }
+        }
+    }
+}
+
+test "engine t53: empty non-stream reply keeps conservative overflow wording (no error body to attribute)" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+        let port: u16 = 39831
+        let long = std.text.repeat("这是一段很长的历史消息内容用来把预算撑爆，", 40)
+        // 普通尺寸非 SSE JSON 400：SSE 读取零事件收场（无错误体可判 → 保守超集保持溢出文案）
+        let err_body = "{\"error\":{\"message\":\"invalid model name\",\"code\":\"bad_request\"}}"
+        let replies = [
+            http_400_reply(err_body),
+            http_400_reply(err_body),
+        ]
+        let td = std.r#test.TempDir.with_prefix("t53h3")?
+        defer td.close()?
+        let dir = td.join("h3")?
+        let t0 = turn_with_log(dir, "t53h3")?
+        let src = std.tasks.CancelSource.new()
+        defer src.close()
+        scope {
+            let server = fork { fake_gateway(port, replies, src.token())? }
+            try {
+                let t = t0
+                let messages = base_messages()
+                messages.push(gateway.ChatMessage { role: "user", content: long.clone() })
+                messages.push(gateway.ChatMessage { role: "assistant", content: long.clone() })
+                let events = Vec.new<str>()
+                let outcome: Option<TurnOutcome> = try run_turn(settings_for(port), mut t, mut messages, 200, .None, { ev => events.push(event_line(ev)) })
+                src.cancel()
+                let served = server.join()?
+                let .Some(out) = outcome else { fail std.sys.IoError { path: "run_turn failed", kind: .Other { code: 1 } } }
+                assert served == 2
+                assert round_status(out.hit_limit, out.done) == 1
+                assert events.len() == 2
+                // 现有溢出判据（摘要失败 + 零事件空回复）：文案保持
+                assert events[1] == "W:warning: gateway returned an empty non-stream reply (context overflow) after compaction summary failed; aborting this turn without retry"
+            } catch { e => { src.cancel(); fail e } }
+        }
+    }
+}

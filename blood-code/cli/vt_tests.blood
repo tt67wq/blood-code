@@ -3246,3 +3246,52 @@ test "vt t52 raw loop step: empty editor file keeps current input untouched" {
     }
     }
 }
+
+// ---- T-53: type-ahead 多层消费（红阶段先行）----
+// 连续多个 busy 回合各自的 ahead 都不丢：consume_ahead 按批喂回同一编辑器，
+// 中断批丢弃该批及其后（T-26 语义），返回残留中断。
+
+test "vt t53: consume_ahead feeds every busy layer into the editor buffer" {
+    let ed = vt.Editor.new(80)
+    let l1 = std.bytes.Bytes.new()
+    l1.push_str("ab")
+    let l2 = std.bytes.Bytes.new()
+    l2.push_str("cd")
+    let layers = [l1, l2]
+    let residual = consume_ahead(mut ed, layers)
+    assert !residual
+    // 两轮 busy 的字节都在缓冲里（一层消费旧形态第二批会丢）
+    assert vt.Editor.text(ed) == "abcd"
+    assert !ed.busy
+}
+
+test "vt t53: consume_ahead interrupt layer discards that layer and the rest" {
+    let ed = vt.Editor.new(80)
+    let l1 = std.bytes.Bytes.new()
+    l1.push_str("ab")
+    let l2 = std.bytes.Bytes.new()
+    // 第二层含 Ctrl+C：该层丢弃（ab 保留），第三层不再消费
+    l2.push_bytes(b"cd\x03ef")
+    let l3 = std.bytes.Bytes.new()
+    l3.push_str("gh")
+    let layers = [l1, l2, l3]
+    let residual = consume_ahead(mut ed, layers)
+    assert residual
+    assert vt.Editor.text(ed) == "ab"
+    assert !ed.line.quit_pending
+    assert !ed.busy
+}
+
+test "vt t53: consume_ahead single layer and empty layers keep T-26 semantics" {
+    // 单轮 type-ahead：字节进缓冲，不产生 Submit（busy 中 Enter 不排队）
+    let ed = vt.Editor.new(80)
+    let l1 = std.bytes.Bytes.new()
+    l1.push_bytes(b"hi\r")
+    let layers = [l1]
+    assert !consume_ahead(mut ed, layers)
+    assert vt.Editor.text(ed) == "hi"
+    // 空批列表：无操作
+    let e2 = vt.Editor.new(80)
+    assert !consume_ahead(mut e2, [])
+    assert vt.Editor.text(e2) == ""
+}

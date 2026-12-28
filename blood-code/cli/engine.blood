@@ -71,6 +71,11 @@ fn token_pipe_bridge(cancel: Option<std.tasks.CancelToken>, stop: std.tasks.Canc
     }
 }
 
+/// T-53 红阶段 stub：400 错误体是否上下文溢出（绿阶段按关键词判）。
+fn overflow_400(body: [u8]) -> bool {
+    return true
+}
+
 /// maybe_compact 的收尾形态（T-14）：summary_failed 表示本轮触发过压缩但摘要失败
 /// （已按第一层语义警告继续）；此后主请求若真溢出（400/空回复）走硬失败收尾。
 @derive(Copy)
