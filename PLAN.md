@@ -81,6 +81,7 @@ T-31..T-45（全绿，当前 278）：
 - T-47 fix：命名目标改当前 rex tab（`rex window rename`，不再改 session label）；rex spawn 只在真实 `vt_run`（`VtContext.rex_tab=true`）——测试/库调用继承 `REX_BLOCK` 也不再改所在终端标签（“渲染我”事故）；337 测试绿
 - T-51 输入栏多行：raw 编辑器支持 Shift+Enter（kitty CSI-u/modifyOtherKeys）与 Ctrl+J（legacy LF/kitty）插换行、Enter 仍提交；多行重绘/清块/宽字符光标；多行文本按普通消息走引擎（slash 仅单行）；351 测试绿
 - T-52 `/editor`：slash 命令开 `$EDITOR`（回退 `vi`，空白切 argv），临时退 raw/cooked 给编辑器，读回去尾一个换行填入多行输入栏（不自动提交，可再编辑/Enter 提交）；空文件/失败不改输入；361 测试绿
+- T-53 minor 清理：`consume_ahead` 多批 type-ahead（中断批丢弃该批及后）；双 raw 循环体保持两份 + 镜像声明注释；硬路径 400 归因按错误体关键词区分（普通坏请求不声称 overflow，空体/溢出保持）；371 测试绿
 收官门（未过）：双版本跑同一任务集，行为一致后 Blood 版转正。
 wave-2 候选（自用撞到再做）：blobs 外置、二进制回放缓存、JSONL 治理、
 fx 31% 比例压缩策略对齐、网关 /models 能力查询。
@@ -110,4 +111,3 @@ bug（closed）：ISSUE-2 resume 回放历史时 Markdown 渲染丢失（T-45 �
 活页（未做）：
 - [ ] 双版本同任务集对照 → 转正（M5 收官门）
 - [ ] 超长 JSONL 治理（SSD 紧张时再做）：闲置 N 天 zstd 归档（resume 透明解压）；红线=log.jsonl 只追加、派生物可重建
-- [ ] minor：raw type-ahead 二次消费只一层；raw_loop/vt_run_raw 双循环体需同步；硬路径 Warning 归因保守超集
