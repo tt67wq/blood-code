@@ -126,10 +126,10 @@ test "summarize_prompt asks in Chinese and carries every message" {
 }
 
 /// Project the recorded session fixture into gateway chat messages.
-fn fixture_messages() -> Vec<gateway.ChatMessage> needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
-    let home = std.sys.Env.var("HOME") ?? "/Users/admin"
-    // shortcut: checkout location assumed, same convention as gateway tests
-    let raw = std.sys.Fs.read_text("${home}/Project/blood-code/fixtures/session/log_sample.jsonl")?
+fn fixture_messages() -> Vec<gateway.ChatMessage> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    // `blood test` keeps the caller's cwd: the workspace or a member package.
+    let root = if std.sys.Fs.exists("workspace.blood")? { ".." } else { "../.." }
+    let raw = std.sys.Fs.read_text("${root}/fixtures/session/log_sample.jsonl")?
     let out: Vec<gateway.ChatMessage> = Vec.new()
     out.push(msg("system", "你是 fx。"))
     for line in raw.lines() {

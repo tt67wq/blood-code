@@ -1,12 +1,5 @@
 namespace gateway
 
-/// Read a recorded gateway fixture (real host FS; no network).
-fn tool_fixture(name: str) -> str needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, std.Malformed } {
-    let home = std.sys.Env.var("HOME") ?? "/Users/admin"
-    // shortcut: checkout location assumed; switch to a manifest-relative path if the repo moves
-    std.sys.Fs.read_text("${home}/Project/blood-code/fixtures/gateway/${name}")?
-}
-
 /// Replay a recorded SSE byte stream through acc_apply; returns (acc, events, done).
 fn replay(raw: str) -> (ChunkAcc, u64, bool) fails { std.Malformed, http.BadReply } {
     let bytes = std.bytes.of_str(raw)
@@ -29,7 +22,7 @@ fn replay(raw: str) -> (ChunkAcc, u64, bool) fails { std.Malformed, http.BadRepl
 
 test "tool turn SSE replays to a complete codemode tool_call" {
     provide { std.sys.Host } {
-        let raw = tool_fixture("tool_turn_sse.txt")?
+        let raw = fixture("tool_turn_sse.txt")?
         let (acc, events, done) = replay(raw)?
         assert done
         assert events == 6
@@ -45,7 +38,7 @@ test "tool turn SSE replays to a complete codemode tool_call" {
 
 test "round2 SSE replays to the final text with no tool calls" {
     provide { std.sys.Host } {
-        let raw = tool_fixture("tool_turn_sse_round2.txt")?
+        let raw = fixture("tool_turn_sse_round2.txt")?
         let (acc, events, done) = replay(raw)?
         assert done
         assert events == 10
@@ -100,7 +93,7 @@ test "request body carries exactly one codemode tool with script parameter" {
 
 test "t38: recorded tool-turn SSE tail carries prompt_tokens 228" {
     provide { std.sys.Host } {
-        let raw = tool_fixture("tool_turn_sse.txt")?
+        let raw = fixture("tool_turn_sse.txt")?
         let (acc, _events, done) = replay(raw)?
         assert done
         assert acc.prompt_tokens == 228
@@ -109,7 +102,7 @@ test "t38: recorded tool-turn SSE tail carries prompt_tokens 228" {
 
 test "t38: recorded round2 SSE tail carries prompt_tokens 307" {
     provide { std.sys.Host } {
-        let raw = tool_fixture("tool_turn_sse_round2.txt")?
+        let raw = fixture("tool_turn_sse_round2.txt")?
         let (acc, _events, done) = replay(raw)?
         assert done
         assert acc.prompt_tokens == 307
