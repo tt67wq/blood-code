@@ -1,140 +1,136 @@
 # blood-code
 
-用 [Blood](https://github.com/anomalyco/blood) 语言重写的个人 coding agent CLI。从 Zig 版 fx 做**功能迁移**（fx 只当行为规格，不逐行翻译源码）：保真的只有会话磁盘格式（自家 v2）、网关线上协议（SSE / chat completions）、CLI 参数与交互行为、工具语义。交互是 VT 纯终端形态（非全屏 TUI）。
+**English** | [中文](README.zh-CN.md)
 
-## 特性
+A personal coding agent CLI written in [Blood](https://github.com/anomalyco/blood). The design is inspired by fx (a Zig-based coding agent). Interaction is a plain-terminal VT interface (no full-screen TUI).
 
-- **codemode**：唯一模型工具。Lua 沙箱（vendor Lua FFI）内通过 `tools.*` 桥调用 7 个内置工具：`read_file`、`write_file`、`edit_file`、`glob_files`、`grep_files`、`run_command`、`web_fetch`；协议层只有一种 tool_call。
-- **SSE 流式网关**：OpenAI chat completions 协议（`pkg/http` + `http.tls`），增量流式输出。
-- **会话 v2 JSONL**：每帧 crc32c 封帧，落盘于 `~/.blood-code/sessions/v2/<id>/`；`--resume` / `--list`；退出时打印 `Continue session with: blood-code --resume <id>`。
-- **上下文压缩**：按 settings 预算自动压缩（摘要顶替旧消息），`/compact` 可手动触发。
-- **skills**：`/skills` 列出并启用；从 `~/.claude/skills`、`~/.agents/skills` 与工作区 `.claude/skills`、`.agents/skills` 四根发现。
-- **图片**：Cmd+V / `/paste` 粘贴剪贴板图片（macOS），`/image <path>` 按路径挂图；提交文本里的图片路径自动提升为附件（`[image #N]`），resume 时还原。
-- **输入**：多行编辑（Ctrl+J / Shift+Enter）、`/editor` 调 `$EDITOR`、Tab 补全、Up/Down 历史、`/rename` 改标题（rex 环境下同步改终端 tab）。
-- **渲染**：流式 Markdown——标题分级、列表、引用、box 表格（CJK 列宽）、围栏代码卡片（语法高亮）、OSC 8 超链接；codemode 调用左竖线卡片。
-- **外观**：256 色主题 dark / light / plain；`NO_COLOR`、`BLOOD_CODE_THEME`、`COLORFGBG` 与 OSC 11 终端底色探测自动选档。
-- **thinking**：思考增量折叠暗显（不落盘），等待时 braille spinner + 计时。
+## Features
 
-## 环境与构建
+- **codemode**: the only model-facing tool. A Lua sandbox (vendored via FFI) calls 7 built-in tools through the `tools.*` bridge: `read_file`, `write_file`, `edit_file`, `glob_files`, `grep_files`, `run_command`, `web_fetch`. At the protocol level there is only one kind of tool call.
+- **Streaming gateway**: OpenAI chat completions over SSE (`pkg/http` + `http.tls`), incremental streaming output.
+- **Session v2 JSONL**: every frame is sealed with crc32c and stored under `~/.blood-code/sessions/v2/<id>/`; `--resume` / `--list`; on exit prints `Continue session with: blood-code --resume <id>`.
+- **Context compaction**: automatic compaction based on the settings budget (older messages replaced by a summary); `/compact` triggers it manually.
+- **Skills**: `/skills` lists and activates skills discovered in four roots: `~/.claude/skills`, `~/.agents/skills`, and workspace `.claude/skills`, `.agents/skills`.
+- **Images**: Cmd+V / `/paste` attaches clipboard images (macOS), `/image <path>` attaches by path; image paths in submitted text are promoted to attachments (`[image #N]`) and restored on resume.
+- **Input**: multi-line editing (Ctrl+J / Shift+Enter), `/editor` opens `$EDITOR`, Tab completion, Up/Down history, `/rename` changes the session title (also updates the terminal tab title in Rex).
+- **Rendering**: streaming Markdown — heading levels, lists, quotes, box tables (CJK-aware widths), fenced code cards with syntax highlighting, OSC 8 hyperlinks; codemode calls render as left-rail cards.
+- **Appearance**: 256-color themes dark / light / plain; `NO_COLOR`, `BLOOD_CODE_THEME`, `COLORFGBG`, and an OSC 11 background probe pick the theme automatically.
+- **Thinking**: reasoning deltas collapse into a dim preview (not persisted), with a braille spinner and elapsed timer while waiting.
 
-工具链 blood **0.0.23**（`blood-code/workspace.blood` 锁定）。
+## Requirements and build
+
+Toolchain: blood **0.0.23** (pinned by `blood-code/workspace.blood`).
 
 ```sh
-make build    # 构建 CLI 二进制 -> bin/blood-code（不入库）
-make test     # blood test 全量测试
-make check    # blood check 类型/能力检查
+make build    # build the CLI binary -> bin/blood-code (gitignored)
+make test     # full blood test suite
+make check    # blood check (types/capabilities)
 make lint     # blood lint
 ```
 
-不装二进制也可直接跑：`make tui`（VT 交互）、`make run MSG="一句话"`（单轮）、`make resume ID=<id> MSG="一句话"`、`make list`。
+You can also run without building the binary: `make tui` (VT interactive), `make run MSG="hello"` (single turn), `make resume ID=<id> MSG="hello"`, `make list`.
 
-## 配置
+## Configuration
 
-配置根 `~/.blood-code/`，settings 沿用 fx schema，可直接从 fx 拷贝：
+Config lives under `~/.blood-code/`; settings are read from `~/.blood-code/settings.json` (parsing in `blood-code/config/main.blood`).
+
+| Field | Description |
+|---|---|
+| `provider` | Active provider name |
+| `models.<provider>` | Model name used for that provider |
+| `providers.<provider>.base_url` | Gateway base URL (requests go to `<base_url>/chat/completions`) |
+| `providers.<provider>.auth` | Gateway auth settings |
+| `providers.<provider>.model_metadata.<model>.context_window` | Model context window, used for the compaction budget and status line |
+| `providers.<provider>.model_metadata.<model>.reasoning_efforts` | `/effort` / `--effort` level-to-wire mapping |
+| `auto_compact_tokens` | Top level; compaction threshold in tokens (effective only when >= 50000) |
+| `auto_compact_percent` | Top level; compaction threshold as percent of context window (valid range 10–80) |
+
+Environment variables:
+
+| Variable | Effect |
+|---|---|
+| `NO_COLOR` | Non-empty selects the plain theme (no styling) |
+| `BLOOD_CODE_THEME` | Explicit `light` / `dark` theme (overrides COLORFGBG / OSC 11 probe) |
+| `BLOOD_CODE_COMPACT_BUDGET` | Overrides the compaction budget (tokens; test hook) |
+| `BLOOD_CODE_MAX_ROUNDS` | Max model<->sandbox rounds per turn (default 0 = unlimited) |
+| `EDITOR` | Editor used by `/editor` (falls back to `vi`) |
+
+## Usage
 
 ```sh
-mkdir -p ~/.blood-code && cp ~/.fx/settings.json ~/.blood-code/settings.json
+blood-code                          # VT interactive mode (default; requires a real terminal)
+blood-code --tui                    # same as above
+blood-code --tui --resume <id>      # resume into VT interactive mode (history pre-filled)
+blood-code --resume <id>            # same as above
+blood-code --resume <id> "prompt"   # resume, single turn (streams to stdout)
+blood-code "prompt"                 # new session, single turn
+blood-code --list                   # list the 20 most recent sessions
+blood-code --effort <level> ...     # valid in any mode; level must be in the model's reasoning_efforts map
 ```
 
-关键字段（读取逻辑见 `blood-code/config/main.blood`）：
+Sessions are stored at `~/.blood-code/sessions/v2/<id>/log.jsonl`.
 
-| 字段 | 说明 |
+## Interaction and shortcuts
+
+Prompt character: `❯`.
+
+| Key | Action |
 |---|---|
-| `provider` | 当前 provider 名 |
-| `models.<provider>` | 该 provider 使用的模型名 |
-| `providers.<provider>.base_url` | 网关地址（请求发往 `<base_url>/chat/completions`） |
-| `providers.<provider>.auth` | 网关鉴权（fx schema 字段，随 settings 一并拷贝） |
-| `providers.<provider>.model_metadata.<model>.context_window` | 模型上下文窗口，用于压缩预算与状态行 |
-| `providers.<provider>.model_metadata.<model>.reasoning_efforts` | `/effort` / `--effort` 的 level → wire 映射 |
-| `auto_compact_tokens` | 顶层；压缩 token 阈值（≥ 50000 才生效） |
-| `auto_compact_percent` | 顶层；按窗口百分比压缩（有效区间 10–80） |
+| Enter | Send (slash commands only apply on a single line) |
+| Ctrl+J / Shift+Enter | Insert a newline at the cursor (multi-line input) |
+| Tab | Complete slash command names / `/skills` arguments; repeated Tab cycles candidates |
+| Up / Down | Recall input history (raw path) |
+| ESC | Clear input when idle; interrupt the current turn during a turn |
+| Ctrl+C | Interrupt the current turn; quit when idle |
+| Ctrl+D | Quit (EOF; a pending line is submitted first) |
+| Cmd+V | Attach a clipboard image to the pending message list (macOS, kitty keyboard protocol terminals) |
+| `q` | Type `q` on an empty prompt to quit |
 
-环境变量：
+During a turn, ESC / Ctrl+C only interrupt that turn and return to the prompt; the process does not exit.
 
-| 变量 | 作用 |
+## Slash commands
+
+| Command | Description |
 |---|---|
-| `NO_COLOR` | 非空 → plain 主题（无样式） |
-| `BLOOD_CODE_THEME` | `light` / `dark` 显式选档（优先于 COLORFGBG / OSC 11 探测） |
-| `BLOOD_CODE_COMPACT_BUDGET` | 覆盖压缩预算（token 数，测试注入口） |
-| `BLOOD_CODE_MAX_ROUNDS` | 单回合模型↔沙箱轮数上限（默认 0 = 不限） |
-| `EDITOR` | `/editor` 使用的编辑器（回退 `vi`） |
+| `/help` | List available commands |
+| `/clear` | Clear the screen |
+| `/new` | Start a new session |
+| `/reset` | Clear the current conversation context (only the system message remains; the log is kept) |
+| `/resume [number\|id]` | List sessions for the current directory numbered, switch in-process by number/id; switch directly with an argument |
+| `/status` | Show current configuration and session ID |
+| `/effort [level]` | Show or switch the reasoning effort for the current model |
+| `/skills [name]` | List skills; pass a name to activate and inject it |
+| `/copy` | Copy the last assistant reply to the system clipboard (pbcopy/xclip) |
+| `/paste` | Attach a clipboard image to the next message |
+| `/image <path>` (alias `/img`) | Attach an image by path to the next message |
+| `/compact` | Compact the context now |
+| `/rename <title>` | Set the session title (also updates the current tab and terminal title in Rex) |
+| `/editor` | Open `$EDITOR` for multi-line input (fills the composer, does not submit) |
+| `/quit` (alias `/exit`) | Quit |
 
-## 用法
-
-```sh
-blood-code                          # VT 交互（无参即进；需要真终端）
-blood-code --tui                    # 同上
-blood-code --tui --resume <id>      # 续会话进 VT 交互（预填历史）
-blood-code --resume <id>            # 同上
-blood-code --resume <id> "一句话"    # 续会话单轮（stdout 流式输出）
-blood-code "一句话"                  # 新会话单轮
-blood-code --list                   # 最近 20 条会话列表
-blood-code --effort <level> ...     # 任意模式可加；level 须在模型 reasoning_efforts 映射内
-```
-
-会话存储：`~/.blood-code/sessions/v2/<id>/log.jsonl`（自家 v2 格式，不读 fx 旧会话）。
-
-## 交互与快捷键
-
-提示符 `❯`。
-
-| 按键 | 行为 |
-|---|---|
-| Enter | 发送（slash 命令仅单行生效） |
-| Ctrl+J / Shift+Enter | 光标处插换行（多行输入） |
-| Tab | 补全 slash 命令名 / `/skills` 参数；连续 Tab 轮换候选 |
-| Up / Down | 输入历史回填（raw 路径） |
-| ESC | 空闲清输入；回合中打断本回合 |
-| Ctrl+C | 回合中打断本回合；空闲退出 |
-| Ctrl+D | 退出（EOF；残行先提交） |
-| Cmd+V | 粘贴剪贴板图片挂到待发列表（macOS，kitty 键盘协议终端） |
-| `q` | 空闲时输入 q 退出 |
-
-回合中 ESC / Ctrl+C 只中断当前回合、回到提示符继续，不退出进程。
-
-## Slash 命令
-
-| 命令 | 说明 |
-|---|---|
-| `/help` | 列出可用命令 |
-| `/clear` | 清屏 |
-| `/new` | 新建会话 |
-| `/reset` | 清空当前会话上下文（messages 只留 system；日志不删） |
-| `/resume [number\|id]` | 列当前路径的会话编号列表，输编号/id 进程内切换；带参直切 |
-| `/status` | 显示运行配置与会话 ID |
-| `/effort [level]` | 查看/切换当前模型的推理力度 |
-| `/skills [name]` | 列出 skills；带名启用注入 |
-| `/copy` | 复制最后一条 assistant 回复到系统剪贴板（pbcopy/xclip） |
-| `/paste` | 取剪贴板图片挂到下条消息 |
-| `/image <path>`（别名 `/img`） | 按路径挂图到下条消息 |
-| `/compact` | 立即压缩上下文 |
-| `/rename <title>` | 设会话标题（rex 环境下改当前 tab 名与终端标题） |
-| `/editor` | 打开 `$EDITOR` 编辑多行输入（读回填入输入栏，不自动提交） |
-| `/quit`（别名 `/exit`） | 退出 |
-
-## 仓库结构
+## Repository layout
 
 ```
 blood-code/
-  README.md  PLAN.md  Makefile  fixtures/  bin/(gitignore)
-  blood-code/            # Blood workspace（workspace.blood 锁 toolchain + grants）
-    cli/                 # 入口 main / 引擎 engine / VT 交互 vt / resume / prompt / slash / skills
-    config/              # settings 读取（fx schema）
-    gateway/             # SSE chat completions 网关客户端
-    session/             # v2 JSONL 会话日志（crc32c 封帧 / replay）
-    compactor/           # 上下文压缩预算与计划
-    bridge/              # codemode 沙箱内 tools.* 桥（7 工具）
-    lua/                 # vendor Lua FFI 宿主
-    vt/                  # VT 纯终端面（行编辑器 / Markdown 渲染 / 主题 / 状态上报）
-    spike_http/ spike_tui/  # M0 探路存档
+  README.md  README.zh-CN.md  PLAN.md  Makefile  fixtures/  bin/(gitignored)
+  blood-code/            # Blood workspace (workspace.blood pins toolchain + grants)
+    cli/                 # entry main / engine / VT interaction vt / resume / prompt / slash / skills
+    config/              # settings loading
+    gateway/             # SSE chat completions client
+    session/             # v2 JSONL session log (crc32c frames / replay)
+    compactor/           # context compaction budget and planning
+    bridge/              # tools.* bridge inside the codemode sandbox (7 tools)
+    lua/                 # vendored Lua FFI host
+    vt/                  # plain-terminal VT layer (line editor / Markdown / themes / status)
+    spike_http/ spike_tui/  # M0 spike archive
 ```
 
-`fixtures/` 是行为夹具（SSE 报文样本、tool-turn 请求/回复等），测试对照用。
+`fixtures/` holds behavioral fixtures (SSE samples, tool-turn requests/replies) used by tests.
 
-## 已知限制与红线
+## Known limitations and red lines
 
-- **个人自用**：无 permissions 门，模型可直跑任意命令（full access），风险自负。
-- **TLS unaudited**：HTTPS 走 `pkg/http.tls`，Blood 的 crypto/TLS 未经审计，不用于生产。
-- **不做 MCP、不做 QuickJS**：codemode 只保留 Lua；不做 fx ask，澄清用回复文本。
-- **不兼容 fx 旧会话**：resume 只读自家 v2 JSONL。
-- **Blood pre-alpha**：1.0 前不保语言/工具链兼容；升级单独排期。
+- **Personal use**: no permission gate; the model can run arbitrary commands (full access) at your own risk.
+- **Unaudited TLS**: HTTPS uses `pkg/http.tls`; Blood's crypto/TLS is unaudited and not for production.
+- **No MCP, no QuickJS**: codemode keeps Lua only; there is no permission-ask tool, clarification happens through reply text.
+- **No legacy sessions**: resume only reads this project's own v2 JSONL format.
+- **Blood pre-alpha**: no compatibility guarantees for the language or toolchain before 1.0; upgrades are scheduled separately.
