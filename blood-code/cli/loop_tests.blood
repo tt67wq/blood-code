@@ -142,6 +142,19 @@ test "list_sessions prints a table on stdout" {
     }
 }
 
+test "resume title: --list keeps the first user message for a named session" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sim.SimClockStore(), std.sim.SimClock } {
+        let dir = cli.record_turn("/home", "named", "/ws", "首问", "答复")?
+        let log = session.Log.open_existing(dir)?
+        log.append_title("手动标题")?
+        let rows = cli.recent_sessions("/home")?
+        assert rows[0].title == "手动标题"
+        let listed = cli.session_rows(rows.view_of())
+        assert listed[0].contains("首问")
+        assert !listed[0].contains("手动标题")
+    }
+}
+
 // ---- T-49: workspace 过滤（/resume 只列当前路径会话） ----
 
 test "t49: recent_sessions carries workspace from session_created" {

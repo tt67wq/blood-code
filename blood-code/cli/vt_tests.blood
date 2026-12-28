@@ -2545,6 +2545,17 @@ test "vt t49 slash: /resume lists current-path sessions numbered, excludes curre
                 assert pick.len() == 1
                 assert pick[0] == "t49-old"
                 assert t.id == "t49-cur"
+
+                // Same entry and selection key, now with a persisted title.
+                let log = session.Log.open_existing(old_dir)?
+                log.append_title("旧标题")?
+                log.append_title("新标题\n续名\u{1b}")?
+                let named = dispatch_slash(slash_req("/resume"), mut t, mut messages, 128_000, mut ctx)?
+                let shown = slash_text(named)
+                assert shown.contains("t49-old")
+                assert shown.contains("新标题续名")
+                assert !shown.contains("旧问题甲")
+                assert !shown.contains("\u{1b}")
             }
         }
     }

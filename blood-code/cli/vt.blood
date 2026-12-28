@@ -1194,7 +1194,9 @@ pub fn dispatch_slash(s: Slash, mut t: Turn, mut messages: Vec<gateway.ChatMessa
                 let pick = Vec.new<str>()
                 for i in 0..n {
                     let e = cands[i]
-                    out.line("  ${i + 1}  ${pad_right(e.id, 18u64)}  ${pad_right(mtime_text(e.mtime_ns), 20u64)}  ${e.preview}")
+                    let title = vt.sanitize_title(preview_of(e.title)).trim()
+                    let label = if title.is_empty() { vt.sanitize_title(e.preview) } else { title }
+                    out.line("  ${i + 1}  ${pad_right(e.id, 18u64)}  ${pad_right(mtime_text(e.mtime_ns), 20u64)}  ${label}")
                     pick.push(e.id.clone())
                 }
                 out.line("enter a number or id to resume (blank to cancel)")
