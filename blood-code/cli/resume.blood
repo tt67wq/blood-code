@@ -5,7 +5,7 @@ pub struct BadArgs {
     pub why: str,
 }
 
-/// Parsed argv: mode is "ask" | "resume" | "list".
+/// Parsed argv: mode is "ask" | "resume" | "list" | "slim" | "vt".
 pub struct Args {
     pub mode: str,
     pub id: str = "",
@@ -62,6 +62,12 @@ fn parse_mode(args: [str], effort: str) -> Args fails { BadArgs } {
             return Args { mode: "vt", id: args[2].clone(), effort: effort.clone() }
         }
         fail BadArgs { why: "--tui takes no message; use --tui [--resume <id>] [--effort <level>]" }
+    }
+    if first == "--slim" {
+        if args.len() != 2 || !session.valid_id(args[1]) || !effort.is_empty() {
+            fail BadArgs { why: "--slim needs a single session id" }
+        }
+        return Args { mode: "slim", id: args[1].clone() }
     }
     if first == "--list" {
         return Args { mode: "list", effort: effort.clone() }
@@ -248,6 +254,7 @@ pub fn recent_sessions(home: str) -> Vec<SessionInfo> needs { std.sys.Fs } fails
             .Dir => (),
             _ => continue,
         }
+        if e.name.starts_with(".slim-") { continue }
         let path = "${root}/${e.name}/log.jsonl"
         if !std.sys.Fs.exists(path)? { continue }
         let st = std.sys.Fs.stat(path)?
@@ -308,3 +315,32 @@ pub fn list_sessions() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fa
     return 0
 }
 
+
+/// --slim is local like --list: no settings or gateway required.
+fn slim_session(id: str) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    let .Some(home) = std.sys.Env.var_non_empty("HOME") else {
+        std.sys.Stdio.eprintln("cannot slim session: HOME is unset")
+        return 1
+    }
+    let copy = new_id()
+    let stats = try { session.slim(sessions_dir(home), id, copy)? } catch {
+        session.SlimError { why } => {
+            std.sys.Stdio.eprintln("cannot slim session: ${why}")
+            return 1
+        },
+        session.BadLine { line } => {
+            std.sys.Stdio.eprintln("cannot slim session: corrupt log at line ${line}")
+            return 1
+        },
+        std.sys.IoError { kind, path } => {
+            std.sys.Stdio.eprintln("cannot slim session: ${kind.message()}: ${path}")
+            return 1
+        },
+        _ => {
+            std.sys.Stdio.eprintln("cannot slim session: malformed session log")
+            return 1
+        },
+    }
+    std.sys.Stdio.write_out("copied: ${id} -> ${copy}\nhistory_turns: ${stats.history_turns}\nsize_bytes: ${stats.before} -> ${stats.after}\nresume: blood-code --resume ${copy}\n")?
+    return 0
+}

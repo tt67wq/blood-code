@@ -71,7 +71,8 @@ blood-code --resume <id>            # 同上
 blood-code --resume <id> "一句话"    # 续会话单轮（stdout 流式输出）
 blood-code "一句话"                  # 新会话单轮
 blood-code --list                   # 最近 20 条会话列表
-blood-code --effort <level> ...     # 任意模式可加；level 须在模型 reasoning_efforts 映射内
+blood-code --slim <id>              # 把最近一次压缩摘要和未覆盖的历史复制为新会话，原会话保留
+blood-code --effort <level> ...     # 对话模式可加；level 须在模型 reasoning_efforts 映射内
 ```
 
 会话存储：`~/.blood-code/sessions/v2/<id>/log.jsonl`。

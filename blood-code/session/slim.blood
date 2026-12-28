@@ -1,0 +1,156 @@
+namespace session
+
+pub struct SlimError {
+    pub why: str,
+}
+
+@derive(Copy)
+pub struct SlimStats {
+    pub history_turns: u64,
+    pub before: u64,
+    pub after: u64,
+}
+
+/// Session ids are single directory names (new sessions use lowercase hex).
+pub fn valid_id(id: str) -> bool {
+    if id.is_empty() || id.starts_with("-") { return false }
+    for i in 0..id.len() {
+        let c = id.byte(i)
+        if !std.text.is_ascii_alnum(c) && c != 45 && c != 95 { return false }
+    }
+    return true
+}
+
+/// Total bytes of the log and its regular image files. Never follow links.
+fn session_bytes(dir: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError, SlimError } {
+    let n = std.sys.Fs.stat("${dir}/log.jsonl")?.len
+    let images = "${dir}/images"
+    if std.sys.Fs.exists(images)? {
+        if !(std.sys.Fs.lstat(images)?.kind is .Dir) { fail SlimError { why: "invalid images directory" } }
+        for entry in std.sys.Fs.list(images)? {
+            if entry.kind is .File { n += std.sys.Fs.stat("${images}/${entry.name}")?.len }
+        }
+    }
+    return n
+}
+
+/// Reissue one top-level value, preserving the timestamps and nested data
+/// byte for byte. Only lines already checked by replay_lines reach this path.
+fn reissue(line: str, field: str, encoded: str) -> str fails { std.json.Bad } {
+    let value = std.json.Cursor.new(line).field(field)?
+    let start = value.offset()
+    let end = start + value.raw()?.len()
+    return seal("${line[0..start]}${encoded}${line[end..line.len() - 18u64]}")
+}
+
+fn copy_image(src: str, dst: str, name: str) needs { std.sys.Fs } fails { std.sys.IoError, SlimError } {
+    if !name.starts_with("images/") { fail SlimError { why: "invalid image reference" } }
+    let leaf = name[7..]
+    if leaf.is_empty() || leaf == "." || leaf == ".." || leaf.contains("/") || leaf.contains("\\") || leaf.contains("\x00") || leaf.contains(":") {
+        fail SlimError { why: "invalid image reference" }
+    }
+    let from = "${src}/${name}"
+    let to = "${dst}/${name}"
+    if std.sys.Fs.exists(to)? { return }
+    if !(std.sys.Fs.lstat(from)?.kind is .File) { fail SlimError { why: "expected a regular image file" } }
+    std.sys.Fs.make_dir_all("${dst}/images")?
+    let _ = std.sys.Fs.copy_file(from, to)?
+}
+
+/// Write a new session from the last checkpoint and its uncovered tail.
+/// A single snapshot supplies both the verified frames and the original bytes.
+pub fn slim(root: str, id: str, new_id: str) -> SlimStats
+    needs { std.sys.Fs, std.sys.Clock }
+    fails { SlimError, BadLine, std.sys.IoError, std.Malformed, std.json.Bad }
+{
+    if !valid_id(id) || !valid_id(new_id) { fail SlimError { why: "invalid session id" } }
+    let src = "${root}/${id}"
+    let dst = "${root}/${new_id}"
+    let tmp = "${root}/.slim-${new_id}"
+    if !std.sys.Fs.exists("${src}/log.jsonl")? { fail SlimError { why: "no such session: ${id}" } }
+    if !(std.sys.Fs.lstat(src)?.kind is .Dir) { fail SlimError { why: "invalid source directory" } }
+    if std.sys.Fs.exists(dst)? { fail SlimError { why: "destination session already exists" } }
+    let text = std.sys.Fs.read_regular_bounded_nofollow("${src}/log.jsonl", MAX_LOG_BYTES)?.to_str()?
+    let lines = std.text.lines(text)
+    // Resume tolerates missing optional data. Publishing a new log also
+    // requires every source line to be a complete, valid JSON object.
+    for line in lines.view_of() {
+        if line.is_empty() { continue }
+        let json = std.json.Cursor.new(line)
+        let keys = std.BTreeSet.new<str>()
+        while json.next_field()? is .Some(field) {
+            if !keys.insert(field.key_str()?) { fail SlimError { why: "duplicate frame field" } }
+        }
+        if !json.at_end() { fail SlimError { why: "invalid frame" } }
+    }
+    let frames = replay_lines(lines.view_of())?
+    if frames.is_empty() || frames[0].kind != "session_created" || frames[0].seq != 1 { fail BadLine { line: 1 } }
+    let latest = 0u64
+    let title = 0u64
+    let last_turn = 0u64
+    let last_turn_seq = 0u64
+    for i in 1..frames.len() {
+        let f = frames[i]
+        if f.seq != i + 1 || f.kind != "item" { fail BadLine { line: i + 1 } }
+        if f.turn > last_turn {
+            last_turn = f.turn
+            last_turn_seq = f.seq
+        }
+        if f.item_type == "context_checkpoint" { latest = i }
+        if f.item_type == "title" && !f.text.is_empty() { title = f.seq }
+    }
+    if latest == 0 { fail SlimError { why: "no checkpoint; run /compact first" } }
+    let cp = frames[latest]
+    if cp.summary.trim().is_empty() || cp.covers_through_seq >= cp.seq {
+        fail SlimError { why: "invalid context checkpoint" }
+    }
+    let before = session_bytes(src)?
+    std.sys.Fs.create_dir(tmp)?
+    errdefer { std.sys.Fs.remove_tree(tmp) ?? () }
+    let log = Log { dir: tmp.clone(), seq: 1 }
+    let path = "${tmp}/log.jsonl"
+    let turns = 0u64
+    let last = 0u64
+    let i = 0u64
+    for line in lines.view_of() {
+        if line.is_empty() { continue }
+        let f = frames[i]
+        if i == 0 {
+            append_line(path, reissue(line, "id", std.json.encode(new_id))?)?
+            // Keep turn continuity even if the checkpoint covers the whole log.
+            let covered_turn = if last_turn_seq <= cp.covers_through_seq || last_turn_seq == cp.seq { last_turn } else { 0 }
+            log.append_checkpoint(0, cp.summary, covered_turn)?
+        }
+        // Replay tolerates a missing coverage field as zero. A new copy must
+        // distinguish that from an explicit zero (including re-slimming).
+        if i == latest && cp.covers_through_seq == 0 {
+            let _ = std.json.Cursor.new(line).field("data")?.field("covers_through_seq")?.as_u64()?
+        }
+        i += 1
+        if f.kind != "item" || f.item_type == "context_checkpoint" { continue }
+        // A /rename before the cut still names the resumed session.
+        if f.seq <= cp.covers_through_seq && f.seq != title { continue }
+        if f.item_type == "user" {
+            let data = std.json.Cursor.new(line).field("data")?
+            if data.get_field("images")? is .Some(arr) {
+                let it = arr
+                while it.next_elem()? is .Some(image) {
+                    copy_image(src, tmp, image.as_str()?)?
+                }
+            }
+        }
+        log.seq += 1
+        append_line(path, reissue(line, "seq", "${log.seq}")?)?
+        if f.turn > last {
+            turns += 1
+            last = f.turn
+        }
+    }
+    let verified = replay("${tmp}/log.jsonl")?
+    if verified.len() != log.seq_now() || verified[0].workspace != frames[0].workspace {
+        fail SlimError { why: "could not verify the new session" }
+    }
+    let after = session_bytes(tmp)?
+    std.sys.Fs.rename(tmp, dst)?
+    return SlimStats { history_turns: turns, before: before, after: after }
+}

@@ -1,0 +1,159 @@
+namespace cli
+
+test "slim: command takes exactly one session id" {
+    let a = parse_args(["--slim", "abc123"])?
+    assert a.mode == "slim" && a.id == "abc123"
+    let missing: Option<Args> = try parse_args(["--slim"])
+    assert missing is .None
+    let empty: Option<Args> = try parse_args(["--slim", ""])
+    assert empty is .None
+    let extra: Option<Args> = try parse_args(["--slim", "abc", "extra"])
+    assert extra is .None
+    let traversal: Option<Args> = try parse_args(["--slim", "../other"])
+    assert traversal is .None
+}
+
+test "slim: newest checkpoint plus original tail replays and continues" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("slim")?
+        defer td.close()?
+        let home = td.path()
+        let dir = resume_dir(home, "old")
+        let log = open_log(home, "old", "/项目")?
+        std.sys.Fs.make_dir_all("${dir}/images")?
+        std.sys.write_text("${dir}/images/1.png", "unused")?
+        std.sys.write_text("${dir}/images/2.png", "retained")?
+        log.append_title("手动标题")?
+        log.append_user_images(1, std.text.repeat("旧", 800), ["images/1.png"])?
+        log.append_assistant(1, "a")?
+        log.append_checkpoint(4, "first")?
+        log.append_user(2, "also covered")?
+        log.append_assistant(2, "b")?
+        let covers = log.seq_now()
+        log.append_user_images(3, "tail", ["images/2.png"])?
+        log.append_assistant_tools(3, "[{\"id\":\"c\"}]")?
+        log.append_tool_result(3, "c", "done")?
+        // An uncovered tool turn can precede the checkpoint on disk.
+        log.append_checkpoint(covers, "最新摘要")?
+        log.append_assistant(3, "answer")?
+        let old_path = "${dir}/log.jsonl"
+        let before = std.sys.Fs.read_text(old_path)?
+        let stats = session.slim(sessions_dir(home), "old", "copy")?
+        assert stats.after < stats.before
+        assert stats.history_turns == 1
+        assert std.sys.Fs.read_text(old_path)? == before
+        let dest = resume_dir(home, "copy")
+        assert !std.sys.Fs.exists("${dest}/images/1.png")?
+        assert std.sys.Fs.read_text("${dest}/images/2.png")? == "retained"
+        let frames = session.replay("${dest}/log.jsonl")?
+        assert frames[0].workspace == "/项目"
+        assert frames[1].item_type == "context_checkpoint"
+        assert frames[1].covers_through_seq == 0
+        assert frames[1].summary == "最新摘要"
+        assert session.title_of(frames.view_of()) == "手动标题"
+        assert frames.len() == 7
+        for i in 0..frames.len() { assert frames[i].seq == i + 1 }
+        assert frames[6].turn == 3
+        let src = history(old_path)?
+        let dst = history("${dest}/log.jsonl")?
+        assert dst.len() == 5 && dst.len() == src.len()
+        for i in 0..src.len() {
+            assert src[i].role == dst[i].role
+            assert src[i].content == dst[i].content
+            assert src[i].tool_calls_json == dst[i].tool_calls_json
+            assert src[i].tool_call_id == dst[i].tool_call_id
+        }
+        assert dst[1].images[0] == "${dest}/images/2.png"
+        assert sessions_in_workspace(home, "/项目")?.len() == 2
+        let _ = session.slim(sessions_dir(home), "copy", "again")?
+        assert history("${resume_dir(home, "again")}/log.jsonl")?.len() == dst.len()
+        std.sys.write_text("${home}/.blood-code/settings.json",
+            "{\"provider\":\"fake\",\"providers\":{\"fake\":{\"base_url\":\"http://127.0.0.1:1/v1\"}},\"models\":{\"fake\":\"fake-model\"}}")?
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", home)])?) } {
+            let next = prepare_resume("copy", ["continue"])?
+            assert next.turn == 4 && next.title == "手动标题"
+            assert next.history.len() == src.len()
+        }
+        let more = session.replay("${dest}/log.jsonl")?
+        assert more[7].seq == 8 && more[7].turn == 4
+        assert std.sys.Fs.read_text(old_path)? == before
+    }
+}
+
+test "slim: refuses incomplete sessions and never publishes a partial copy" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("slimfail")?
+        defer td.close()?
+        let home = td.path()
+        let root = sessions_dir(home)
+        let log = open_log(home, "old", "/ws")?
+        log.append_user(1, "question")?
+        let no_checkpoint: Option<session.SlimStats> = try session.slim(root, "old", "copy")
+        assert no_checkpoint is .None
+        log.append_checkpoint(2, "  ")?
+        let blank_summary: Option<session.SlimStats> = try session.slim(root, "old", "copy")
+        assert blank_summary is .None
+        log.append_checkpoint(2, "ok")?
+        let same_id: Option<session.SlimStats> = try session.slim(root, "old", "old")
+        assert same_id is .None
+        log.append_user_images(2, "tail", ["images/missing.png"])?
+        let missing_image: Option<session.SlimStats> = try session.slim(root, "old", "copy")
+        assert missing_image is .None
+        assert std.sys.Fs.list(root)?.len() == 1
+        log.append_checkpoint(log.seq_now(), "newer")?
+        log.append_user_images(3, "bad", ["images/../log.jsonl"])?
+        let bad_path: Option<session.SlimStats> = try session.slim(root, "old", "copy")
+        assert bad_path is .None
+        assert std.sys.Fs.list(root)?.len() == 1
+        std.sys.write_text("${root}/old/log.jsonl", "broken\n")?
+        let corrupt: Option<session.SlimStats> = try session.slim(root, "old", "copy")
+        assert corrupt is .None
+        assert std.sys.Fs.list(root)?.len() == 1
+    }
+}
+
+test "slim: a missing coverage field is not the same as explicit zero" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("slimcp")?
+        defer td.close()?
+        let root = sessions_dir(td.path())
+        let _ = open_log(td.path(), "src", "/ws")?
+        let file = "${root}/src/log.jsonl"
+        let cp = session.seal("{\"v\":1,\"seq\":2,\"kind\":\"item\",\"type\":\"context_checkpoint\",\"data\":{\"summary\":\"incomplete\"}")
+        let before = std.sys.Fs.read_text(file)?
+        std.sys.write_text(file, "${before}${cp}")?
+        let missing: Option<session.SlimStats> = try session.slim(root, "src", "copy")
+        assert missing is .None
+        assert std.sys.Fs.list(root)?.len() == 1
+    }
+}
+
+test "slim: a missing frame or invalid item cannot be hidden by valid CRCs" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("slimgap")?
+        defer td.close()?
+        let root = sessions_dir(td.path())
+        let log = open_log(td.path(), "src", "/ws")?
+        log.append_user(8, "old")?
+        log.append_checkpoint(2, "summary")?
+        let path = "${root}/src/log.jsonl"
+        let original = std.sys.Fs.read_text(path)?
+        let invalid = [
+            "{\"v\":1,\"seq\":4,\"kind\":\"item\",\"type\":\"user\",\"data\":{\"text\":\"x\"},\"seq\":77",
+            "{\"v\":1,\"seq\":5,\"kind\":\"item\",\"type\":\"tool_result\",\"data\":{\"content\":\"orphan\"}",
+            "{\"v\":1,\"seq\":4,\"kind\":\"item\",\"type\":\"user\",\"data\":{\"text\":\"q\",\"images\":[1]}",
+            "{\"v\":1,\"seq\":4,\"kind\":\"item\",\"type\":\"user\",\"data\":{\"text\":\"q\"",
+        ]
+        for bad in invalid {
+            std.sys.write_text(path, "${original}${session.seal(bad)}")?
+            let copy: Option<session.SlimStats> = try session.slim(root, "src", "dst")
+            assert copy is .None
+            assert std.sys.Fs.list(root)?.len() == 1
+        }
+        std.sys.write_text(path, original)?
+        let _ = session.slim(root, "src", "dst")?
+        let frames = session.replay("${root}/dst/log.jsonl")?
+        assert frames.len() == 2
+        assert frames[1].turn == 8
+    }
+}
