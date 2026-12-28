@@ -79,6 +79,7 @@ T-31..T-45（全绿，当前 278）：
 - T-49 `/resume [number|id]`：列当前路径（workspace=cwd）会话编号列表 → 输编号/id 进程内切换（重建 messages/log/turn）；新会话 workspace 记启动 cwd；`/resume <n|id>` 直切；331 测试绿
 - T-50 图片路径提升边界：扩展名后紧贴全角标点/中文/ASCII 句尾标点（`.` 除外）时路径在此结束（fx 只认 ASCII，我们补边界）；336 测试绿
 - T-47 fix：命名目标改当前 rex tab（`rex window rename`，不再改 session label）；rex spawn 只在真实 `vt_run`（`VtContext.rex_tab=true`）——测试/库调用继承 `REX_BLOCK` 也不再改所在终端标签（“渲染我”事故）；337 测试绿
+- T-51 输入栏多行：raw 编辑器支持 Shift+Enter（kitty CSI-u/modifyOtherKeys）与 Ctrl+J（legacy LF/kitty）插换行、Enter 仍提交；多行重绘/清块/宽字符光标；多行文本按普通消息走引擎（slash 仅单行）；351 测试绿
 收官门（未过）：双版本跑同一任务集，行为一致后 Blood 版转正。
 wave-2 候选（自用撞到再做）：blobs 外置、二进制回放缓存、JSONL 治理、
 fx 31% 比例压缩策略对齐、网关 /models 能力查询。
@@ -104,7 +105,6 @@ bug（closed）：ISSUE-2 resume 回放历史时 Markdown 渲染丢失（T-45 �
 - `rex window ls --json` 字段是 `label`；skill 发现只认 4 根（.claude/.agents skills）
 
 功能 plan（待排期）：
-- 输入栏多行：输入框支持多行文本，Shift+Enter 或 Ctrl+J 换行（Enter 仍提交），raw 自绘提示符随行数撑高
 - `/editor`：打开 `$EDITOR`（回退 `vi`）编辑多行输入，保存退出后作为待提交文本填回输入栏（可再编辑/提交）
 
 活页（未做）：
