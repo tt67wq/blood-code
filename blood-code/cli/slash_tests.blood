@@ -68,7 +68,7 @@ test "slash classify_action help returns the help lines" {
         return
     }
     let want = cli.help_lines()
-    assert want.len() == 12
+    assert want.len() == 13
     assert lines.len() == want.len()
     for i in 0..lines.len() {
         assert lines[i] == want[i]
@@ -109,7 +109,7 @@ test "slash classify_action unknown command yields one guidance line" {
 
 test "slash help_lines lists fx commands in fx order with padded columns" {
     let lines = cli.help_lines()
-    let cmds = ["/help", "/clear", "/new", "/reset", "/resume", "/status", "/effort [level]", "/skills", "/copy", "/paste", "/compact", "/quit"]
+    let cmds = ["/help", "/clear", "/new", "/reset", "/resume", "/status", "/effort [level]", "/skills", "/copy", "/paste", "/compact", "/rename <title>", "/quit"]
     let descs = [
         "show available slash commands",
         "start a fresh conversation while keeping managed processes",
@@ -122,6 +122,7 @@ test "slash help_lines lists fx commands in fx order with padded columns" {
         "copy the last assistant response",
         "attach a clipboard image to the next message",
         "summarize context into a fresh window",
+        "rename session",
         "exit the interactive shell",
     ]
     assert lines.len() == cmds.len()
@@ -320,3 +321,44 @@ test "slash completable_commands lists paste as no-arg and /pas completes" {
     assert cli.complete_command("/pas", 0) == "/paste"
     assert cli.complete_count("/pas") == 1
 }
+
+// ---- T-47: /rename 会话命名命令 ----
+
+test "slash classify_action routes rename with payload to Action.Rename" {
+    assert cli.classify_action(cli.Slash { name: "rename", payload: "new title" }) == cli.Action.Rename { title: "new title" }
+    // payload 原样传递（trim 已由 parse_slash 做）；空参也走 Rename（dispatch 打用法）
+    assert cli.classify_action(cli.Slash { name: "rename", payload: "" }) == cli.Action.Rename { title: "" }
+}
+
+test "slash help_lines includes rename with the fx entry and description" {
+    let lines = cli.help_lines()
+    let hit = false
+    for l in lines.view_of() {
+        if l.starts_with("/rename <title>") {
+            hit = true
+            // 命令列宽 15 + 两空格 = 描述从第 17 字节起
+            assert l[17..].clone() == "rename session"
+        }
+    }
+    assert hit
+}
+
+test "slash completable_commands lists rename as has_args and /ren completes with trailing space" {
+    let found = false
+    for (cmd, has_args) in cli.completable_commands().view_of() {
+        if cmd == "rename" {
+            found = true
+            assert has_args
+        }
+    }
+    assert found
+    // /ren 只命中 rename（reset 前缀是 res），带参命令尾加空格
+    assert cli.complete_count("/ren") == 1
+    assert cli.complete_command("/ren", 0) == "/rename "
+    assert cli.complete_command("/rena", 0) == "/rename "
+    assert cli.complete_count("/rena") == 1
+    // /re 命中 reset/resume/rename 三个（清单顺序），既有 /res 两命中不变
+    assert cli.complete_count("/re") == 3
+    assert cli.complete_count("/res") == 2
+}
+

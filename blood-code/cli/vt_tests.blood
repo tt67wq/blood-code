@@ -1678,3 +1678,337 @@ test "vt t46 wiring: cooked loop exit writes state=clear before exit notice" {
         }
     }
 }
+
+// ---- T-47: rex 会话命名接线（红阶段先行）----
+// 改名执行面 = rex_rename（std.sys.Process 服务可注入）：测试提供 ProcessSpy
+// 间谍层记录 argv（不真调本机 rex）；Env.Fixed 注入 REX_BLOCK；
+// OSC 2 走 Stdio.Capture（tty gating 与 T-46 status_write 同款）。
+
+/// T-47: Process 间谍层：run 的命令进 channel（记录面 = tests 持有的
+/// source，into_vec 排干断言）；回 exit 0，不真调本机 rex。
+layer ProcessSpy(move tx: std.sync.Sink<std.sys.Command>): std.sys.Process {
+    defer spy_sink_drop(move tx)
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        match tx.try_send(cmd.clone()) { .Ok(_) => (), .Err(_) => () }
+        std.sys.Output { status: std.sys.Exit.Code { code: 0 }, stdout: "", stderr: "" }
+    }
+    fn self_path() -> str fails { std.sys.IoError } {
+        fail std.sys.io(std.sys.IoKind.NotFound, "")
+    }
+    fn pid() -> u32 { 1 }
+    fn kill(pid: u64, sig: i32) fails { std.os.Errno } {
+        let _ = pid
+        let _ = sig
+        fail std.os.Errno { code: std.os.ESRCH }
+    }
+    fn ignore_sigpipe() { () }
+    fn exit(code: u8) { let _ = code }
+}
+
+/// 测试收尾：释放间谍 channel（defer 只认非泛型直调）。
+fn spy_ch_release(move ch: std.sync.Channel<std.sys.Command>) {
+    ch.release()
+}
+
+/// 层收尾：释放间谍 sink（defer 只认非泛型直调）。
+fn spy_sink_drop(move tx: std.sync.Sink<std.sys.Command>) {
+    tx.release()
+}
+
+/// T-47: 找不到 rex 的 Process 形态（run 一律 NotFound）。
+layer RexGone: std.sys.Process {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        let _ = cmd
+        fail std.sys.io(std.sys.IoKind.NotFound, "rex")
+    }
+    fn self_path() -> str fails { std.sys.IoError } {
+        fail std.sys.io(std.sys.IoKind.NotFound, "")
+    }
+    fn pid() -> u32 { 1 }
+    fn kill(pid: u64, sig: i32) fails { std.os.Errno } {
+        let _ = pid
+        let _ = sig
+        fail std.os.Errno { code: std.os.ESRCH }
+    }
+    fn ignore_sigpipe() { () }
+    fn exit(code: u8) { let _ = code }
+}
+
+test "vt t47 wiring: auto-name fires once on first valid turn, not on the second" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+    let spy_ch = std.sync.Channel.unbounded<std.sys.Command>()
+    let spy_tx = spy_ch.sink()
+    defer spy_ch_release(move spy_ch)
+    provide { std.sys.Stdio.Capture, ProcessSpy(move spy_tx), std.sys.Env.Fixed(std.sys.EnvMap.from([("REX_BLOCK", "block:t47")])?) } {
+        std.sys.Stdio.Capture.set_tty(true)
+        let port: u16 = 39961
+        let replies = [sse_reply([delta_chunk("答")], true), sse_reply([delta_chunk("答")], true)]
+        let td = std.r#test.TempDir.with_prefix("t47a1")?
+        defer td.close()?
+        let dir = td.join("s1")?
+        let t0 = turn_with_log(dir, "s1")?
+        let t = Turn { msg: "", settings: settings_for(port), home: t0.home, id: t0.id, dir: t0.dir, log: t0.log }
+        let messages = Vec.new<gateway.ChatMessage>()
+        messages.push(gateway.ChatMessage { role: "system", content: "sys" })
+        let ctx = VtContext {}
+        let src = std.tasks.CancelSource.new()
+        defer src.close()
+        scope {
+            let server = fork { fake_gateway(port, replies, src.token())? }
+            try {
+                vt_turn(mut t, mut messages, 128_000, "修复登录 bug\n更多细节忽略", mut BusyKeys.cooked(), mut ctx)
+                vt_turn(mut t, mut messages, 128_000, "第二个问题不该改名", mut BusyKeys.cooked(), mut ctx)
+                src.cancel()
+                let served = server.join()?
+                assert served == 2
+                // 改名执行面只跑一次，标题取首条消息首个非空行
+                let cmds = Vec.new<std.sys.Command>()
+                let _ = std.sync.Channel.drain(spy_ch, mut cmds)
+                assert cmds.len() == 1
+                assert cmds[0].program == "rex"
+                assert cmds[0].args[2] == "修复登录 bug"
+                assert ctx.title == "修复登录 bug"
+                // OSC 2 终端标题同步写出（清洗后内容 + BEL 终止）
+                let out = std.sys.Stdio.Capture.stdout_text()?
+                assert t46_count(out, "\u{1b}]2;修复登录 bug\u{7}") == 1
+            } catch { e => { src.cancel(); fail e } }
+        }
+    }
+    }
+}
+
+test "vt t47 wiring: no REX_BLOCK skips rex rename but keeps title and OSC 2" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+    let spy_ch = std.sync.Channel.unbounded<std.sys.Command>()
+    let spy_tx = spy_ch.sink()
+    defer spy_ch_release(move spy_ch)
+    provide { std.sys.Stdio.Capture, ProcessSpy(move spy_tx), std.sys.Env.Fixed(std.sys.EnvMap.from([])?) } {
+        std.sys.Stdio.Capture.set_tty(true)
+        let port: u16 = 39962
+        let replies = [sse_reply([delta_chunk("答")], true)]
+        let td = std.r#test.TempDir.with_prefix("t47a2")?
+        defer td.close()?
+        let dir = td.join("s2")?
+        let t0 = turn_with_log(dir, "s2")?
+        let t = Turn { msg: "", settings: settings_for(port), home: t0.home, id: t0.id, dir: t0.dir, log: t0.log }
+        let messages = Vec.new<gateway.ChatMessage>()
+        messages.push(gateway.ChatMessage { role: "system", content: "sys" })
+        let ctx = VtContext {}
+        let src = std.tasks.CancelSource.new()
+        defer src.close()
+        scope {
+            let server = fork { fake_gateway(port, replies, src.token())? }
+            try {
+                vt_turn(mut t, mut messages, 128_000, "无 rex 环境", mut BusyKeys.cooked(), mut ctx)
+                src.cancel()
+                let served = server.join()?
+                assert served == 1
+                // 非 rex 终端：不 spawn（间谍层零记录）；标题/OSC 2 照设
+                let cmds = Vec.new<std.sys.Command>()
+        let _ = std.sync.Channel.drain(spy_ch, mut cmds)
+        assert cmds.len() == 0
+                assert ctx.title == "无 rex 环境"
+                let out = std.sys.Stdio.Capture.stdout_text()?
+                assert out.contains("\u{1b}]2;无 rex 环境\u{7}")
+            } catch { e => { src.cancel(); fail e } }
+        }
+    }
+    }
+}
+
+test "vt t47 wiring: non-tty turn writes no OSC 2" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+    let spy_ch = std.sync.Channel.unbounded<std.sys.Command>()
+    let spy_tx = spy_ch.sink()
+    defer spy_ch_release(move spy_ch)
+    provide { std.sys.Stdio.Capture, ProcessSpy(move spy_tx), std.sys.Env.Fixed(std.sys.EnvMap.from([("REX_BLOCK", "block:t47")])?) } {
+        std.sys.Stdio.Capture.set_tty(false)
+        let port: u16 = 39963
+        let replies = [sse_reply([delta_chunk("答")], true)]
+        let td = std.r#test.TempDir.with_prefix("t47a3")?
+        defer td.close()?
+        let dir = td.join("s3")?
+        let t0 = turn_with_log(dir, "s3")?
+        let t = Turn { msg: "", settings: settings_for(port), home: t0.home, id: t0.id, dir: t0.dir, log: t0.log }
+        let messages = Vec.new<gateway.ChatMessage>()
+        messages.push(gateway.ChatMessage { role: "system", content: "sys" })
+        let src = std.tasks.CancelSource.new()
+        defer src.close()
+        scope {
+            let server = fork { fake_gateway(port, replies, src.token())? }
+            try {
+                vt_turn(mut t, mut messages, 128_000, "管道无终端标题", mut BusyKeys.cooked(), mut VtContext {})
+                src.cancel()
+                let served = server.join()?
+                assert served == 1
+                let out = std.sys.Stdio.Capture.stdout_text()?
+                assert !out.contains("\u{1b}]2;")
+            } catch { e => { src.cancel(); fail e } }
+        }
+    }
+    }
+}
+
+test "vt t47 wiring: /rename sets title, calls rename executor and writes OSC 2" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+    let spy_ch = std.sync.Channel.unbounded<std.sys.Command>()
+    let spy_tx = spy_ch.sink()
+    defer spy_ch_release(move spy_ch)
+    provide { std.sys.Stdio.Capture, ProcessSpy(move spy_tx), std.sys.Env.Fixed(std.sys.EnvMap.from([("REX_BLOCK", "block:t47")])?) } {
+        std.sys.Stdio.Capture.set_tty(true)
+        let td = std.r#test.TempDir.with_prefix("t47r1")?
+        defer td.close()?
+        let dir = td.join("r1")?
+        let t = slash_turn_for(dir, "sid-t47", "fake-model")?
+        let messages = slash_messages()
+        let ctx = VtContext {}
+        let before = session.replay("${t.dir}/log.jsonl")?
+        let out = dispatch_slash(slash_req("/rename 我的 会话"), mut t, mut messages, 128_000, mut ctx)?
+        assert slash_text(out).contains("renamed to \"我的 会话\"")
+        assert ctx.title == "我的 会话"
+        let cmds = Vec.new<std.sys.Command>()
+                let _ = std.sync.Channel.drain(spy_ch, mut cmds)
+        assert cmds.len() == 1
+        assert cmds[0].program == "rex"
+        assert cmds[0].args[2] == "我的 会话"
+        // OSC 2 直接落 stdout（不进 scrollback 行）
+        let stdout = std.sys.Stdio.Capture.stdout_text()?
+        assert stdout.contains("\u{1b}]2;我的 会话\u{7}")
+        // slash 本地执行：session 日志帧数不变
+        let after = session.replay("${t.dir}/log.jsonl")?
+        assert after.len() == before.len()
+    }
+    }
+}
+
+test "vt t47 wiring: /rename without payload prints usage and changes nothing" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+    let spy_ch = std.sync.Channel.unbounded<std.sys.Command>()
+    let spy_tx = spy_ch.sink()
+    defer spy_ch_release(move spy_ch)
+    provide { std.sys.Stdio.Capture, ProcessSpy(move spy_tx), std.sys.Env.Fixed(std.sys.EnvMap.from([("REX_BLOCK", "block:t47")])?) } {
+        std.sys.Stdio.Capture.set_tty(true)
+        let td = std.r#test.TempDir.with_prefix("t47r2")?
+        defer td.close()?
+        let dir = td.join("r2")?
+        let t = slash_turn_for(dir, "sid-t47u", "fake-model")?
+        let messages = slash_messages()
+        let ctx = VtContext {}
+        let out = dispatch_slash(slash_req("/rename"), mut t, mut messages, 128_000, mut ctx)?
+        assert slash_text(out).contains("usage: /rename <title>")
+        assert ctx.title.is_empty()
+        let cmds = Vec.new<std.sys.Command>()
+        let _ = std.sync.Channel.drain(spy_ch, mut cmds)
+        assert cmds.len() == 0
+        let stdout = std.sys.Stdio.Capture.stdout_text()?
+        assert !stdout.contains("\u{1b}]2;")
+    }
+    }
+}
+
+test "vt t47 wiring: manual rename freezes auto-name for later turns" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+    let spy_ch = std.sync.Channel.unbounded<std.sys.Command>()
+    let spy_tx = spy_ch.sink()
+    defer spy_ch_release(move spy_ch)
+    provide { std.sys.Stdio.Capture, ProcessSpy(move spy_tx), std.sys.Env.Fixed(std.sys.EnvMap.from([("REX_BLOCK", "block:t47")])?) } {
+        std.sys.Stdio.Capture.set_tty(true)
+        let port: u16 = 39964
+        let replies = [sse_reply([delta_chunk("答")], true)]
+        let td = std.r#test.TempDir.with_prefix("t47r3")?
+        defer td.close()?
+        let dir = td.join("r3")?
+        let t0 = turn_with_log(dir, "r3")?
+        let t = Turn { msg: "", settings: settings_for(port), home: t0.home, id: t0.id, dir: t0.dir, log: t0.log }
+        let messages = Vec.new<gateway.ChatMessage>()
+        messages.push(gateway.ChatMessage { role: "system", content: "sys" })
+        let ctx = VtContext {}
+        let _ = dispatch_slash(slash_req("/rename manual"), mut t, mut messages, 128_000, mut ctx)?
+        let src = std.tasks.CancelSource.new()
+        defer src.close()
+        scope {
+            let server = fork { fake_gateway(port, replies, src.token())? }
+            try {
+                vt_turn(mut t, mut messages, 128_000, "自动推导不该覆盖手动标题", mut BusyKeys.cooked(), mut ctx)
+                src.cancel()
+                let served = server.join()?
+                assert served == 1
+                assert ctx.title == "manual"
+                // 只有手动那一次改名执行
+                let cmds = Vec.new<std.sys.Command>()
+                let _ = std.sync.Channel.drain(spy_ch, mut cmds)
+                assert cmds.len() == 1
+                assert cmds[0].args[2] == "manual"
+            } catch { e => { src.cancel(); fail e } }
+        }
+    }
+    }
+}
+
+test "vt t47 wiring: cooked loop exit clears the OSC 2 title" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+        provide { std.sys.Stdio.Capture } {
+            std.sys.Stdio.Capture.set_tty(true)
+            let td = std.r#test.TempDir.with_prefix("t47x1")?
+            defer td.close()?
+            let dir = td.join("x1")?
+            let t = slash_turn_for(dir, "sid-t47x", "cooked-model")?
+            let messages = slash_messages()
+            std.sys.Stdio.Capture.feed_text("q\n")
+            let code = vt_run_cooked(mut t, mut messages, 128_000, mut VtContext {})?
+            assert code == 0
+            let out = std.sys.Stdio.Capture.stdout_text()?
+            assert out.contains("\u{1b}]2;\u{7}")
+            // 清空在 resume 提示之前
+            let c_at = out.find("\u{1b}]2;\u{7}")?
+            let n_at = out.find("Continue session with:")?
+            assert c_at < n_at
+        }
+    }
+}
+
+test "vt t47 wiring: rex_rename runs rex session rename with title as one argv" {
+    let spy_ch = std.sync.Channel.unbounded<std.sys.Command>()
+    let spy_tx = spy_ch.sink()
+    defer spy_ch_release(move spy_ch)
+    provide { ProcessSpy(move spy_tx), std.sys.Env.Fixed(std.sys.EnvMap.from([("REX_BLOCK", "block:t47")])?) } {
+        assert rex_rename("a b; rm -rf /")
+        let cmds = Vec.new<std.sys.Command>()
+                let _ = std.sync.Channel.drain(spy_ch, mut cmds)
+        assert cmds.len() == 1
+        assert cmds[0].program == "rex"
+        assert cmds[0].args.len() == 3
+        assert cmds[0].args[0] == "session"
+        assert cmds[0].args[1] == "rename"
+        // 标题整体单 argv，不拼 shell
+        assert cmds[0].args[2] == "a b; rm -rf /"
+    }
+    let spy_ch = std.sync.Channel.unbounded<std.sys.Command>()
+    let spy_tx = spy_ch.sink()
+    defer spy_ch_release(move spy_ch)
+    provide { ProcessSpy(move spy_tx), std.sys.Env.Fixed(std.sys.EnvMap.from([])?) } {
+        // 无 REX_BLOCK：不 spawn（间谍层零记录）
+        assert rex_rename("a title")
+        let cmds = Vec.new<std.sys.Command>()
+        let _ = std.sync.Channel.drain(spy_ch, mut cmds)
+        assert cmds.len() == 0
+    }
+    let spy_ch = std.sync.Channel.unbounded<std.sys.Command>()
+    let spy_tx = spy_ch.sink()
+    defer spy_ch_release(move spy_ch)
+    provide { ProcessSpy(move spy_tx), std.sys.Env.Fixed(std.sys.EnvMap.from([("REX_BLOCK", "")])?) } {
+        // REX_BLOCK 空串同样视为非 rex 终端
+        assert rex_rename("a title")
+        let cmds = Vec.new<std.sys.Command>()
+        let _ = std.sync.Channel.drain(spy_ch, mut cmds)
+        assert cmds.len() == 0
+    }
+}
+
+test "vt t47 wiring: rex_rename failure is silent and never fails the turn" {
+    // IoError（NotFound）→ false，不 fail、不打断回合
+    provide { RexGone, std.sys.Env.Fixed(std.sys.EnvMap.from([("REX_BLOCK", "block:t47")])?) } {
+        assert !rex_rename("a title")
+    }
+}
+

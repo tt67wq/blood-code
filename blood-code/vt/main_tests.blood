@@ -533,3 +533,79 @@ test "vt t41: history_prev/history_next pure cursor methods" {
 }
 
 
+
+// ---- T-47: 会话标题推导 + OSC 2 终端标题（红阶段先行）----
+// derive_title 行为规格对照 fx session_display_metadata.zig（首个非空行、
+// trim、≤8 词、≤240 字节、UTF-8 安全截断加 ...）；sanitize_title 对照
+// fx render.zig sanitizedTerminalTitleLabel（去 C0/DEL/C1）。
+
+test "vt t47: derive_title takes the trimmed first non-empty line" {
+    assert derive_title("hello world") == .Some("hello world")
+    assert derive_title("  你好世界  ") == .Some("你好世界")
+    // 多行取首个非空行；纯空格行跳过取下一行
+    assert derive_title("first line\nsecond line") == .Some("first line")
+    assert derive_title("\n   \n\t\nreal title\nignored") == .Some("real title")
+    // \r\n 行尾归一
+    assert derive_title("crlf title\r\nnext") == .Some("crlf title")
+}
+
+test "vt t47: derive_title returns None for blank or slash-only text" {
+    assert derive_title("") is .None
+    assert derive_title("   ") is .None
+    assert derive_title("\n \n\t\n") is .None
+    assert derive_title("/help") is .None
+    assert derive_title("  /effort high  ") is .None
+    assert derive_title("/rename x") is .None
+    // 仅 slash 命令指单行命令；多行首行是命令时取后续首个非空行
+    assert derive_title("/skills foo\nreal text") == .Some("real text")
+}
+
+test "vt t47: derive_title caps at 8 words joined by single spaces" {
+    assert derive_title("one two three four five six seven eight nine ten") == .Some("one two three four five six seven eight...")
+    // 恰好 8 词：不截断不加 ...
+    assert derive_title("one two three four five six seven eight") == .Some("one two three four five six seven eight")
+    // 词间多空白折叠成单空格（fx cappedTitle 同口径）
+    assert derive_title("a  b\tc d e f g h i j") == .Some("a b c d e f g h...")
+}
+
+test "vt t47: derive_title caps at 240 bytes with ... and UTF-8-safe cut" {
+    let long = std.text.repeat("x", 512)
+    let .Some(t) = derive_title(long) else {
+        assert false
+        return
+    }
+    assert t.len() == 240
+    assert t.ends_with("...")
+    assert t == "${std.text.repeat("x", 237)}..."
+    // 中文 3 字节/字：80 个汉字 = 240 字节，恰好放下不截断
+    let han80 = std.text.repeat("汉", 80)
+    assert derive_title(han80) == .Some(han80)
+    // 81 个汉字 = 243 字节：截到 237 字节 = 79 个汉字（UTF-8 边界）+ ...
+    let han81 = std.text.repeat("汉", 81)
+    let .Some(cut) = derive_title(han81) else {
+        assert false
+        return
+    }
+    assert cut == "${std.text.repeat("汉", 79)}..."
+    assert cut.len() == 240
+    std.bytes.validate_utf8(std.bytes.of_str(cut).view_of())?
+}
+
+test "vt t47: sanitize_title strips C0, DEL and C1 controls" {
+    assert sanitize_title("plain 你好") == "plain 你好"
+    // BEL / ESC 注入被剔除（\x07 提前终止 OSC、\x1b 开新序列）
+    assert sanitize_title("a\u{7}b\u{1b}c") == "abc"
+    // NUL、换行、tab、DEL
+    assert sanitize_title("a\u{0}b\nc\td\u{7f}e") == "abcde"
+    // C1（U+0080..U+009F，UTF-8 双字节）也剔除
+    assert sanitize_title("x\u{80}y\u{9f}z") == "xyz"
+    assert sanitize_title("") == ""
+}
+
+test "vt t47: title_seq / title_clear_seq byte shapes" {
+    // OSC 2 + BEL 终止；内容先清洗，\x07/\x1b 注入进不了序列
+    assert title_seq("hello") == "\u{1b}]2;hello\u{7}"
+    assert title_seq("a\u{7}b\u{1b}[31m") == "\u{1b}]2;ab[31m\u{7}"
+    assert title_clear_seq() == "\u{1b}]2;\u{7}"
+}
+
