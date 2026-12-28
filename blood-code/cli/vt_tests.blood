@@ -3583,3 +3583,244 @@ test "vt t59 wiring: short thinking (<=3 lines) has no fold note; thinking-only 
     }
     }
 }
+
+// ---- T-63: 输入栏 suggestion 接线（红阶段先行）----
+// fake_gateway 顺序回两个 SSE（回合回复 + 建议回复）；raw 循环步进面与
+// vt_run_raw 各分支同款调用链（t52 先例）。Tab 接受不提交；键入隐藏清空恢复。
+// 线性收尾与 vt_turn 键盘泵同款：cancel → join → close → into_vec。
+
+test "vt t63 wiring: suggest_pump fetches suggestion via gateway, sanitized result on channel" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+        let port: u16 = 39831
+        let replies = [ sse_reply([delta_chunk("  \"继续吧\"  ")], true) ]
+        let url = "http://127.0.0.1:${port}/v1"
+        let src = std.tasks.CancelSource.new()
+        defer src.close()
+        scope {
+            let server = fork { fake_gateway(port, replies, src.token())? }
+            let ch = std.sync.Channel.unbounded<Option<str>>()
+            let cancel = std.tasks.CancelSource.new()
+            let task = fork { suggest_pump(ch.sink(), cancel.share(), url, "fast/suggest", "要不要继续？") }
+            // 等到结果或 5s（假网关本机毫秒级）
+            let deadline = std.perf.now_ns() + 5_000_000_000
+            loop {
+                if ch.len() > 0 { break }
+                if std.perf.now_ns() >= deadline { break }
+                let _ = try { std.tasks.sleep(std.time.millis(10))? } catch { std.tasks.Cancelled { .. } => () }
+            }
+            cancel.cancel()
+            task.join_ok()
+            cancel.close()
+            let vals = ch.into_vec()
+            assert vals.len() == 1
+            assert vals[0] == .Some("继续吧")
+            src.cancel()
+            let served = server.join()?
+            assert served == 1
+        }
+    }
+}
+
+test "vt t63 wiring: NONE suggestion arrives as None (silent drop)" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+        let port: u16 = 39832
+        let replies = [ sse_reply([delta_chunk("NONE")], true) ]
+        let url = "http://127.0.0.1:${port}/v1"
+        let src = std.tasks.CancelSource.new()
+        defer src.close()
+        scope {
+            let server = fork { fake_gateway(port, replies, src.token())? }
+            let ch = std.sync.Channel.unbounded<Option<str>>()
+            let cancel = std.tasks.CancelSource.new()
+            let task = fork { suggest_pump(ch.sink(), cancel.share(), url, "fast/suggest", "答复") }
+            let deadline = std.perf.now_ns() + 5_000_000_000
+            loop {
+                if ch.len() > 0 { break }
+                if std.perf.now_ns() >= deadline { break }
+                let _ = try { std.tasks.sleep(std.time.millis(10))? } catch { std.tasks.Cancelled { .. } => () }
+            }
+            cancel.cancel()
+            task.join_ok()
+            cancel.close()
+            let vals = ch.into_vec()
+            assert vals.len() == 1
+            assert vals[0] is .None
+            src.cancel()
+            let served = server.join()?
+            assert served == 1
+        }
+    }
+}
+
+test "vt t63 wiring: full raw-loop steps — turn completes, ghost appears, Tab fills without submit" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+    provide { std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.set_tty(true)
+        let port: u16 = 39833
+        let replies = [
+            sse_reply([delta_chunk("要不要继续？")], true),
+            sse_reply([delta_chunk("继续吧")], true),
+        ]
+        let td = std.r#test.TempDir.with_prefix("t63a1")?
+        defer td.close()?
+        let dir = td.join("a1")?
+        let t0 = slash_turn_for(dir, "sid-t63a1", "fake-model")?
+        let settings = config.Settings { provider: "fake", base_url: "http://127.0.0.1:${port}/v1", model: "fake-model", prompt_suggestion_model: "fast/suggest" }
+        let t = Turn { msg: "", settings: settings, home: t0.home, id: t0.id, dir: t0.dir, log: t0.log }
+        let messages = slash_messages()
+        let ctx = VtContext {}
+        let ed = vt.Editor.new(80, move vt.Theme.dark())
+        let src = std.tasks.CancelSource.new()
+        defer src.close()
+        // 第一步：提交一句话（vt_run_raw .Submit 分支同款调用链；可失败步在 fork 前）
+        let _ = vt.Editor.feed_bytes(mut ed, std.bytes.of_str("你好\r").view_of(), 1_000_000)
+        let edits = vt.Editor.take_edits(mut ed)
+        assert edits.len() == 1
+        let tx = match edits[0] { .Submit { text } => text.clone(), _ => "" }
+        let clear_seq = vt.Editor.submit_clear(mut ed, tx)
+        scope {
+            std.sys.Stdio.write_out(clear_seq.view_of())?
+            let server = fork { fake_gateway(port, replies, src.token())? }
+            let busy = run_turn_held(mut t, mut messages, 128_000, tx, mut ctx)
+            assert busy.completed
+            // 第二步：回合正常完成 + 输入空 + 无图 → 发起建议（gate 同 vt_run_raw）
+            let gate = Gate { model_configured: !t.settings.prompt_suggestion_model.is_empty(), turn_completed: busy.completed, editor_empty: vt.Editor.text(ed).is_empty(), interactive_tui: true, task_running: false }
+            assert should_generate(gate)
+            let tail = source_tail(ctx.last_reply) ?? ""
+            assert !tail.is_empty()
+            let url = t.settings.base_url.clone()
+            let smodel = t.settings.prompt_suggestion_model.clone()
+            let ch = std.sync.Channel.unbounded<Option<str>>()
+            let cancel = std.tasks.CancelSource.new()
+            let task = fork { suggest_pump(ch.sink(), cancel.share(), url, smodel, tail) }
+            let deadline = std.perf.now_ns() + 5_000_000_000
+            loop {
+                if ch.len() > 0 { break }
+                if std.perf.now_ns() >= deadline { break }
+                let _ = try { std.tasks.sleep(std.time.millis(10))? } catch { std.tasks.Cancelled { .. } => () }
+            }
+            cancel.cancel()
+            task.join_ok()
+            cancel.close()
+            let vals = ch.into_vec()
+            assert vals.len() == 1
+            assert vals[0] == .Some("继续吧")
+            let sug = match vals[0] { .Some(v) => v.clone(), .None => "" }
+            vt.Editor.install_suggestion(mut ed, sug)
+            std.sys.Stdio.write_out(redraw_prompt(mut ed, ctx.pending_images.view_of()).view_of()) ?? ()
+            let out = std.sys.Stdio.Capture.stdout_text() ?? ""
+            // ghost 出现：dim 建议文本、无 placeholder
+            assert out.contains("\u{1b}[38;5;245m继续吧\u{1b}[0m")
+            assert !out.contains("输入消息，/help 查看命令")
+            // 第三步：Tab（.Complete）→ 接受建议填入输入栏，不提交
+            let _ = vt.Editor.feed_bytes(mut ed, b"\t", 2_000_000)
+            let edits2 = vt.Editor.take_edits(mut ed)
+            assert edits2.len() == 1
+            assert edits2[0] == vt.Edit.Complete
+            let acc_opt = vt.Editor.accept_suggestion(mut ed)
+            assert acc_opt == .Some("继续吧")
+            let acc = match acc_opt { .Some(v) => v.clone(), .None => "" }
+            ed.line.input.set_text(acc)
+            assert vt.Editor.text(ed) == "继续吧"
+            assert ed.suggestion is .None
+            // 未发送：session 里只有首回合 user 帧
+            let frames = session.replay("${dir}/log.jsonl") ?? Vec.new()
+            let users: u64 = 0
+            for fr in frames.view_of() {
+                if fr.item_type == "user" { users += 1 }
+            }
+            assert users == 1
+            // 第四步：accept 已消费——键入再清空也不回来
+            let _ = vt.Editor.feed_bytes(mut ed, b"x", 3_000_000)
+            assert vt.Editor.visible_suggestion(ed) is .None
+            let _ = vt.Editor.feed_bytes(mut ed, b"\x7f", 4_000_000)
+            assert vt.Editor.visible_suggestion(ed) is .None
+            src.cancel()
+            let poke: Option<std.os.Fd> = try { .Some(std.sys.Net.connect(.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f00_0001 }, port: port }, .None)?) } catch { std.sys.IoError { .. } => .None }
+            match poke { .Some(pfd) => std.sys.Net.close_quiet(move pfd), .None => () }
+            let served = server.join()?
+            assert served == 2
+        }
+    }
+    }
+}
+
+test "vt t63 wiring: typing hides ghost and clearing restores it; submit dismisses" {
+    let ed = vt.Editor.new(80, move vt.Theme.dark())
+    vt.Editor.install_suggestion(mut ed, "下一步")
+    // 键入隐藏但保留
+    let _ = vt.Editor.feed_bytes(mut ed, b"a", 1_000_000)
+    assert vt.Editor.visible_suggestion(ed) is .None
+    assert ed.suggestion == .Some("下一步")
+    // 清空恢复
+    let _ = vt.Editor.feed_bytes(mut ed, b"\x7f", 2_000_000)
+    assert vt.Editor.visible_suggestion(ed) == .Some("下一步")
+    // Enter 提交（含 slash 本地命令）→ dismiss
+    let _ = vt.Editor.feed_bytes(mut ed, b"/help\r", 3_000_000)
+    let edits = vt.Editor.take_edits(mut ed)
+    assert edits.len() == 1
+    vt.Editor.dismiss_suggestion(mut ed)
+    assert ed.suggestion is .None
+}
+
+test "vt t63 wiring: empty suggestion model keeps the gate closed (no request)" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+    provide { std.sys.Stdio.Capture } {
+        let port: u16 = 39834
+        let replies = [ sse_reply([delta_chunk("答复")], true) ]
+        let td = std.r#test.TempDir.with_prefix("t63a2")?
+        defer td.close()?
+        let dir = td.join("a2")?
+        let t0 = slash_turn_for(dir, "sid-t63a2", "fake-model")?
+        let t = Turn { msg: "", settings: settings_for(port), home: t0.home, id: t0.id, dir: t0.dir, log: t0.log }
+        let messages = slash_messages()
+        let ctx = VtContext {}
+        let src = std.tasks.CancelSource.new()
+        defer src.close()
+        scope {
+            let server = fork { fake_gateway(port, replies, src.token())? }
+            let busy = run_turn_held(mut t, mut messages, 128_000, "问", mut ctx)
+            assert busy.completed
+            // settings_for 无 prompt_suggestion_model（""）→ gate 关，不发请求
+            let gate = Gate { model_configured: !t.settings.prompt_suggestion_model.is_empty(), turn_completed: busy.completed, editor_empty: true, interactive_tui: true, task_running: false }
+            assert !should_generate(gate)
+            src.cancel()
+            let poke: Option<std.os.Fd> = try { .Some(std.sys.Net.connect(.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f00_0001 }, port: port }, .None)?) } catch { std.sys.IoError { .. } => .None }
+            match poke { .Some(pfd) => std.sys.Net.close_quiet(move pfd), .None => () }
+            let served = server.join()?
+            assert served == 1
+        }
+    }
+    }
+}
+
+test "vt t63 wiring: cancel settles an in-flight suggestion request and drops it" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+        let port: u16 = 39835
+        // 建议回复不结束流（无 [DONE]）：cancel 才能收尾
+        let replies = [ sse_reply([delta_chunk("继续")], false) ]
+        let url = "http://127.0.0.1:${port}/v1"
+        let src = std.tasks.CancelSource.new()
+        defer src.close()
+        scope {
+            let server = fork { fake_gateway(port, replies, src.token())? }
+            let ch = std.sync.Channel.unbounded<Option<str>>()
+            let cancel = std.tasks.CancelSource.new()
+            let task = fork { suggest_pump(ch.sink(), cancel.share(), url, "fast/suggest", "答复") }
+            // 让请求先打出去
+            let _ = try { std.tasks.sleep(std.time.millis(100))? } catch { std.tasks.Cancelled { .. } => () }
+            cancel.cancel()
+            task.join_ok()
+            cancel.close()
+            let vals = ch.into_vec()
+            // 取消 → None（静默丢弃）
+            assert vals.len() == 1
+            assert vals[0] is .None
+            src.cancel()
+            let poke: Option<std.os.Fd> = try { .Some(std.sys.Net.connect(.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f00_0001 }, port: port }, .None)?) } catch { std.sys.IoError { .. } => .None }
+            match poke { .Some(pfd) => std.sys.Net.close_quiet(move pfd), .None => () }
+            let served = server.join()?
+            assert served == 1
+        }
+    }
+}

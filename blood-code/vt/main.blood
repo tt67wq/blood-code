@@ -1165,10 +1165,35 @@ pub struct Editor {
     pub geom: Option<BlockGeom> = .None,
     /// T-60: 渲染主题（提示符/占位样式）。
     pub theme: Theme,
+    /// T-63: 待显示的建议（ghost text）。键入隐藏但保留（清空恢复）；
+    /// accept/dismiss 清掉；不是输入内容（Editor.text 不变）。
+    pub suggestion: Option<str> = .None,
 }
 
 pub fn Editor.new(cols: u16, move th: Theme) -> Editor {
     return Editor { line: LineState.new(cols), stream: terminal.input_stream(), buf: std.bytes.Bytes.new(), edits: Vec.new<Edit>(), busy: false, geom: .None, theme: th }
+}
+
+// ---- T-63: Editor suggestion 纯方法（红阶段 stub）----
+
+/// 装建议：仅输入空才装（非空忽略；新建议顶替旧建议）。
+pub fn Editor.install_suggestion(mut ed: Editor, text: str) {
+    ed.suggestion = .Some(text.clone())
+}
+
+/// 可见建议：仅输入空时 Some（键入隐藏但保留）。
+pub fn Editor.visible_suggestion(ed: Editor) -> Option<str> {
+    return ed.suggestion.clone()
+}
+
+/// 丢弃建议（提交/新回合/退出）。
+pub fn Editor.dismiss_suggestion(mut ed: Editor) {
+    let _ = ed
+}
+
+/// 消费可见建议（Tab 接受）：Some 即清掉；不可见（有输入）不消费。
+pub fn Editor.accept_suggestion(mut ed: Editor) -> Option<str> {
+    return ed.suggestion.clone()
 }
 
 /// T-54: 提交点清块：按上次渲染几何从 caret 清整块（含折行），

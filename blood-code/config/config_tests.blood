@@ -183,3 +183,73 @@ test "config t37: percent boundary values 10 and 80 are valid" {
     }
 }
 
+
+// ---- T-63: prompt_suggestions.model 读取（红阶段先行）----
+
+/// 基础 settings + 追加顶层字段（extra 为空 = 原样）。
+fn settings_json_extra(extra: str) -> str {
+    let base = "{\"provider\":\"magpie\",\"providers\":{\"magpie\":{\"base_url\":\"http://x/v1\"}},\"models\":{\"magpie\":\"m\"}"
+    if extra.is_empty() { return base }
+    return "${base[0..base.len() - 1]},${extra}}"
+}
+
+test "config t63: prompt_suggestions.model non-empty string is adopted" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home")])?) } {
+        std.sys.Fs.make_dir_all("/home/.blood-code")?
+        std.sys.write_text("/home/.blood-code/settings.json", settings_json_extra("\"prompt_suggestions\":{\"model\":\"fast/suggest\"}"))?
+        let c = config.load()?
+        assert c.prompt_suggestion_model == "fast/suggest"
+    }
+}
+
+test "config t63: prompt_suggestions.model trims surrounding whitespace" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home")])?) } {
+        std.sys.Fs.make_dir_all("/home/.blood-code")?
+        std.sys.write_text("/home/.blood-code/settings.json", settings_json_extra("\"prompt_suggestions\":{\"model\":\"  fast/suggest  \"}"))?
+        let c = config.load()?
+        assert c.prompt_suggestion_model == "fast/suggest"
+    }
+}
+
+test "config t63: missing prompt_suggestions keeps the feature off" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home")])?) } {
+        std.sys.Fs.make_dir_all("/home/.blood-code")?
+        std.sys.write_text("/home/.blood-code/settings.json", settings_json_extra(""))?
+        let c = config.load()?
+        assert c.prompt_suggestion_model == ""
+    }
+}
+
+test "config t63: empty or whitespace-only model keeps the feature off" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home")])?) } {
+        std.sys.Fs.make_dir_all("/home/.blood-code")?
+        std.sys.write_text("/home/.blood-code/settings.json", settings_json_extra("\"prompt_suggestions\":{\"model\":\"\"}"))?
+        assert config.load()?.prompt_suggestion_model == ""
+        std.sys.write_text("/home/.blood-code/settings.json", settings_json_extra("\"prompt_suggestions\":{\"model\":\"   \"}"))?
+        assert config.load()?.prompt_suggestion_model == ""
+    }
+}
+
+test "config t63: wrong-typed model or missing model field keeps the feature off" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home")])?) } {
+        std.sys.Fs.make_dir_all("/home/.blood-code")?
+        std.sys.write_text("/home/.blood-code/settings.json", settings_json_extra("\"prompt_suggestions\":{\"model\":42}"))?
+        assert config.load()?.prompt_suggestion_model == ""
+        std.sys.write_text("/home/.blood-code/settings.json", settings_json_extra("\"prompt_suggestions\":{\"model\":true}"))?
+        assert config.load()?.prompt_suggestion_model == ""
+        std.sys.write_text("/home/.blood-code/settings.json", settings_json_extra("\"prompt_suggestions\":{}"))?
+        assert config.load()?.prompt_suggestion_model == ""
+    }
+}
+
+test "config t63: non-object prompt_suggestions keeps the feature off without error" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home")])?) } {
+        std.sys.Fs.make_dir_all("/home/.blood-code")?
+        std.sys.write_text("/home/.blood-code/settings.json", settings_json_extra("\"prompt_suggestions\":\"nope\""))?
+        assert config.load()?.prompt_suggestion_model == ""
+        std.sys.write_text("/home/.blood-code/settings.json", settings_json_extra("\"prompt_suggestions\":42"))?
+        assert config.load()?.prompt_suggestion_model == ""
+        std.sys.write_text("/home/.blood-code/settings.json", settings_json_extra("\"prompt_suggestions\":[1,2]"))?
+        assert config.load()?.prompt_suggestion_model == ""
+    }
+}

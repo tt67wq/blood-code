@@ -19,6 +19,9 @@ pub struct Settings {
     /// T-37: settings.json 顶层 auto_compact_percent。0 = 未设置；有效区间 10..80，
     /// 越界忽略（→ 0）。
     pub auto_compact_percent: u64 = 0,
+    /// T-63: 输入栏建议模型（settings 顶层 prompt_suggestions.model）。
+    /// "" = 关闭（缺失/空/类型不对都不报错，同 context_window 宽松口径）。
+    pub prompt_suggestion_model: str = "",
 }
 
 /// The raw --effort level from the process argument table (None when absent

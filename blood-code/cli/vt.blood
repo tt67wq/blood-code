@@ -155,6 +155,8 @@ pub struct BusyKeys {
     pub quit_pending: bool,
     /// 其余按键字节（type-ahead 不丢，回合结束后当输入处理）
     pub ahead: std.bytes.Bytes,
+    /// T-63: 本回合正常完成（非中断/非失败）——建议生成的门槛之一。
+    pub completed: bool = false,
 }
 
 pub fn BusyKeys.cooked() -> BusyKeys {
