@@ -1620,7 +1620,9 @@ fn fake_gateway_record(port: u16, replies: [str], tok: std.tasks.CancelToken, re
             if tok.is_cancelled() { return served }
             let c: Option<std.os.Fd> = try { .Some(std.sys.Net.accept_nonblocking(listener)?) } catch { std.sys.IoError { .. } => .None }
             let .Some(fd) = c else {
-                let _ = try { std.tasks.sleep(std.time.millis(2))? } catch { std.tasks.Cancelled { .. } => () }
+                // sleep 被取消 = 测试收尾：显式返回，不吞错
+                let slept = try { std.tasks.sleep(std.time.millis(2))?; true } catch { std.tasks.Cancelled { .. } => false }
+                if !slept { return served }
                 continue ()
             }
             break fd
@@ -1633,8 +1635,11 @@ fn fake_gateway_record(port: u16, replies: [str], tok: std.tasks.CancelToken, re
             let n = std.sys.Net.recv_upto(conn, mut buf, 65536)?
             if n == 0 { break () }
             let s = buf.to_str() ?? ""
-            let .Some(at) = try { .Some(s.find("\r\n\r\n")?) } catch { NotFound {} => .None } else { continue () }
-            let head_end = at + 4
+            let at_opt: Option<u64> = try { .Some(s.find("\r\n\r\n")?) } catch { NotFound {} => .None }
+            let head_end = match at_opt {
+                .Some(at) => at + 4,
+                .None => continue (),
+            }
             let want = content_length(s)
             if buf.len() >= head_end + want { break () }
         }
