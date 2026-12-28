@@ -199,30 +199,35 @@ pub fn preview_of(s: str) -> str {
     preview_n(s, 60u64)
 }
 
-/// One verified replay supplies the --list preview and the /resume title.
-fn session_labels(path: str) -> (str, str) needs { std.sys.Fs } {
-    let frames = try { session.replay(path)? } catch {
-        session.BadLine { .. } => return ("", ""),
-        std.sys.IoError { .. } => return ("", ""),
-        std.Malformed { .. } => return ("", ""),
+fn load_labels(home: str, mut row: SessionInfo) needs { std.sys.Fs } {
+    let .Some(frames) = preview_frames(home, row.id) else {
+        return
     }
-    let title = session.title_of(frames.view_of())
+    row.title = session.title_of(frames.view_of())
     for f in frames.view_of() {
         if f.kind == "item" && f.item_type == "user" {
-            return (preview_of(f.text), title)
+            row.preview = preview_of(f.text)
+            return
         }
     }
-    return ("", title)
+}
+
+/// Discovery can skip an unreadable session. Actual resume reports the error.
+fn preview_frames(home: str, id: str) -> Option<Vec<session.Frame>> needs { std.sys.Fs } {
+    return try { .Some(session.replay("${resume_dir(home, id)}/log.jsonl")?) } catch {
+        session.BadLine { .. } => .None,
+        std.sys.IoError { .. } => .None,
+        std.Malformed { .. } => .None,
+    }
 }
 
 /// T-49: workspace from the first log line only (session_created is frame 1).
 /// Reads at most the head of the file — no full replay; a truncated/corrupt
 /// first line, missing field or non-string value yields "" (old logs work).
-fn first_line_workspace(path: str) -> str needs { std.sys.Fs } {
-    let st = try { std.sys.Fs.stat(path)? } catch { std.sys.IoError { .. } => return "" }
-    if st.len == 0 { return "" }
+fn first_line_workspace(path: str, size: u64) -> str needs { std.sys.Fs } {
+    if size == 0 { return "" }
     let fd = try { std.sys.Fs.open(path, .Read)? } catch { std.sys.IoError { .. } => return "" }
-    let want = std.num.min(st.len, 65_536u64)
+    let want = std.num.min(size, 65_536u64)
     let head = try { std.sys.Fs.read_exact_at(fd, 0, want)? } catch {
         std.sys.IoError { .. } => {
             std.sys.Fs.close_quiet(move fd)
@@ -243,8 +248,24 @@ fn first_line_workspace(path: str) -> str needs { std.sys.Fs } {
 
 /// Scan the v2 root: every session dir with a log, newest mtime first.
 pub fn recent_sessions(home: str) -> Vec<SessionInfo> needs { std.sys.Fs } fails { std.sys.IoError } {
+    return with_labels(home, session_headers(home, .None)?.view_of())
+}
+
+fn with_labels(home: str, headers: [SessionInfo]) -> Vec<SessionInfo> needs { std.sys.Fs } {
+    let out = Vec.new<SessionInfo>()
+    for h in headers {
+        let row = h.clone()
+        load_labels(home, mut row)
+        out.push(row)
+    }
+    return out
+}
+
+/// Sort cheap metadata before loading previews or looking for a session to continue.
+fn session_headers(home: str, cwd: Option<str>) -> Vec<SessionInfo> needs { std.sys.Fs } fails { std.sys.IoError } {
     let root = sessions_dir(home)
     let out = Vec.new<SessionInfo>()
+    if cwd is .Some(scope_dir) && scope_dir.is_empty() { return out }
     if !std.sys.Fs.exists(root)? { return out }
     for e in std.sys.Fs.list(root)? {
         match e.kind {
@@ -254,8 +275,9 @@ pub fn recent_sessions(home: str) -> Vec<SessionInfo> needs { std.sys.Fs } fails
         let path = "${root}/${e.name}/log.jsonl"
         if !std.sys.Fs.exists(path)? { continue }
         let st = std.sys.Fs.stat(path)?
-        let (preview, title) = session_labels(path)
-        out.push(SessionInfo { id: e.name.clone(), mtime_ns: st.modified.ns, preview: preview, title: title, workspace: first_line_workspace(path) })
+        let workspace = first_line_workspace(path, st.len)
+        if cwd is .Some(dir) && workspace != dir { continue }
+        out.push(SessionInfo { id: e.name.clone(), mtime_ns: st.modified.ns, preview: "", workspace: workspace })
     }
     // Newest first; equal mtimes (e.g. SimFs) fall back to the id, which is
     // the creation-time ns in hex, so a later session still sorts first.
