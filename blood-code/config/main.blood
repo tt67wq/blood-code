@@ -62,6 +62,16 @@ fn load_efforts(cur: std.json.Cursor, provider: str, model: str) -> Map<str, str
     return efforts
 }
 
+/// T-63: prompt_suggestions.model 宽松读取：opt_field/opt_str 的 None 链
+/// 表达「缺失/非对象/类型不对 → 关闭」，不吞异常（顶层 JSON 坏仍由 load 报错）。
+fn load_suggestion_model(cur: std.json.Cursor) -> str {
+    let obj = cur.opt_field("prompt_suggestions") ?? .None
+    let .Some(o) = obj else { return "" }
+    let model = o.opt_str("model") ?? .None
+    let .Some(m) = model else { return "" }
+    return m.trim()
+}
+
 pub struct MissingSettings { pub path: str }
 
 pub struct BadSettings { pub why: str }
@@ -108,9 +118,6 @@ pub fn load() -> Settings needs { std.sys.Fs, std.sys.Env } fails { MissingSetti
     let auto_compact_percent = if percent_raw >= 10 && percent_raw <= 80 { percent_raw } else { 0 }
     // T-63: 顶层 prompt_suggestions.model。字符串 trim 非空才采用；
     // 缺失/空/类型不对/非对象 → ""（关闭不报错，同 context_window 宽松口径）。
-    let suggest_raw = try { cur.field("prompt_suggestions")?.field("model")?.as_str()? } catch {
-        std.json.Bad { .. } => "",
-    }
-    let prompt_suggestion_model = suggest_raw.trim()
+    let prompt_suggestion_model = load_suggestion_model(cur)
     return Settings { provider: provider, base_url: base_url, model: model, efforts: efforts, effort: effort, context_window: context_window, auto_compact_tokens: auto_compact_tokens, auto_compact_percent: auto_compact_percent, prompt_suggestion_model: prompt_suggestion_model }
 }
