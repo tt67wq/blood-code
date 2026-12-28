@@ -84,8 +84,18 @@ pub fn load() -> Settings needs { std.sys.Fs, std.sys.Env } fails { MissingSetti
         .None => { fail BadSettings { why: "HOME is not set" } },
     }
     let path = "${h}/.blood-code/settings.json"
-    let bytes = try { std.sys.Fs.read_regular_bounded(path, 1_048_576u64)? } catch {
-        std.sys.IoError {} => fail MissingSettings { path: path },
+    let limit = 1_048_576u64
+    let bytes = try { std.sys.Fs.read_regular_bounded(path, limit)? } catch {
+        std.sys.IoError { kind, .. } => {
+            if kind is .NotFound { fail MissingSettings { path: path } }
+            // 超限也可能只报 Invalid argument，仅在读取失败时核对大小。
+            let oversized = try {
+                let st = std.sys.Fs.stat(path)?
+                st.kind is .File && st.len > limit
+            } catch { std.sys.IoError { .. } => false }
+            if oversized { fail BadSettings { why: "${path} exceeds the 1 MiB limit" } }
+            fail BadSettings { why: "cannot read ${path}: ${kind.message()}" }
+        },
     }
     let text = bytes.to_str()?
     let cur = std.json.Cursor.new(text)

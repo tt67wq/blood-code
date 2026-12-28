@@ -19,10 +19,43 @@ test "config missing file fails with MissingSettings" {
         let hit = try { let _ = config.load()?
             false
         } catch {
-            config.MissingSettings {} => true,
+            config.MissingSettings { path } => path == "/home/.blood-code/settings.json",
             _ => false,
         }
         assert hit
+    }
+}
+
+test "config read accepts 1 MiB and reports larger settings without their contents" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home")])?) } {
+        let path = "/home/.blood-code/settings.json"
+        std.sys.Fs.make_dir_all("/home/.blood-code")?
+        let json = settings_json_extra("\"label\":\"test-only\"")
+        let exact = "${json}${std.text.repeat(" ", 1_048_576u64 - json.len())}"
+        std.sys.write_text(path, exact)?
+        assert config.load()?.model == "m"
+        std.sys.write_text(path, "${exact} ")?
+        let why = try { let _ = config.load()?
+            ""
+        } catch {
+            config.BadSettings { why } => why,
+            _ => ?,
+        }
+        assert why == "${path} exceeds the 1 MiB limit"
+    }
+}
+
+test "config read reports an unreadable settings path when it is a directory" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home")])?) } {
+        let path = "/home/.blood-code/settings.json"
+        std.sys.Fs.make_dir_all(path)?
+        let why = try { let _ = config.load()?
+            ""
+        } catch {
+            config.BadSettings { why } => why,
+            _ => ?,
+        }
+        assert why.contains("cannot read ${path}: ")
     }
 }
 
