@@ -109,7 +109,7 @@ test "slash classify_action unknown command yields one guidance line" {
 
 test "slash help_lines lists fx commands in fx order with padded columns" {
     let lines = cli.help_lines()
-    let cmds = ["/help", "/clear", "/new", "/reset", "/resume [number|id]", "/status", "/effort [level]", "/skills", "/copy", "/paste", "/image <path>", "/compact", "/rename <title>", "/quit"]
+    let cmds = ["/help", "/clear", "/new", "/reset", "/resume [number|id]", "/status", "/effort [level]", "/skills", "/copy", "/paste", "/image <path>", "/compact", "/rename <title>", "/editor", "/quit"]
     let descs = [
         "show available slash commands",
         "start a fresh conversation while keeping managed processes",
@@ -124,6 +124,7 @@ test "slash help_lines lists fx commands in fx order with padded columns" {
         "attach an image by path",
         "summarize context into a fresh window",
         "rename tab",
+        "edit input in $$EDITOR",
         "exit the interactive shell",
     ]
     assert lines.len() == cmds.len()
@@ -193,8 +194,8 @@ test "slash complete_command cycles matches and reports count" {
     // 轮换一圈回到起点
     assert cli.complete_command("/c", 0) == seen[0]
     assert cli.complete_command("/c", n) == seen[0]
-    // "/e" 命中 effort/exit
-    assert cli.complete_count("/e") == 2
+    // "/e" 命中 effort/editor/exit
+    assert cli.complete_count("/e") == 3
     assert seen.len() == 3
 }
 
@@ -426,4 +427,41 @@ test "slash completable_commands lists resume as has_args; /resu completes with 
     // /re 三命中、/res 两命中不变（清单顺序 reset/resume/rename）
     assert cli.complete_count("/re") == 3
     assert cli.complete_count("/res") == 2
+}
+
+// ---- T-52: /editor 打开 $EDITOR 编辑多行输入（红阶段先行）----
+
+test "slash t52: parse /editor and classify to Action.Editor" {
+    assert cli.parse_slash("/editor") == .Some(cli.Slash { name: "editor", payload: "" })
+    assert cli.parse_slash("  /editor  ") == .Some(cli.Slash { name: "editor", payload: "" })
+    assert cli.classify_action(cli.Slash { name: "editor", payload: "" }) == cli.Action.Editor
+    // payload 不影响分支（无参命令）
+    assert cli.classify_action(cli.Slash { name: "editor", payload: "ignored" }) == cli.Action.Editor
+}
+
+test "slash t52: help lists /editor with short english description" {
+    let lines = cli.help_lines()
+    let hit = false
+    for l in lines.view_of() {
+        if l.starts_with("/editor") {
+            hit = true
+            // 命令列宽 19 + 两空格 = 描述从第 21 字符起
+            assert l[21..].clone() == "edit input in $$EDITOR"
+        }
+    }
+    assert hit
+}
+
+test "slash t52: editor is completable without trailing space" {
+    let found = false
+    for (cmd, has_args) in cli.completable_commands().view_of() {
+        if cmd == "editor" {
+            found = true
+            assert !has_args
+        }
+    }
+    assert found
+    // 唯一前缀 /ed → /editor（无参不带尾空格）
+    assert cli.complete_count("/ed") == 1
+    assert cli.complete_command("/ed", 0) == "/editor"
 }

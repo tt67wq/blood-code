@@ -162,6 +162,8 @@ pub struct VtContext {
     /// T-47 fix: 仅真实 vt_run 会话置 true 才允许 spawn rex 改当前 tab 标签；
     /// 默认 false——测试/库调用即使继承 REX_BLOCK 也不会误改所在 rex tab。
     pub rex_tab: bool = false,
+    /// T-52: /editor 编辑结果待填回输入栏（raw 循环 .Handled 后取走设进编辑器）。
+    pub prefill: Option<str> = .None,
 }
 
 /// 从 type-ahead 中剥掉退出字节（3=Ctrl+C、4=Ctrl+D），返回是否要求退出。
@@ -1282,12 +1284,26 @@ pub fn dispatch_slash(s: Slash, mut t: Turn, mut messages: Vec<gateway.ChatMessa
             out.line("renamed to \"${want}\"")
             return out
         },
+        .Editor => {
+            // T-52 红阶段 stub：真实现绿阶段补（临时文件 + spawn $EDITOR + 读回）
+            return out
+        },
         .Quit => {
             out.clear = true
             out.quit = true
             return out
         },
     }
+}
+
+/// T-52 红阶段 stub：编辑器临时文件读回（去末尾一个换行；空/全空白 → None）。
+fn editor_readback(raw: str) -> Option<str> {
+    return .None
+}
+
+/// T-52 红阶段 stub：取走 ctx.prefill 设进编辑器（光标末尾；不自动提交）。
+fn apply_prefill(mut ed: vt.Editor, mut ctx: VtContext) {
+    let _ = ctx
 }
 
 /// T-27b: 提交点统一分流（classify_line 之后、引擎之前）：

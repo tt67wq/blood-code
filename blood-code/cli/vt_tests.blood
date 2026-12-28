@@ -2977,3 +2977,272 @@ test "vt t51 wiring: multiline submit persists user frame verbatim and clears th
     }
 }
 
+
+// ---- T-52: /editor 打开 $EDITOR 编辑多行输入（红阶段先行）----
+// dispatch 层：EditorExec 假 Process 在 run_status 里往 argv 最后一个路径写内容；
+// prefill 单点：dispatch 设 ctx.prefill，raw 循环 .Handled 后取走设进编辑器。
+
+/// T-52: 假编辑器层：run_status 把 content 写进 argv 最后一个路径（临时文件），
+/// 回 exit 0；命令记录进 channel 供 argv 断言。
+layer EditorExec(move tx: std.sync.Sink<std.sys.Command>, move content: str): std.sys.Process needs { std.sys.Fs } {
+    defer spy_sink_drop(move tx)
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        match tx.try_send(cmd.clone()) { .Ok(_) => (), .Err(_) => () }
+        if cmd.args.len() > 0 {
+            let path = cmd.args[cmd.args.len() - 1].clone()
+            std.sys.Fs.write(path, std.bytes.of_str(content))?
+        }
+        std.sys.Output { status: std.sys.Exit.Code { code: 0 }, stdout: "", stderr: "" }
+    }
+    fn self_path() -> str fails { std.sys.IoError } {
+        fail std.sys.io(std.sys.IoKind.NotFound, "")
+    }
+    fn pid() -> u32 { 1 }
+    fn kill(pid: u64, sig: i32) fails { std.os.Errno } {
+        let _ = pid
+        let _ = sig
+        fail std.os.Errno { code: std.os.ESRCH }
+    }
+    fn ignore_sigpipe() { () }
+    fn exit(code: u8) { let _ = code }
+}
+
+/// T-52: 编辑器非 0 退出层（内容照写，但 exit 1 → 不改输入）。
+layer EditorFail: std.sys.Process needs { std.sys.Fs } {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        if cmd.args.len() > 0 {
+            let path = cmd.args[cmd.args.len() - 1].clone()
+            std.sys.Fs.write(path, std.bytes.of_str("不该被采纳\n"))?
+        }
+        std.sys.Output { status: std.sys.Exit.Code { code: 1 }, stdout: "", stderr: "" }
+    }
+    fn self_path() -> str fails { std.sys.IoError } {
+        fail std.sys.io(std.sys.IoKind.NotFound, "")
+    }
+    fn pid() -> u32 { 1 }
+    fn kill(pid: u64, sig: i32) fails { std.os.Errno } {
+        let _ = pid
+        let _ = sig
+        fail std.os.Errno { code: std.os.ESRCH }
+    }
+    fn ignore_sigpipe() { () }
+    fn exit(code: u8) { let _ = code }
+}
+
+test "vt t52: /editor dispatch reads back content into ctx.prefill, strips one trailing newline" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+    let spy_ch = std.sync.Channel.unbounded<std.sys.Command>()
+    let spy_tx = spy_ch.sink()
+    defer spy_ch_release(move spy_ch)
+    provide { std.sys.Stdio.Capture, EditorExec(move spy_tx, "第一行\n第二行\n"), std.sys.Env.Fixed(std.sys.EnvMap.from([("EDITOR", "fakeed")])?) } {
+        let td = std.r#test.TempDir.with_prefix("t52d1")?
+        defer td.close()?
+        let dir = td.join("s1")?
+        let t = slash_turn_for(dir, "sid-t52d1", "fake-model")?
+        let messages = slash_messages()
+        let ctx = VtContext {}
+        let next = submit_slash_or_text("/editor", mut t, mut messages, 128_000, true, mut ctx)?
+        assert next is .Handled
+        // 读回文本进 prefill；末尾一个 \n 被去掉，内部 \n 保留
+        assert ctx.prefill == .Some("第一行\n第二行")
+        // argv：program 来自 $EDITOR，临时文件路径是最后一个 argv
+        let cmds = Vec.new<std.sys.Command>()
+        let _ = std.sync.Channel.drain(spy_ch, mut cmds)
+        assert cmds.len() == 1
+        assert cmds[0].program == "fakeed"
+        assert cmds[0].args.len() == 1
+        // 临时文件已删（正常路径）
+        assert !std.sys.Fs.exists(cmds[0].args[0])?
+    }
+    }
+}
+
+test "vt t52: /editor splits $EDITOR on whitespace into program + args, path last" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+    let spy_ch = std.sync.Channel.unbounded<std.sys.Command>()
+    let spy_tx = spy_ch.sink()
+    defer spy_ch_release(move spy_ch)
+    provide { std.sys.Stdio.Capture, EditorExec(move spy_tx, "x\n"), std.sys.Env.Fixed(std.sys.EnvMap.from([("EDITOR", "code  --wait")])?) } {
+        let td = std.r#test.TempDir.with_prefix("t52d2")?
+        defer td.close()?
+        let dir = td.join("s2")?
+        let t = slash_turn_for(dir, "sid-t52d2", "fake-model")?
+        let messages = slash_messages()
+        let ctx = VtContext {}
+        let next = submit_slash_or_text("/editor", mut t, mut messages, 128_000, true, mut ctx)?
+        assert next is .Handled
+        assert ctx.prefill == .Some("x")
+        let cmds = Vec.new<std.sys.Command>()
+        let _ = std.sync.Channel.drain(spy_ch, mut cmds)
+        assert cmds.len() == 1
+        assert cmds[0].program == "code"
+        assert cmds[0].args.len() == 2
+        assert cmds[0].args[0] == "--wait"
+    }
+    }
+}
+
+test "vt t52: /editor falls back to vi when EDITOR unset or empty" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+    let spy_ch = std.sync.Channel.unbounded<std.sys.Command>()
+    let spy_tx = spy_ch.sink()
+    defer spy_ch_release(move spy_ch)
+    provide { std.sys.Stdio.Capture, EditorExec(move spy_tx, "y\n"), std.sys.Env.Fixed(std.sys.EnvMap.from([("EDITOR", "")])?) } {
+        let td = std.r#test.TempDir.with_prefix("t52d3")?
+        defer td.close()?
+        let dir = td.join("s3")?
+        let t = slash_turn_for(dir, "sid-t52d3", "fake-model")?
+        let messages = slash_messages()
+        let ctx = VtContext {}
+        let next = submit_slash_or_text("/editor", mut t, mut messages, 128_000, true, mut ctx)?
+        assert next is .Handled
+        let cmds = Vec.new<std.sys.Command>()
+        let _ = std.sync.Channel.drain(spy_ch, mut cmds)
+        assert cmds.len() == 1
+        assert cmds[0].program == "vi"
+    }
+    }
+}
+
+test "vt t52: /editor empty or whitespace file leaves prefill unset; failure never fails the session" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+    let spy_ch = std.sync.Channel.unbounded<std.sys.Command>()
+    let spy_tx = spy_ch.sink()
+    defer spy_ch_release(move spy_ch)
+    // 全空白（含一个尾换行）→ 不改输入
+    provide { std.sys.Stdio.Capture, EditorExec(move spy_tx, "  \n"), std.sys.Env.Fixed(std.sys.EnvMap.from([("EDITOR", "fakeed")])?) } {
+        let td = std.r#test.TempDir.with_prefix("t52d4")?
+        defer td.close()?
+        let dir = td.join("s4")?
+        let t = slash_turn_for(dir, "sid-t52d4", "fake-model")?
+        let messages = slash_messages()
+        let ctx = VtContext {}
+        let next = submit_slash_or_text("/editor", mut t, mut messages, 128_000, true, mut ctx)?
+        assert next is .Handled
+        assert ctx.prefill is .None
+    }
+    }
+    // 非 0 退出 → 不崩、不改输入
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+    provide { std.sys.Stdio.Capture, EditorFail, std.sys.Env.Fixed(std.sys.EnvMap.from([("EDITOR", "fakeed")])?) } {
+        let td = std.r#test.TempDir.with_prefix("t52d5")?
+        defer td.close()?
+        let dir = td.join("s5")?
+        let t = slash_turn_for(dir, "sid-t52d5", "fake-model")?
+        let messages = slash_messages()
+        let ctx = VtContext {}
+        let next = submit_slash_or_text("/editor", mut t, mut messages, 128_000, true, mut ctx)?
+        assert next is .Handled
+        assert ctx.prefill is .None
+    }
+    }
+    // 编辑器找不到（NotFound）→ 同样静默保持
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+    provide { std.sys.Stdio.Capture, RexGone, std.sys.Env.Fixed(std.sys.EnvMap.from([("EDITOR", "no-such-editor")])?) } {
+        let td = std.r#test.TempDir.with_prefix("t52d6")?
+        defer td.close()?
+        let dir = td.join("s6")?
+        let t = slash_turn_for(dir, "sid-t52d6", "fake-model")?
+        let messages = slash_messages()
+        let ctx = VtContext {}
+        let next = submit_slash_or_text("/editor", mut t, mut messages, 128_000, true, mut ctx)?
+        assert next is .Handled
+        assert ctx.prefill is .None
+    }
+    }
+}
+
+test "vt t52: editor_readback strips exactly one trailing newline, whitespace-only is None" {
+    assert editor_readback("abc\ndef\n") == .Some("abc\ndef")
+    assert editor_readback("abc") == .Some("abc")
+    // 只去一个尾换行：两个尾换行留一个
+    assert editor_readback("abc\n\n") == .Some("abc\n")
+    assert editor_readback("") is .None
+    assert editor_readback("\n") is .None
+    assert editor_readback("  \t\n") is .None
+}
+
+test "vt t52 raw loop step: /editor prefill fills multiline buffer, next Enter submits verbatim and persists" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+    let spy_ch = std.sync.Channel.unbounded<std.sys.Command>()
+    let spy_tx = spy_ch.sink()
+    defer spy_ch_release(move spy_ch)
+    provide { std.sys.Stdio.Capture, EditorExec(move spy_tx, "第一行\n第二行\n"), std.sys.Env.Fixed(std.sys.EnvMap.from([("EDITOR", "fakeed"), ("PWD", "/ws")])?) } {
+        std.sys.Stdio.Capture.set_tty(true)
+        let port: u16 = 39952
+        let replies = [ sse_reply([delta_chunk("收到")], true) ]
+        let td = std.r#test.TempDir.with_prefix("t52e1")?
+        defer td.close()?
+        let dir = td.join("e1")?
+        let t0 = slash_turn_for(dir, "sid-t52e1", "fake-model")?
+        let t = Turn { msg: "", settings: settings_for(port), home: t0.home, id: t0.id, dir: t0.dir, log: t0.log }
+        let messages = slash_messages()
+        let ctx = VtContext {}
+        let ed = vt.Editor.new(80)
+        // 第一步：/editor 提交（vt_run_raw .Submit 分支同款调用链）
+        let _ = vt.Editor.feed_bytes(mut ed, b"/editor\r", 1_000_000)
+        let edits = vt.Editor.take_edits(mut ed)
+        assert edits.len() == 1
+        assert edits[0] == (vt.Edit.Submit { text: "/editor" })
+        std.sys.Stdio.write_out(vt.submit_clear_seq("/editor", 80).view_of())?
+        let next = submit_slash_or_text("/editor", mut t, mut messages, 128_000, true, mut ctx)?
+        assert next is .Handled
+        // raw 循环 .Handled 分支同款：取走 prefill 设进编辑器（不自动提交）
+        apply_prefill(mut ed, mut ctx)
+        assert vt.Editor.text(ed) == "第一行\n第二行"
+        assert ctx.prefill is .None
+        // 屏幕重绘含多行续行（两空格缩进、逐行清尾）
+        std.sys.Stdio.write_out(redraw_prompt(ed, ctx.pending_images.view_of()).view_of())?
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        assert out.contains("\r> 第一行\u{1b}[K\n\r  第二行\u{1b}[K")
+        // 第二步：用户直接 Enter → 提交文本 = 编辑内容原文（内部 \n 保留）
+        let _ = vt.Editor.feed_bytes(mut ed, b"\r", 2_000_000)
+        let edits2 = vt.Editor.take_edits(mut ed)
+        assert edits2.len() == 1
+        assert edits2[0] == (vt.Edit.Submit { text: "第一行\n第二行" })
+        std.sys.Stdio.write_out(vt.submit_clear_seq("第一行\n第二行", 80).view_of())?
+        let next2 = submit_slash_or_text("第一行\n第二行", mut t, mut messages, 128_000, true, mut ctx)?
+        assert next2 is .Engine { .. }
+        let input = match next2 { .Engine { text: tx } => tx, _ => "" }
+        let src = std.tasks.CancelSource.new()
+        defer src.close()
+        scope {
+            let server = fork { fake_gateway(port, replies, src.token())? }
+            let _ = run_turn_held(mut t, mut messages, 128_000, input, mut ctx)
+            src.cancel()
+            let poke: Option<std.os.Fd> = try { .Some(std.sys.Net.connect(.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f00_0001 }, port: port }, .None)?) } catch { std.sys.IoError { .. } => .None }
+            match poke { .Some(pfd) => std.sys.Net.close_quiet(move pfd), .None => () }
+            let served = server.join()?
+            assert served == 1
+        }
+        // session user 帧落盘一致（含内部换行原文）
+        let frames = session.replay("${dir}/log.jsonl")?
+        let user = frames[1]
+        assert user.item_type == "user"
+        assert user.text == "第一行\n第二行"
+    }
+    }
+}
+
+test "vt t52 raw loop step: empty editor file keeps current input untouched" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+    let spy_ch = std.sync.Channel.unbounded<std.sys.Command>()
+    let spy_tx = spy_ch.sink()
+    defer spy_ch_release(move spy_ch)
+    provide { std.sys.Stdio.Capture, EditorExec(move spy_tx, "\n"), std.sys.Env.Fixed(std.sys.EnvMap.from([("EDITOR", "fakeed")])?) } {
+        let td = std.r#test.TempDir.with_prefix("t52e2")?
+        defer td.close()?
+        let dir = td.join("e2")?
+        let t = slash_turn_for(dir, "sid-t52e2", "fake-model")?
+        let messages = slash_messages()
+        let ctx = VtContext {}
+        let ed = vt.Editor.new(80)
+        // 已有输入 "keep"，/editor 后空文件 → 输入保持
+        let _ = vt.Editor.feed_bytes(mut ed, b"keep", 1_000_000)
+        let next = submit_slash_or_text("/editor", mut t, mut messages, 128_000, true, mut ctx)?
+        assert next is .Handled
+        apply_prefill(mut ed, mut ctx)
+        assert vt.Editor.text(ed) == "keep"
+    }
+    }
+}

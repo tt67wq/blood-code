@@ -28,6 +28,8 @@ pub enum Action {
     Rename { title: str },
     /// T-48: 按路径挂图到待发列表（空 path 由 dispatch 打用法；不立即发消息）
     Image { path: str },
+    /// T-52: 打开 $EDITOR 编辑多行输入（无参；dispatch 建临时文件 spawn 编辑器）
+    Editor,
     /// 退出进程
     Quit,
 }
@@ -145,6 +147,10 @@ pub fn classify_action(s: Slash) -> Action {
     }
     if s.name == "rename" {
         return Action.Rename { title: s.payload.clone() }
+    }
+    // T-52: /editor（无参；payload 忽略）
+    if s.name == "editor" {
+        return Action.Editor
     }
     if s.name == "clear" {
         return Action.Clear
