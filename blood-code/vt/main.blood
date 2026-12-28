@@ -577,3 +577,10 @@ pub fn title_clear_seq() -> str {
 pub fn main() -> u8 {
     return 0
 }
+/// T-51 红阶段 stub：多行提示符块整体清场序列（真实现绿阶段补）。
+pub fn prompt_clear_seq(ed: view Editor) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_str("\r\u{1b}[K")
+    return out
+}
+
