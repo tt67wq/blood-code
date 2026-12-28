@@ -77,6 +77,7 @@ T-31..T-45（全绿，当前 278）：
 - T-46 rex 状态上报（OSC 7501：working/done/error/idle + 退出 clear，仅 tty；`vt/program_status.blood` Reporter 去重）；rex `program_status` 实测识别 app=blood-code
 - T-48 图片路径提升（提交时文本里的图片路径 token → 附件 + 文本替换 `[image #N]`；`/image <path>` / `/img`；已知 slash 命令优先）；rex Cmd+V 的 rex-clipboard-*.png 路径走此路径；320 测试绿
 - T-49 `/resume [number|id]`：列当前路径（workspace=cwd）会话编号列表 → 输编号/id 进程内切换（重建 messages/log/turn）；新会话 workspace 记启动 cwd；`/resume <n|id>` 直切；331 测试绿
+- T-50 图片路径提升边界：扩展名后紧贴全角标点/中文/ASCII 句尾标点（`.` 除外）时路径在此结束（fx 只认 ASCII，我们补边界）；336 测试绿
 收官门（未过）：双版本跑同一任务集，行为一致后 Blood 版转正。
 wave-2 候选（自用撞到再做）：blobs 外置、二进制回放缓存、JSONL 治理、
 fx 31% 比例压缩策略对齐、网关 /models 能力查询。
@@ -102,7 +103,6 @@ bug（closed）：ISSUE-2 resume 回放历史时 Markdown 渲染丢失（T-45 �
 - `rex window ls --json` 字段是 `label`；skill 发现只认 4 根（.claude/.agents skills）
 
 功能 plan（待排期）：
-- 图片路径提升 bug（T-48 缺口）：路径紧跟全角标点/中文（如 `看图：/tmp/x.png，然后…`）时 token 扫不到 → images=[]，模型只能自己写 OCR；修法待定（做前先看 fx 的策略）
 - 输入栏多行：输入框支持多行文本，Shift+Enter 或 Ctrl+J 换行（Enter 仍提交），raw 自绘提示符随行数撑高
 - `/editor`：打开 `$EDITOR`（回退 `vi`）编辑多行输入，保存退出后作为待提交文本填回输入栏（可再编辑/提交）
 
