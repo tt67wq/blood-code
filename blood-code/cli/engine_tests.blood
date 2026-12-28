@@ -3,8 +3,7 @@ namespace cli
 // ---- T-11 engine 事件序列测试 ----
 // 网关用进程内 loopback 假网关（真 http 栈 + 本地 socket，SSE 脚本按请求序号回放），
 // 不依赖外部真网关；会话落盘走 TempDir。事件用假 on_event 收集后逐条断言。
-// 假网关轮询 CancelToken：断言失败/引擎失败时 catch 里 src.cancel() 让它立即退出，
-// 测试快速红而不是等超时（scope 结构本身不会取消不 join 的 fork）。
+// 父任务在 fork 前监听，join 前调用 src.cancel() 唤醒仍在等请求的假网关。
 
 /// 一个 SSE 回复：把若干 data 行 + [DONE]（可选）包成 HTTP/1.1 响应体。
 fn sse_reply(lines: [str], with_done: bool) -> str {
@@ -33,26 +32,42 @@ fn finish_chunk() -> str {
     return "{\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}"
 }
 
-/// 假网关：监听 127.0.0.1:port，按请求顺序回放 replies。
-/// Content-Length 请求体读完整才回下一段（compaction 的纯文本请求也走这里）。
-fn fake_gateway(port: u16, replies: [str], tok: std.tasks.CancelToken) -> u64 needs { std.sys.Net, std.tasks.Tasks } fails { std.sys.IoError } {
-    let listener = std.sys.Net.listen(.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f00_0001 }, port: port }, std.sys.ListenOptions {})?
-    defer std.sys.Net.close_quiet(move listener)
+/// 先在父任务完成监听，首个请求不依赖 fork 的调度顺序。
+struct FakeGateway {
+    listener: std.os.Fd,
+    stop: std.tasks.CancelSource,
+    addr: std.sys.SocketAddr,
+}
+
+fn FakeGateway.listen(port: u16) -> FakeGateway needs { std.sys.Net } fails { std.sys.IoError } {
+    let addr = std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f00_0001 }, port: port }
+    let listener = std.sys.Net.listen(addr, std.sys.ListenOptions {})?
+    return FakeGateway { listener: listener, stop: std.tasks.CancelSource.new(), addr: addr }
+}
+
+fn FakeGateway.close(move g: FakeGateway) needs { std.sys.Net } {
+    let FakeGateway { listener, stop, .. } = g
+    stop.close()
+    std.sys.Net.close_quiet(move listener)
+}
+
+/// 少于预期请求时 accept 仍可能阻塞。先取消再唤醒，空连接不计入 served。
+fn FakeGateway.cancel(g: FakeGateway) needs { std.sys.Net, std.tasks.Tasks } {
+    if g.stop.token().is_cancelled() { return }
+    g.stop.cancel()
+    let poke = try { std.sys.Net.connect(g.addr, .None)? } catch { std.sys.IoError { .. } => return }
+    std.sys.Net.close_quiet(move poke)
+}
+
+/// 按请求顺序回放 replies，读满 Content-Length 再回应。
+fn FakeGateway.serve(g: FakeGateway, replies: [str]) -> u64 needs { std.sys.Net, std.tasks.Tasks } fails { std.sys.IoError } {
+    let tok = g.stop.token()
+    defer g.stop.cancel() // 回放已经结束时，父任务无需再唤醒 accept。
     let served: u64 = 0
     for reply in replies {
         if tok.is_cancelled() { return served }
-        let conn = loop {
-            if tok.is_cancelled() { return served }
-            let c: Option<std.os.Fd> = try { .Some(std.sys.Net.accept_nonblocking(listener)?) } catch { std.sys.IoError { .. } => .None }
-            let .Some(fd) = c else {
-                let _ = try { std.tasks.sleep(std.time.millis(2))? } catch { std.tasks.Cancelled { .. } => () }
-                continue ()
-            }
-            break fd
-        }
+        let conn = std.sys.Net.accept(g.listener)?
         defer std.sys.Net.close_quiet(move conn)
-        // accept_nonblocking 会把新连接也设成非阻塞：读请求头前恢复阻塞模式
-        std.sys.Net.set_nonblocking(conn, false)?
         let buf = std.bytes.Bytes.new()
         loop {
             if tok.is_cancelled() { return served }
@@ -109,6 +124,28 @@ fn base_messages() -> Vec<gateway.ChatMessage> {
     return m
 }
 
+test "fake gateway: accepts the first request before the worker starts and stops before the second" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let server_state = FakeGateway.listen(39990)?
+        defer server_state.close()
+        // No worker has run yet. Connecting now must not depend on scheduling.
+        let client = std.sys.Net.connect(server_state.addr, .None)?
+        defer std.sys.Net.close_quiet(move client)
+        std.sys.Net.send(client, b"POST / HTTP/1.1\r\nContent-Length: 0\r\n\r\n")?
+        let replies = [sse_reply([delta_chunk("first")], true), sse_reply([], true)]
+        scope {
+            let server = fork { server_state.serve(replies)? }
+            let buf = std.bytes.Bytes.new()
+            let read = try { std.sys.Net.recv_upto(client, mut buf, 4096)? } catch {
+                std.sys.IoError { .. } => 0u64,
+            }
+            server_state.cancel()
+            assert server.join()? == 1
+            assert read > 0
+        }
+    }
+}
+
 test "engine: two-round tool turn emits Delta/ToolStart/ToolDone in order and persists frames" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
         let port: u16 = 39811
@@ -121,19 +158,16 @@ test "engine: two-round tool turn emits Delta/ToolStart/ToolDone in order and pe
         defer td.close()?
         let dir = td.join("e1")?
         let t0 = turn_with_log(dir, "e1")?
-        let src = std.tasks.CancelSource.new()
+        let src = FakeGateway.listen(port)?
         defer src.close()
         scope {
-            let server = fork { fake_gateway(port, replies, src.token())? }
+            let server = fork { src.serve(replies)? }
             try {
                 let t = t0
                 let events = Vec.new<str>()
                 let outcome: Option<TurnOutcome> = try run_turn(settings_for(port), mut t, mut base_messages(), 128_000, .None, { ev => events.push(event_line(ev)) })
                 // 引擎成败都不再需要假网关：先取消再 join，红时快速失败而不是等超时
                 src.cancel()
-                // accept_nonblocking 内部 poll 不查 cancel：poke listener 让网关返回后查 cancel 退出
-                let poke: Option<std.os.Fd> = try { .Some(std.sys.Net.connect(.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f00_0001 }, port: port }, .None)?) } catch { std.sys.IoError { .. } => .None }
-                match poke { .Some(pfd) => std.sys.Net.close_quiet(move pfd), .None => () }
                 let joined = server.join()
                 let served = joined?
                 let .Some(out) = outcome else { fail std.sys.IoError { path: "run_turn failed", kind: .Other { code: 1 } } }
@@ -180,10 +214,10 @@ test "engine: compaction emits Compacted and writes checkpoint frame" {
         defer td.close()?
         let dir = td.join("e2")?
         let t0 = turn_with_log(dir, "e2")?
-        let src = std.tasks.CancelSource.new()
+        let src = FakeGateway.listen(port)?
         defer src.close()
         scope {
-            let server = fork { fake_gateway(port, replies, src.token())? }
+            let server = fork { src.serve(replies)? }
             try {
                 let t = t0
                 let messages = base_messages()
@@ -193,9 +227,6 @@ test "engine: compaction emits Compacted and writes checkpoint frame" {
                 let outcome: Option<TurnOutcome> = try run_turn(settings_for(port), mut t, mut messages, 200, .None, { ev => events.push(event_line(ev)) })
                 // 引擎成败都不再需要假网关：先取消再 join，红时快速失败而不是等超时
                 src.cancel()
-                // accept_nonblocking 内部 poll 不查 cancel：poke listener 让网关返回后查 cancel 退出
-                let poke: Option<std.os.Fd> = try { .Some(std.sys.Net.connect(.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f00_0001 }, port: port }, .None)?) } catch { std.sys.IoError { .. } => .None }
-                match poke { .Some(pfd) => std.sys.Net.close_quiet(move pfd), .None => () }
                 let joined = server.join()
                 let served = joined?
                 let .Some(out) = outcome else { fail std.sys.IoError { path: "run_turn failed", kind: .Other { code: 1 } } }
@@ -232,10 +263,10 @@ test "engine: summary request failure warns and continues uncompacted" {
         defer td.close()?
         let dir = td.join("e3")?
         let t0 = turn_with_log(dir, "e3")?
-        let src = std.tasks.CancelSource.new()
+        let src = FakeGateway.listen(port)?
         defer src.close()
         scope {
-            let server = fork { fake_gateway(port, replies, src.token())? }
+            let server = fork { src.serve(replies)? }
             try {
                 let t = t0
                 let messages = base_messages()
@@ -245,9 +276,6 @@ test "engine: summary request failure warns and continues uncompacted" {
                 let outcome: Option<TurnOutcome> = try run_turn(settings_for(port), mut t, mut messages, 200, .None, { ev => events.push(event_line(ev)) })
                 // 引擎成败都不再需要假网关：先取消再 join，红时快速失败而不是等超时
                 src.cancel()
-                // accept_nonblocking 内部 poll 不查 cancel：poke listener 让网关返回后查 cancel 退出
-                let poke: Option<std.os.Fd> = try { .Some(std.sys.Net.connect(.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f00_0001 }, port: port }, .None)?) } catch { std.sys.IoError { .. } => .None }
-                match poke { .Some(pfd) => std.sys.Net.close_quiet(move pfd), .None => () }
                 let joined = server.join()
                 let served = joined?
                 let .Some(out) = outcome else { fail std.sys.IoError { path: "run_turn failed", kind: .Other { code: 1 } } }
@@ -274,19 +302,16 @@ test "engine: stream without [DONE] warns; round_status semantics preserved" {
         defer td.close()?
         let dir = td.join("e4")?
         let t0 = turn_with_log(dir, "e4")?
-        let src = std.tasks.CancelSource.new()
+        let src = FakeGateway.listen(port)?
         defer src.close()
         scope {
-            let server = fork { fake_gateway(port, replies, src.token())? }
+            let server = fork { src.serve(replies)? }
             try {
                 let t = t0
                 let events = Vec.new<str>()
                 let outcome: Option<TurnOutcome> = try run_turn(settings_for(port), mut t, mut base_messages(), 128_000, .None, { ev => events.push(event_line(ev)) })
                 // 引擎成败都不再需要假网关：先取消再 join，红时快速失败而不是等超时
                 src.cancel()
-                // accept_nonblocking 内部 poll 不查 cancel：poke listener 让网关返回后查 cancel 退出
-                let poke: Option<std.os.Fd> = try { .Some(std.sys.Net.connect(.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f00_0001 }, port: port }, .None)?) } catch { std.sys.IoError { .. } => .None }
-                match poke { .Some(pfd) => std.sys.Net.close_quiet(move pfd), .None => () }
                 let joined = server.join()
                 let served = joined?
                 let .Some(out) = outcome else { fail std.sys.IoError { path: "run_turn failed", kind: .Other { code: 1 } } }
@@ -317,19 +342,16 @@ test "engine: 16-round cap emits round-limit warning and persists every tool fra
         defer td.close()?
         let dir = td.join("e5")?
         let t0 = turn_with_log(dir, "e5")?
-        let src = std.tasks.CancelSource.new()
+        let src = FakeGateway.listen(port)?
         defer src.close()
         scope {
-            let server = fork { fake_gateway(port, replies.view_of(), src.token())? }
+            let server = fork { src.serve(replies.view_of())? }
             try {
                 let t = t0
                 let events = Vec.new<str>()
                 let outcome: Option<TurnOutcome> = try run_turn(settings_for(port), mut t, mut base_messages(), 128_000, .None, { ev => events.push(event_line(ev)) })
                 // 引擎成败都不再需要假网关：先取消再 join，红时快速失败而不是等超时
                 src.cancel()
-                // accept_nonblocking 内部 poll 不查 cancel：poke listener 让网关返回后查 cancel 退出
-                let poke: Option<std.os.Fd> = try { .Some(std.sys.Net.connect(.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f00_0001 }, port: port }, .None)?) } catch { std.sys.IoError { .. } => .None }
-                match poke { .Some(pfd) => std.sys.Net.close_quiet(move pfd), .None => () }
                 let joined = server.join()
                 let served = joined?
                 let .Some(out) = outcome else { fail std.sys.IoError { path: "run_turn failed", kind: .Other { code: 1 } } }
@@ -363,19 +385,16 @@ test "engine: bad script becomes ToolDone error text, loop continues" {
         defer td.close()?
         let dir = td.join("e6")?
         let t0 = turn_with_log(dir, "e6")?
-        let src = std.tasks.CancelSource.new()
+        let src = FakeGateway.listen(port)?
         defer src.close()
         scope {
-            let server = fork { fake_gateway(port, replies, src.token())? }
+            let server = fork { src.serve(replies)? }
             try {
                 let t = t0
                 let events = Vec.new<str>()
                 let outcome: Option<TurnOutcome> = try run_turn(settings_for(port), mut t, mut base_messages(), 128_000, .None, { ev => events.push(event_line(ev)) })
                 // 引擎成败都不再需要假网关：先取消再 join，红时快速失败而不是等超时
                 src.cancel()
-                // accept_nonblocking 内部 poll 不查 cancel：poke listener 让网关返回后查 cancel 退出
-                let poke: Option<std.os.Fd> = try { .Some(std.sys.Net.connect(.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f00_0001 }, port: port }, .None)?) } catch { std.sys.IoError { .. } => .None }
-                match poke { .Some(pfd) => std.sys.Net.close_quiet(move pfd), .None => () }
                 let joined = server.join()
                 let served = joined?
                 let .Some(out) = outcome else { fail std.sys.IoError { path: "run_turn failed", kind: .Other { code: 1 } } }
@@ -417,10 +436,10 @@ test "engine: covers stops before the pending user frame; resume keeps this turn
         // 本轮 pending user 帧已落盘（seq 4），但它不在摘要前缀里
         log.append_user(2u64, "本轮提问：我的代号是什么")?
         let t0 = Turn { msg: "本轮提问：我的代号是什么", settings: settings_for(port), home: "/home", id: "c1", dir: dir.clone(), log: log, turn: 2u64 }
-        let src = std.tasks.CancelSource.new()
+        let src = FakeGateway.listen(port)?
         defer src.close()
         scope {
-            let server = fork { fake_gateway(port, replies, src.token())? }
+            let server = fork { src.serve(replies)? }
             try {
                 let t = t0
                 let messages = Vec.new<gateway.ChatMessage>()
@@ -474,10 +493,10 @@ test "engine: mid-turn compaction keeps whole tool turns; resume rebuild has no 
         let seed = std.text.repeat("q", 400)
         log.append_user(1u64, seed)?
         let t0 = Turn { msg: seed.clone(), settings: settings_for(port), home: "/home", id: "c2", dir: dir.clone(), log: log }
-        let src = std.tasks.CancelSource.new()
+        let src = FakeGateway.listen(port)?
         defer src.close()
         scope {
-            let server = fork { fake_gateway(port, replies, src.token())? }
+            let server = fork { src.serve(replies)? }
             try {
                 let t = t0
                 let messages = Vec.new<gateway.ChatMessage>()
@@ -538,10 +557,10 @@ test "engine: summary failure then gateway 400 hard-fails with an overflow warni
         defer td.close()?
         let dir = td.join("h1")?
         let t0 = turn_with_log(dir, "h1")?
-        let src = std.tasks.CancelSource.new()
+        let src = FakeGateway.listen(port)?
         defer src.close()
         scope {
-            let server = fork { fake_gateway(port, replies, src.token())? }
+            let server = fork { src.serve(replies)? }
             try {
                 let t = t0
                 let messages = base_messages()
@@ -585,10 +604,10 @@ test "engine: summary failure then ClientError.Response 400 hard-fails without r
         defer td.close()?
         let dir = td.join("h2")?
         let t0 = turn_with_log(dir, "h2")?
-        let src = std.tasks.CancelSource.new()
+        let src = FakeGateway.listen(port)?
         defer src.close()
         scope {
-            let server = fork { fake_gateway(port, replies, src.token())? }
+            let server = fork { src.serve(replies)? }
             try {
                 let t = t0
                 let messages = base_messages()
@@ -635,11 +654,11 @@ test "engine: second compaction checkpoint covers only its own prefix; newest ch
             sse_reply([delta_chunk("要点一：早期长内容")], true),
             sse_reply([delta_chunk(long_reply)], true),
         ]
-        let src1 = std.tasks.CancelSource.new()
+        let src1 = FakeGateway.listen(port1)?
         defer src1.close()
         let t = t0
         scope {
-            let server = fork { fake_gateway(port1, replies1, src1.token())? }
+            let server = fork { src1.serve(replies1)? }
             try {
                 let messages = Vec.new<gateway.ChatMessage>()
                 messages.push(gateway.ChatMessage { role: "system", content: "sys" })
@@ -664,10 +683,10 @@ test "engine: second compaction checkpoint covers only its own prefix; newest ch
             sse_reply([delta_chunk("要点二：含第一次回答与第二次提问")], true),
             sse_reply([delta_chunk("第二次压缩后回答")], true),
         ]
-        let src2 = std.tasks.CancelSource.new()
+        let src2 = FakeGateway.listen(port2)?
         defer src2.close()
         scope {
-            let server = fork { fake_gateway(port2, replies2, src2.token())? }
+            let server = fork { src2.serve(replies2)? }
             try {
                 let m2 = Vec.new<gateway.ChatMessage>()
                 m2.push(gateway.ChatMessage { role: "system", content: "sys" })
@@ -712,18 +731,15 @@ test "engine: done stream with empty text warns instead of silent no-reply" {
         defer td.close()?
         let dir = td.join("e1")?
         let t0 = turn_with_log(dir, "t17e1")?
-        let src = std.tasks.CancelSource.new()
+        let src = FakeGateway.listen(port)?
         defer src.close()
         scope {
-            let server = fork { fake_gateway(port, replies, src.token())? }
+            let server = fork { src.serve(replies)? }
             try {
                 let t = t0
                 let events = Vec.new<str>()
                 let outcome: Option<TurnOutcome> = try run_turn(settings_for(port), mut t, mut base_messages(), 128_000, .None, { ev => events.push(event_line(ev)) })
                 src.cancel()
-                // accept_nonblocking 内部 poll 不查 cancel：poke listener 让网关返回后查 cancel 退出
-                let poke: Option<std.os.Fd> = try { .Some(std.sys.Net.connect(.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f00_0001 }, port: port }, .None)?) } catch { std.sys.IoError { .. } => .None }
-                match poke { .Some(pfd) => std.sys.Net.close_quiet(move pfd), .None => () }
                 let joined = server.join()
                 let served = joined?
                 let .Some(out) = outcome else { fail std.sys.IoError { path: "run_turn failed", kind: .Other { code: 1 } } }
@@ -757,10 +773,10 @@ test "engine: reasoning stream emits Thinking before Delta, zero thinking frames
         defer td.close()?
         let dir = td.join("e1")?
         let t0 = turn_with_log(dir, "t18e1")?
-        let src = std.tasks.CancelSource.new()
+        let src = FakeGateway.listen(port)?
         defer src.close()
         scope {
-            let server = fork { fake_gateway(port, replies, src.token())? }
+            let server = fork { src.serve(replies)? }
             try {
                 let t = t0
                 let events = Vec.new<str>()
@@ -768,9 +784,6 @@ test "engine: reasoning stream emits Thinking before Delta, zero thinking frames
                 mut_settings.effort = "high"
                 let outcome: Option<TurnOutcome> = try run_turn(mut_settings, mut t, mut base_messages(), 128_000, .None, { ev => events.push(event_line(ev)) })
                 src.cancel()
-                // accept_nonblocking 内部 poll 不查 cancel：poke listener 让网关返回后查 cancel 退出
-                let poke: Option<std.os.Fd> = try { .Some(std.sys.Net.connect(.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f00_0001 }, port: port }, .None)?) } catch { std.sys.IoError { .. } => .None }
-                match poke { .Some(pfd) => std.sys.Net.close_quiet(move pfd), .None => () }
                 let joined = server.join()
                 let served = joined?
                 let .Some(out) = outcome else { fail std.sys.IoError { path: "run_turn failed", kind: .Other { code: 1 } } }
@@ -807,10 +820,10 @@ test "engine: thinking-only reply still warns empty; effort rides the request bo
         defer td.close()?
         let dir = td.join("e2")?
         let t0 = turn_with_log(dir, "t18e2")?
-        let src = std.tasks.CancelSource.new()
+        let src = FakeGateway.listen(port)?
         defer src.close()
         scope {
-            let server = fork { fake_gateway(port, replies, src.token())? }
+            let server = fork { src.serve(replies)? }
             try {
                 let t = t0
                 let events = Vec.new<str>()
@@ -818,9 +831,6 @@ test "engine: thinking-only reply still warns empty; effort rides the request bo
                 mut_settings.effort = "high"
                 let outcome: Option<TurnOutcome> = try run_turn(mut_settings, mut t, mut base_messages(), 128_000, .None, { ev => events.push(event_line(ev)) })
                 src.cancel()
-                // accept_nonblocking 内部 poll 不查 cancel：poke listener 让网关返回后查 cancel 退出
-                let poke: Option<std.os.Fd> = try { .Some(std.sys.Net.connect(.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f00_0001 }, port: port }, .None)?) } catch { std.sys.IoError { .. } => .None }
-                match poke { .Some(pfd) => std.sys.Net.close_quiet(move pfd), .None => () }
                 let joined = server.join()
                 let served = joined?
                 let .Some(out) = outcome else { fail std.sys.IoError { path: "run_turn failed", kind: .Other { code: 1 } } }
@@ -853,18 +863,15 @@ test "engine: round cap defaults to unbounded (17 tool rounds then final text)" 
         defer td.close()?
         let dir = td.join("e1")?
         let t0 = turn_with_log(dir, "e1")?
-        let src = std.tasks.CancelSource.new()
+        let src = FakeGateway.listen(port)?
         defer src.close()
         scope {
-            let server = fork { fake_gateway(port, replies.view_of(), src.token())? }
+            let server = fork { src.serve(replies.view_of())? }
             try {
                 let t = t0
                 let events = Vec.new<str>()
                 let outcome: Option<TurnOutcome> = try run_turn(settings_for(port), mut t, mut base_messages(), 128_000, .None, { ev => events.push(event_line(ev)) })
                 src.cancel()
-                // accept_nonblocking 内部 poll 不查 cancel：poke listener 让网关返回后查 cancel 退出
-                let poke: Option<std.os.Fd> = try { .Some(std.sys.Net.connect(.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f00_0001 }, port: port }, .None)?) } catch { std.sys.IoError { .. } => .None }
-                match poke { .Some(pfd) => std.sys.Net.close_quiet(move pfd), .None => () }
                 let joined = server.join()
                 let served = joined?
                 let .Some(out) = outcome else { fail std.sys.IoError { path: "run_turn failed", kind: .Other { code: 1 } } }
@@ -890,18 +897,15 @@ test "engine: BLOOD_CODE_MAX_ROUNDS=3 caps rounds with limit warning" {
         defer td.close()?
         let dir = td.join("e2")?
         let t0 = turn_with_log(dir, "e2")?
-        let src = std.tasks.CancelSource.new()
+        let src = FakeGateway.listen(port)?
         defer src.close()
         scope {
-            let server = fork { fake_gateway(port, replies.view_of(), src.token())? }
+            let server = fork { src.serve(replies.view_of())? }
             try {
                 let t = t0
                 let events = Vec.new<str>()
                 let outcome: Option<TurnOutcome> = try run_turn(settings_for(port), mut t, mut base_messages(), 128_000, .None, { ev => events.push(event_line(ev)) })
                 src.cancel()
-                // accept_nonblocking 内部 poll 不查 cancel：poke listener 让网关返回后查 cancel 退出
-                let poke: Option<std.os.Fd> = try { .Some(std.sys.Net.connect(.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f00_0001 }, port: port }, .None)?) } catch { std.sys.IoError { .. } => .None }
-                match poke { .Some(pfd) => std.sys.Net.close_quiet(move pfd), .None => () }
                 let joined = server.join()
                 let served = joined?
                 let .Some(out) = outcome else { fail std.sys.IoError { path: "run_turn failed", kind: .Other { code: 1 } } }
@@ -969,18 +973,15 @@ test "engine: identical failing call 3x stops turn with anti-runaway warning; 2n
         defer td.close()?
         let dir = td.join("e1")?
         let t0 = turn_with_log(dir, "e1")?
-        let src = std.tasks.CancelSource.new()
+        let src = FakeGateway.listen(port)?
         defer src.close()
         scope {
-            let server = fork { fake_gateway(port, replies.view_of(), src.token())? }
+            let server = fork { src.serve(replies.view_of())? }
             try {
                 let t = t0
                 let events = Vec.new<str>()
                 let outcome: Option<TurnOutcome> = try run_turn(settings_for(port), mut t, mut base_messages(), 128_000, .None, { ev => events.push(event_line(ev)) })
                 src.cancel()
-                // accept_nonblocking 内部 poll 不查 cancel：poke listener 让网关返回后查 cancel 退出
-                let poke: Option<std.os.Fd> = try { .Some(std.sys.Net.connect(.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f00_0001 }, port: port }, .None)?) } catch { std.sys.IoError { .. } => .None }
-                match poke { .Some(pfd) => std.sys.Net.close_quiet(move pfd), .None => () }
                 let joined = server.join()
                 let served = joined?
                 let .Some(out) = outcome else { fail std.sys.IoError { path: "run_turn failed", kind: .Other { code: 1 } } }
@@ -1021,18 +1022,15 @@ test "engine: success between failures resets nothing but never counts; differen
         defer td.close()?
         let dir = td.join("e2")?
         let t0 = turn_with_log(dir, "e2")?
-        let src = std.tasks.CancelSource.new()
+        let src = FakeGateway.listen(port)?
         defer src.close()
         scope {
-            let server = fork { fake_gateway(port, replies, src.token())? }
+            let server = fork { src.serve(replies)? }
             try {
                 let t = t0
                 let events = Vec.new<str>()
                 let outcome: Option<TurnOutcome> = try run_turn(settings_for(port), mut t, mut base_messages(), 128_000, .None, { ev => events.push(event_line(ev)) })
                 src.cancel()
-                // accept_nonblocking 内部 poll 不查 cancel：poke listener 让网关返回后查 cancel 退出
-                let poke: Option<std.os.Fd> = try { .Some(std.sys.Net.connect(.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f00_0001 }, port: port }, .None)?) } catch { std.sys.IoError { .. } => .None }
-                match poke { .Some(pfd) => std.sys.Net.close_quiet(move pfd), .None => () }
                 let joined = server.join()
                 let served = joined?
                 let .Some(out) = outcome else { fail std.sys.IoError { path: "run_turn failed", kind: .Other { code: 1 } } }
@@ -1056,18 +1054,15 @@ test "engine: 3 consecutive malformed-script rounds stop turn" {
         defer td.close()?
         let dir = td.join("e3")?
         let t0 = turn_with_log(dir, "e3")?
-        let src = std.tasks.CancelSource.new()
+        let src = FakeGateway.listen(port)?
         defer src.close()
         scope {
-            let server = fork { fake_gateway(port, replies.view_of(), src.token())? }
+            let server = fork { src.serve(replies.view_of())? }
             try {
                 let t = t0
                 let events = Vec.new<str>()
                 let outcome: Option<TurnOutcome> = try run_turn(settings_for(port), mut t, mut base_messages(), 128_000, .None, { ev => events.push(event_line(ev)) })
                 src.cancel()
-                // accept_nonblocking 内部 poll 不查 cancel：poke listener 让网关返回后查 cancel 退出
-                let poke: Option<std.os.Fd> = try { .Some(std.sys.Net.connect(.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f00_0001 }, port: port }, .None)?) } catch { std.sys.IoError { .. } => .None }
-                match poke { .Some(pfd) => std.sys.Net.close_quiet(move pfd), .None => () }
                 let joined = server.join()
                 let served = joined?
                 let .Some(out) = outcome else { fail std.sys.IoError { path: "run_turn failed", kind: .Other { code: 1 } } }
@@ -1120,12 +1115,12 @@ test "engine: cancel from event hook aborts mid-stream, clean stop, no further r
         defer td.close()?
         let dir = td.join("e2")?
         let t0 = turn_with_log(dir, "e2")?
-        let src = std.tasks.CancelSource.new()
+        let src = FakeGateway.listen(port)?
         defer src.close()
         let user_src = std.tasks.CancelSource.new()
         defer user_src.close()
         scope {
-            let server = fork { fake_gateway(port, replies, src.token())? }
+            let server = fork { src.serve(replies)? }
             try {
                 let t = t0
                 let events = Vec.new<str>()
@@ -1135,8 +1130,6 @@ test "engine: cancel from event hook aborts mid-stream, clean stop, no further r
                     if ev is .Delta { .. } { user_src.cancel() }
                 } })
                 src.cancel()
-                let poke: Option<std.os.Fd> = try { .Some(std.sys.Net.connect(.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f00_0001 }, port: port }, .None)?) } catch { std.sys.IoError { .. } => .None }
-                match poke { .Some(pfd) => std.sys.Net.close_quiet(move pfd), .None => () }
                 let served = server.join()?
                 let .Some(out) = outcome else { fail std.sys.IoError { path: "run_turn failed", kind: .Other { code: 1 } } }
                 // 恰 1 个请求：中断后绝不发第二轮（SENTINEL 不被消费）
@@ -1200,12 +1193,12 @@ test "engine: cancel during a busy script interrupts it; clean stop, no second r
         defer td.close()?
         let dir = td.join("e1")?
         let t0 = turn_with_log(dir, "e1")?
-        let src = std.tasks.CancelSource.new()
+        let src = FakeGateway.listen(port)?
         defer src.close()
         let user_src = std.tasks.CancelSource.new()
         defer user_src.close()
         scope {
-            let server = fork { fake_gateway(port, replies, src.token())? }
+            let server = fork { src.serve(replies)? }
             // 100ms 后模拟用户 Ctrl+C：脚本正在死循环，唯一能醒的是桥任务
             let poker = fork {
                 let _ = try { std.tasks.sleep(std.time.millis(100))? } catch { std.tasks.Cancelled { .. } => () }
@@ -1217,8 +1210,6 @@ test "engine: cancel during a busy script interrupts it; clean stop, no second r
                 let outcome: Option<TurnOutcome> = try run_turn(settings_for(port), mut t, mut base_messages(), 128_000, .Some(user_src.token()), { ev => events.push(event_line(ev)) })
                 poker.join_ok()
                 src.cancel()
-                let poke: Option<std.os.Fd> = try { .Some(std.sys.Net.connect(.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f00_0001 }, port: port }, .None)?) } catch { std.sys.IoError { .. } => .None }
-                match poke { .Some(pfd) => std.sys.Net.close_quiet(move pfd), .None => () }
                 let served = server.join()?
                 let .Some(out) = outcome else { fail std.sys.IoError { path: "run_turn failed", kind: .Other { code: 1 } } }
                 // 恰 1 个请求：中断后绝不发第二轮（SENTINEL 不被消费）
@@ -1253,10 +1244,10 @@ test "engine t33: ToolStart carries script, ToolDone records nested calls and ms
         defer td.close()?
         let dir = td.join("e33")?
         let t0 = turn_with_log(dir, "e33")?
-        let src = std.tasks.CancelSource.new()
+        let src = FakeGateway.listen(port)?
         defer src.close()
         scope {
-            let server = fork { fake_gateway(port, replies, src.token())? }
+            let server = fork { src.serve(replies)? }
             try {
                 let t = t0
                 let scripts = Vec.new<str>()
@@ -1269,8 +1260,6 @@ test "engine t33: ToolStart carries script, ToolDone records nested calls and ms
                     }
                 } })
                 src.cancel()
-                let poke: Option<std.os.Fd> = try { .Some(std.sys.Net.connect(.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f00_0001 }, port: port }, .None)?) } catch { std.sys.IoError { .. } => .None }
-                match poke { .Some(pfd) => std.sys.Net.close_quiet(move pfd), .None => () }
                 let served = server.join()?
                 let .Some(out) = outcome else { fail std.sys.IoError { path: "run_turn failed", kind: .Other { code: 1 } } }
                 assert served == 2
@@ -1301,16 +1290,14 @@ test "engine t38: run_turn reports the last non-zero prompt_tokens from the usag
         defer td.close()?
         let dir = td.join("u1")?
         let t0 = turn_with_log(dir, "u1")?
-        let src = std.tasks.CancelSource.new()
+        let src = FakeGateway.listen(port)?
         defer src.close()
         scope {
-            let server = fork { fake_gateway(port, replies, src.token())? }
+            let server = fork { src.serve(replies)? }
             try {
                 let t = t0
                 let outcome: Option<TurnOutcome> = try run_turn(settings_for(port), mut t, mut base_messages(), 128_000, .None, { _ev => () })
                 src.cancel()
-                let poke: Option<std.os.Fd> = try { .Some(std.sys.Net.connect(.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f00_0001 }, port: port }, .None)?) } catch { std.sys.IoError { .. } => .None }
-                match poke { .Some(pfd) => std.sys.Net.close_quiet(move pfd), .None => () }
                 let served = server.join()?
                 let .Some(out) = outcome else { fail std.sys.IoError { path: "run_turn failed", kind: .Other { code: 1 } } }
                 assert served == 2
@@ -1334,16 +1321,14 @@ test "engine t38: last round without usage keeps the earlier non-zero prompt_tok
         defer td.close()?
         let dir = td.join("u2")?
         let t0 = turn_with_log(dir, "u2")?
-        let src = std.tasks.CancelSource.new()
+        let src = FakeGateway.listen(port)?
         defer src.close()
         scope {
-            let server = fork { fake_gateway(port, replies, src.token())? }
+            let server = fork { src.serve(replies)? }
             try {
                 let t = t0
                 let outcome: Option<TurnOutcome> = try run_turn(settings_for(port), mut t, mut base_messages(), 128_000, .None, { _ev => () })
                 src.cancel()
-                let poke: Option<std.os.Fd> = try { .Some(std.sys.Net.connect(.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f00_0001 }, port: port }, .None)?) } catch { std.sys.IoError { .. } => .None }
-                match poke { .Some(pfd) => std.sys.Net.close_quiet(move pfd), .None => () }
                 let served = server.join()?
                 let .Some(out) = outcome else { fail std.sys.IoError { path: "run_turn failed", kind: .Other { code: 1 } } }
                 assert served == 2
@@ -1361,16 +1346,14 @@ test "engine t38: no usage anywhere keeps prompt_tokens 0" {
         defer td.close()?
         let dir = td.join("u3")?
         let t0 = turn_with_log(dir, "u3")?
-        let src = std.tasks.CancelSource.new()
+        let src = FakeGateway.listen(port)?
         defer src.close()
         scope {
-            let server = fork { fake_gateway(port, replies, src.token())? }
+            let server = fork { src.serve(replies)? }
             try {
                 let t = t0
                 let outcome: Option<TurnOutcome> = try run_turn(settings_for(port), mut t, mut base_messages(), 128_000, .None, { _ev => () })
                 src.cancel()
-                let poke: Option<std.os.Fd> = try { .Some(std.sys.Net.connect(.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f00_0001 }, port: port }, .None)?) } catch { std.sys.IoError { .. } => .None }
-                match poke { .Some(pfd) => std.sys.Net.close_quiet(move pfd), .None => () }
                 let served = server.join()?
                 let .Some(out) = outcome else { fail std.sys.IoError { path: "run_turn failed", kind: .Other { code: 1 } } }
                 assert served == 1
@@ -1411,10 +1394,10 @@ test "engine t53: oversized 400 body is read back in full — plain body drops o
         defer td.close()?
         let dir = td.join("h1")?
         let t0 = turn_with_log(dir, "t53h1")?
-        let src = std.tasks.CancelSource.new()
+        let src = FakeGateway.listen(port)?
         defer src.close()
         scope {
-            let server = fork { fake_gateway(port, replies, src.token())? }
+            let server = fork { src.serve(replies)? }
             try {
                 let t = t0
                 let messages = base_messages()
@@ -1464,10 +1447,10 @@ test "engine t53: overflow 400 after summary failure keeps the (context overflow
         defer td.close()?
         let dir = td.join("h2")?
         let t0 = turn_with_log(dir, "t53h2")?
-        let src = std.tasks.CancelSource.new()
+        let src = FakeGateway.listen(port)?
         defer src.close()
         scope {
-            let server = fork { fake_gateway(port, replies, src.token())? }
+            let server = fork { src.serve(replies)? }
             try {
                 let t = t0
                 let messages = base_messages()
@@ -1503,10 +1486,10 @@ test "engine t53: non-SSE JSON 400 no longer lands in the empty-reply branch —
         defer td.close()?
         let dir = td.join("h3")?
         let t0 = turn_with_log(dir, "t53h3")?
-        let src = std.tasks.CancelSource.new()
+        let src = FakeGateway.listen(port)?
         defer src.close()
         scope {
-            let server = fork { fake_gateway(port, replies, src.token())? }
+            let server = fork { src.serve(replies)? }
             try {
                 let t = t0
                 let messages = base_messages()
@@ -1540,10 +1523,10 @@ test "engine t53 e2e: plain 400 body after summary failure warns without overflo
         defer td.close()?
         let dir = td.join("p1")?
         let t0 = turn_with_log(dir, "t53p1")?
-        let src = std.tasks.CancelSource.new()
+        let src = FakeGateway.listen(port)?
         defer src.close()
         scope {
-            let server = fork { fake_gateway(port, replies, src.token())? }
+            let server = fork { src.serve(replies)? }
             try {
                 let t = t0
                 let messages = base_messages()
@@ -1582,10 +1565,10 @@ test "engine t53 e2e: overflow 400 body after summary failure keeps overflow wor
         defer td.close()?
         let dir = td.join("p2")?
         let t0 = turn_with_log(dir, "t53p2")?
-        let src = std.tasks.CancelSource.new()
+        let src = FakeGateway.listen(port)?
         defer src.close()
         scope {
-            let server = fork { fake_gateway(port, replies, src.token())? }
+            let server = fork { src.serve(replies)? }
             try {
                 let t = t0
                 let messages = base_messages()
@@ -1620,17 +1603,15 @@ test "engine t55: tool turn final assistant text lands in out.messages, aligned 
         defer td.close()?
         let dir = td.join("a1")?
         let t0 = turn_with_log(dir, "t55a")?
-        let src = std.tasks.CancelSource.new()
+        let src = FakeGateway.listen(port)?
         defer src.close()
         scope {
-            let server = fork { fake_gateway(port, replies, src.token())? }
+            let server = fork { src.serve(replies)? }
             try {
                 let t = t0
                 let events = Vec.new<str>()
                 let outcome: Option<TurnOutcome> = try run_turn(settings_for(port), mut t, mut base_messages(), 128_000, .None, { ev => events.push(event_line(ev)) })
                 src.cancel()
-                let poke: Option<std.os.Fd> = try { .Some(std.sys.Net.connect(.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f00_0001 }, port: port }, .None)?) } catch { std.sys.IoError { .. } => .None }
-                match poke { .Some(pfd) => std.sys.Net.close_quiet(move pfd), .None => () }
                 let served = server.join()?
                 let .Some(out) = outcome else { fail std.sys.IoError { path: "run_turn failed", kind: .Other { code: 1 } } }
                 assert served == 2
@@ -1663,10 +1644,10 @@ test "engine t55: second run_turn request carries first turn assistant reply (sy
         defer td.close()?
         let dir = td.join("b1")?
         let t0 = turn_with_log(dir, "t55b")?
-        let src = std.tasks.CancelSource.new()
+        let src = FakeGateway.listen(port)?
         defer src.close()
         scope {
-            let server = fork { fake_gateway(port, replies, src.token())? }
+            let server = fork { src.serve(replies)? }
             try {
                 let t = t0
                 let events = Vec.new<str>()
@@ -1690,8 +1671,6 @@ test "engine t55: second run_turn request carries first turn assistant reply (sy
                     out2
                 }
                 src.cancel()
-                let poke: Option<std.os.Fd> = try { .Some(std.sys.Net.connect(.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f00_0001 }, port: port }, .None)?) } catch { std.sys.IoError { .. } => .None }
-                match poke { .Some(pfd) => std.sys.Net.close_quiet(move pfd), .None => () }
                 let served = server.join()?
                 assert served == 2
                 let .Some(out2) = o2 else { fail std.sys.IoError { path: "run_turn 2 failed", kind: .Other { code: 1 } } }
