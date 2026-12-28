@@ -1492,8 +1492,8 @@ fn vt_run(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64) -> u
 /// T-43: 提示符重绘（占位版）：待发图存在时在 "> " 后插 "[image #N] "。
 /// vt.Editor.redraw 的 \r> 前缀后拼接（光标回跳按文本宽度算，占位在光标
 /// 左侧不影响其相对位移）；无图时与 Editor.redraw 逐字节一致。
-fn redraw_prompt(ed: view vt.Editor, images: [str]) -> std.bytes.Bytes {
-    let base = vt.Editor.redraw(ed)
+fn redraw_prompt(mut ed: vt.Editor, images: [str]) -> std.bytes.Bytes {
+    let base = vt.Editor.redraw(mut ed)
     let ph = image_placeholder(images)
     if ph.is_empty() { return base }
     // T-51: 多行时占位加宽首行，光标定位按加宽后的文本重算（占位视作首行前缀）
@@ -1939,7 +1939,7 @@ priv fn raw_loop(on_submit: str -> (), now_ns: u64) -> u8 needs { std.sys.Stdio,
 /// 差异（有意）：本面无 Turn/home/ctx——不跑 slash 分派、/editor prefill、
 /// 图片占位与回合引擎，提交只回调 on_submit；补全只补命令名。
 priv fn raw_edit_loop(mut ed: vt.Editor, on_submit: str -> (), now_ns: u64) -> u8 needs { std.sys.Stdio, std.os.Libc } fails { std.sys.IoError } {
-    std.sys.Stdio.write_out(vt.Editor.redraw(ed).view_of())?
+    std.sys.Stdio.write_out(vt.Editor.redraw(mut ed).view_of())?
     let injected = now_ns != 0
     let clock = now_ns
     let scratch: [u8; 1024] = [0; 1024]
@@ -2019,7 +2019,7 @@ priv fn raw_edit_loop(mut ed: vt.Editor, on_submit: str -> (), now_ns: u64) -> u
         // 每次喂入后都重绘本行（含提交后空编辑器 → "\r> "，提示符不断档）；
         // 有字节/有决策/有消歧到期才写，纯空转不刷屏
         if chunk.len() > 0 || edits.len() > 0 || vt.Editor.wait_ns(ed, 0) != 0 {
-            std.sys.Stdio.write_out(vt.Editor.redraw(ed).view_of())?
+            std.sys.Stdio.write_out(vt.Editor.redraw(mut ed).view_of())?
         }
     }
 }

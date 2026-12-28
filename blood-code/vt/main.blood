@@ -535,6 +535,35 @@ fn preview(s: str, limit: u64) -> str {
 // feed_bytes 解码字节流喂 LineState，take_edits 取走 Submit/Quit/Clear 决策，
 // redraw 产出提示符行重绘序列（宽度感知光标）。
 
+/// T-54: 上次渲染后的提示符块几何：caret 物理行列（相对块顶）+ 块总物理行数。
+@derive(Copy, std.Eq, std.Show)
+pub struct BlockGeom {
+    /// caret 所在物理行相对块顶的行数
+    pub caret_row: u64,
+    /// caret 物理列（0 基；CJK 按 2 列）
+    pub caret_col: u64,
+    /// 块总物理行数（含折行）
+    pub total: u64,
+}
+
+/// T-54: 一次块渲染的产物：重绘序列 + 新几何。
+pub struct Rendered {
+    pub seq: std.bytes.Bytes,
+    pub geom: BlockGeom,
+}
+
+/// T-54: 块渲染（红阶段 stub：暂委托旧 redraw_seq，几何占位）。
+pub fn block_render(text: str, caret_cells: u64, cols: u64, prev: Option<BlockGeom>) -> Rendered {
+    return Rendered { seq: redraw_seq(text, caret_cells, cols), geom: BlockGeom { caret_row: 0, caret_col: 0, total: 1 } }
+}
+
+/// T-54: 按几何清整块（红阶段 stub：暂回旧单行清行形态）。
+pub fn submit_clear_geom(g: BlockGeom) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_str("\r\u{1b}[K")
+    return out
+}
+
 /// 空闲自绘编辑器（LineState + 解码器 + 字节缓冲）。
 pub struct Editor {
     pub line: LineState,
@@ -544,10 +573,19 @@ pub struct Editor {
     /// T-26: 回合期 type-ahead 复用同一编辑器解码时置 true——
     /// ESC/Ctrl+C/Ctrl+D 出 quit_pending，不能当空闲按键产生 Quit/Submit。
     pub busy: bool,
+    /// T-54: 上次提示符块渲染几何（None = 屏上无块；提交清块后重置）。
+    pub geom: Option<BlockGeom> = .None,
 }
 
 pub fn Editor.new(cols: u16) -> Editor {
-    return Editor { line: LineState.new(cols), stream: terminal.input_stream(), buf: std.bytes.Bytes.new(), edits: Vec.new<Edit>(), busy: false }
+    return Editor { line: LineState.new(cols), stream: terminal.input_stream(), buf: std.bytes.Bytes.new(), edits: Vec.new<Edit>(), busy: false, geom: .None }
+}
+
+/// T-54: 提交点清块（红阶段 stub：暂回旧 submit_clear_seq，几何置空）。
+pub fn Editor.submit_clear(mut ed: Editor, text: str) -> std.bytes.Bytes {
+    let seq = submit_clear_seq(text, ed.line.cols.to_u64())
+    ed.geom = .None
+    return seq
 }
 
 /// 喂一段原始字节（可为空 = 只到期检查），返回本次喂入产生的编辑决策数。
@@ -616,7 +654,7 @@ pub fn Editor.wait_ns(ed: Editor, deadline: u64) -> u64 {
 
 /// 当前提示符块重绘序列（单行旧形态；T-51 多行块 + 光标行列定位）。
 /// caret_cells 传光标字节前缀宽度，多行时 redraw_seq 自行按前缀拆行列。
-pub fn Editor.redraw(ed: Editor) -> std.bytes.Bytes {
+pub fn Editor.redraw(mut ed: Editor) -> std.bytes.Bytes {
     let text = ed.line.input.text()
     let caret = ed.line.input.caret()
     // 多行传字节偏移（redraw_seq 自行拆行列）；单行传显示宽度（旧口径）
