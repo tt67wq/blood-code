@@ -127,7 +127,7 @@ test "vt wiring: real engine turn streams append-only lines + status into Stdio"
                 let out = std.sys.Stdio.Capture.stdout_text()?
                 // user 行普通打印（进 scrollback），⚙ 两行，流式正文，收尾状态行
                 // T-45: 实时 user 行带 cyan+bold 前缀（vt_turn 路径），正文默认色
-                assert out.contains("  \u{1b}[1;36myou:\u{1b}[0m 跑个工具\n")
+                assert out.contains("\u{1b}]133;A\u{7}\u{1b}[36m▌\u{1b}[0m \u{1b}[1;7;36m you #1 \u{1b}[0m\u{1b}]133;B\u{7}跑个工具\n")
                 assert out.contains("  \u{1b}[38;5;245m╭─ \u{1b}[1;38;5;75mcodemode\u{1b}[0m ")
                 assert out.contains("  \u{1b}[38;5;245m│\u{1b}[0m vt-e2e-ok\n")
                 assert out.contains(" Took ")
@@ -858,7 +858,7 @@ test "vt t35 markdown: vt_turn renders **bold** delta as ANSI and flushes at tur
                 assert served == 1
                 let out = std.sys.Stdio.Capture.stdout_text()?
                 // T-45: user 行 cyan+bold 前缀；assistant 正文仍走 Markdown 渲染
-                assert out.contains("  \u{1b}[1;36myou:\u{1b}[0m 渲染我\n")
+                assert out.contains("\u{1b}]133;A\u{7}\u{1b}[36m▌\u{1b}[0m \u{1b}[1;7;36m you #1 \u{1b}[0m\u{1b}]133;B\u{7}渲染我\n")
                 assert out.contains("  \u{1b}[38;5;245mblood-code:\u{1b}[0m \u{1b}[1mb\u{1b}[0m\n")
                 assert !out.contains("**b**")
                 assert out.contains("ctx ")
@@ -2971,7 +2971,7 @@ test "vt t51 wiring: multiline submit persists user frame verbatim and clears th
         // T-54: 两行块整体清掉后落新行；you: 行照打；标题取首行不受换行影响
         assert out.contains("\u{1b}[1A\r\u{1b}[K\n\r\u{1b}[K\u{1b}[1A\n\r")
         // raw 行尾 \n → \r\n（emit_lines_raw）；T-58: 续行也带 gutter
-        assert out.contains("you:\u{1b}[0m abc\r\n  def")
+        assert out.contains(" you #1 \u{1b}[0m\u{1b}]133;B\u{7}abc\r\n\u{1b}[36m▌\u{1b}[0m def")
         assert out.contains("\u{1b}]2;abc\u{7}")
         assert out.contains("好的")
     }
@@ -3397,7 +3397,7 @@ test "vt t57 wiring: turn prints leading blank line and S_MD prefix on first bod
                 assert served == 1
                 let out = std.sys.Stdio.Capture.stdout_text()?
                 // E: you: 行前有空行（回合留白）
-                assert out.contains("\n  \u{1b}[1;36myou:\u{1b}[0m 问\n")
+                assert out.contains("\n\u{1b}]133;A\u{7}\u{1b}[36m▌\u{1b}[0m \u{1b}[1;7;36m you #1 \u{1b}[0m\u{1b}]133;B\u{7}问\n")
                 // E: 首条正文首行加 S_MD，后续行不加
                 assert out.contains("  \u{1b}[38;5;245mblood-code:\u{1b}[0m 首行\n  次行\n")
                 let err = std.sys.Stdio.Capture.stderr_text()?
@@ -3967,11 +3967,17 @@ test "vt t64 wiring: /reset does not roll back numbering; slash commands take no
             try {
                 vt_turn(mut t, mut messages, 128_000, "第一问", mut BusyKeys.cooked(), mut ctx)
                 // slash 本地命令不占号（失败落 0 行结果，不逃逸 scope）
-                let out = try { dispatch_slash(slash_req("/help"), mut t, mut messages, 128_000, mut ctx)? } catch { _ => SlashOutcome.new() }
+                let out = try { dispatch_slash(slash_req("/help"), mut t, mut messages, 128_000, mut ctx)? } catch {
+                    std.sys.IoError { .. } => SlashOutcome.new(),
+                    std.Malformed { .. } => SlashOutcome.new(),
+                }
                 assert out.lines.len() > 0
                 assert ctx.user_count == 1
                 // /reset 后编号不回退
-                let out2 = try { dispatch_slash(slash_req("/reset"), mut t, mut messages, 128_000, mut ctx)? } catch { _ => SlashOutcome.new() }
+                let out2 = try { dispatch_slash(slash_req("/reset"), mut t, mut messages, 128_000, mut ctx)? } catch {
+                    std.sys.IoError { .. } => SlashOutcome.new(),
+                    std.Malformed { .. } => SlashOutcome.new(),
+                }
                 assert out2.lines.len() > 0
                 assert ctx.user_count == 1
                 vt_turn(mut t, mut messages, 128_000, "第二问", mut BusyKeys.cooked(), mut ctx)
