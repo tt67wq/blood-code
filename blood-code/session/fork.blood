@@ -1,0 +1,73 @@
+namespace session
+
+/// A tool call is an intermediate assistant frame. Only the plain assistant
+/// after all results closes a turn. Skills may add user frames to that turn.
+fn fork_end(frames: [Frame], turn: u64) -> (u64, u64) fails { CopyError, BadLine, std.json.Bad } {
+    let active = 0u64
+    let last = 0u64
+    let pending = std.BTreeSet.new<str>()
+    for i in 1..frames.len() {
+        let f = frames[i]
+        if f.item_type == "title" { continue }
+        if f.item_type == "context_checkpoint" {
+            if f.summary.trim().is_empty() || f.covers_through_seq >= f.seq || frames[f.covers_through_seq].item_type == "tool_result" {
+                fail BadLine { line: f.seq }
+            }
+            continue
+        }
+        if f.item_type == "user" && active == 0 && f.turn > last { active = f.turn }
+        if active == 0 || f.turn != active { fail BadLine { line: f.seq } }
+        if f.item_type == "tool_result" {
+            if !pending.remove(f.tool_call_id) { fail BadLine { line: f.seq } }
+            continue
+        }
+        if !pending.is_empty() { fail BadLine { line: f.seq } }
+        if f.item_type == "user" { continue }
+        if f.item_type != "assistant" { fail BadLine { line: f.seq } }
+        if !f.tool_calls_json.is_empty() {
+            let calls = std.json.Cursor.new(f.tool_calls_json)
+            while calls.next_elem()? is .Some(call) {
+                let id = call.field("id")?.as_str()?
+                if id.is_empty() || !pending.insert(id) { fail BadLine { line: f.seq } }
+            }
+            if pending.is_empty() { fail BadLine { line: f.seq } }
+            continue
+        }
+        last = active
+        active = 0
+        if last == turn { return (f.seq, last) }
+    }
+    if turn != 0 { fail CopyError { why: "no completed turn ${turn}" } }
+    if active != 0 || last == 0 { fail CopyError { why: "session does not end in a completed turn" } }
+    return (frames.len(), last)
+}
+
+/// Copy through a completed turn, or the entire log (turn = 0). The prefix
+/// keeps its seq numbers and checkpoint coverage. Only the header changes.
+pub fn fork_session(root: str, id: str, new_id: str, turn: u64) -> u64
+    needs { std.sys.Fs }
+    fails { CopyError, BadLine, std.sys.IoError, std.Malformed, std.json.Bad }
+{
+    let (lines, frames) = copy_source(root, id, new_id)?
+    let (end, last) = fork_end(frames.view_of(), turn)?
+    let src = "${root}/${id}"
+    let tmp = "${root}/.fork-${new_id}"
+    std.sys.Fs.create_dir(tmp)?
+    errdefer { std.sys.Fs.remove_tree(tmp) ?? () }
+    let path = "${tmp}/log.jsonl"
+    let i = 0u64
+    for line in lines.view_of() {
+        if line.is_empty() { continue }
+        if i == 0 {
+            append_line(path, reissue(line, "id", std.json.encode(new_id))?)?
+        } else {
+            if frames[i].item_type == "user" { copy_images(src, tmp, line)? }
+            append_line(path, "${line}\n")?
+        }
+        i += 1
+        if i == end { break }
+    }
+    verify_copy(tmp, end, frames[0].workspace)?
+    std.sys.Fs.rename(tmp, "${root}/${new_id}")?
+    return last
+}

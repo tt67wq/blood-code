@@ -69,6 +69,7 @@ blood-code --tui                    # same as above
 blood-code --tui --resume <id>      # resume into VT interactive mode (history pre-filled)
 blood-code --resume <id>            # same as above
 blood-code --resume <id> "prompt"   # resume, single turn (streams to stdout)
+blood-code --fork <id> [--turn <n>] # copy the full session or stop after completed turn n (n > 0). The original stays intact. No --effort.
 blood-code "prompt"                 # new session, single turn
 blood-code --list                   # list the 20 most recent sessions
 blood-code --effort <level> ...     # valid in any mode; level must be in the model's reasoning_efforts map

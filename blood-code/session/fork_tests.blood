@@ -1,0 +1,72 @@
+namespace session
+
+test "fork: missing or incomplete turns and unmatched tool results leave no copy" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("forkbad")?
+        defer td.close()?
+        let root = td.path()
+        let dir = "${root}/src"
+        std.sys.Fs.create_dir(dir)?
+        let log = Log.create(dir, "src", "/ws")?
+        log.append_user(1, "q")?
+        log.append_assistant(1, "a")?
+        let absent: Option<u64> = try fork_session(root, "src", "dst", 2)
+        assert absent is .None
+        log.append_user(2, "again")?
+        let incomplete: Option<u64> = try fork_session(root, "src", "dst", 2)
+        assert incomplete is .None
+        log.append_assistant_tools(2, "[{\"id\":\"call\"}]")?
+        let pending: Option<u64> = try fork_session(root, "src", "dst", 0)
+        assert pending is .None
+        let path = "${dir}/log.jsonl"
+        let before = std.sys.Fs.read_text(path)?
+        log.append_assistant(2, "")?
+        let missing: Option<u64> = try fork_session(root, "src", "dst", 2)
+        assert missing is .None
+        std.sys.write_text(path, before)?
+        let resumed = Log.open_existing(dir)?
+        resumed.append_tool_result(2, "other", "wrong")?
+        resumed.append_assistant(2, "answer")?
+        let unmatched: Option<u64> = try fork_session(root, "src", "dst", 2)
+        assert unmatched is .None
+        assert std.sys.Fs.list(root)?.len() == 1
+        assert fork_session(root, "src", "dst", 1)? == 1
+    }
+}
+
+test "fork: rejects corrupt frames and unsafe or missing images without touching the source" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("forkio")?
+        defer td.close()?
+        let root = td.path()
+        let dir = "${root}/src"
+        std.sys.Fs.make_dir_all("${dir}/images")?
+        std.sys.write_text("${dir}/images/ok.png", "ok")?
+        let log = Log.create(dir, "src", "/ws")?
+        log.append_user_images(1, "q", ["images/ok.png"])?
+        log.append_assistant(1, "a")?
+        let path = "${dir}/log.jsonl"
+        let before = std.sys.Fs.read_text(path)?
+        let same: Option<u64> = try fork_session(root, "src", "src", 1)
+        assert same is .None
+        for name in ["images/missing.png", "images/../log.jsonl"] {
+            let tail = Log.open_existing(dir)?
+            tail.append_user_images(2, "later", [name.clone()])?
+            tail.append_assistant(2, "another")?
+            let original = std.sys.Fs.read_text(path)?
+            let failed: Option<u64> = try fork_session(root, "src", "dst", 0)
+            assert failed is .None
+            assert std.sys.Fs.list(root)?.len() == 1
+            assert std.sys.Fs.read_text(path)? == original
+            std.sys.write_text(path, before)?
+        }
+        std.sys.write_text(path, "${before}{\"seq\":4,\"kind\":\"item\",\"crc\":\"00000000\"}\n")?
+        let corrupt: Option<u64> = try fork_session(root, "src", "dst", 1)
+        assert corrupt is .None
+        // A broken CRC suffix can start inside a UTF-8 character.
+        std.sys.write_text(path, "${before}{\"x\":\"中文中文中文\"}\n")?
+        let broken: Option<u64> = try fork_session(root, "src", "dst", 1)
+        assert broken is .None
+        assert std.sys.Fs.list(root)?.len() == 1
+    }
+}

@@ -245,6 +245,7 @@ fn dispatch(args: [str]) -> u8
     if a.mode == "list" {
         return list_sessions()?
     }
+    if a.mode == "fork" { return fork_command(a.id, a.fork_turn)? }
     if a.mode == "resume" {
         return ask_resume(a.id, [a.message])?
     }

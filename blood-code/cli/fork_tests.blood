@@ -1,0 +1,108 @@
+namespace cli
+
+test "fork: accepts a session id and optional positive turn only" {
+    let all = parse_args(["--fork", "abc123"])?
+    assert all.mode == "fork" && all.id == "abc123" && all.fork_turn == 0
+    let part = parse_args(["--fork", "abc123", "--turn", "2"])?
+    assert part.mode == "fork" && part.id == "abc123" && part.fork_turn == 2
+    let missing: Option<Args> = try parse_args(["--fork"])
+    assert missing is .None
+    let unsafe: Option<Args> = try parse_args(["--fork", "../other"])
+    assert unsafe is .None
+    let dangling: Option<Args> = try parse_args(["--fork", "abc", "--turn"])
+    assert dangling is .None
+    let extra: Option<Args> = try parse_args(["--fork", "abc", "--turn", "2", "q"])
+    assert extra is .None
+    let effort: Option<Args> = try parse_args(["--fork", "abc", "--effort", "high"])
+    assert effort is .None
+    for value in ["", "0", "-1", "1.5", "two", "18446744073709551616"] {
+        let bad: Option<Args> = try parse_args(["--fork", "abc", "--turn", value.clone()])
+        assert bad is .None
+    }
+}
+
+test "fork: the selected final answer closes the prefix, including its tools and images" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("forkturn")?
+        defer td.close()?
+        let home = td.path()
+        let root = sessions_dir(home)
+        let dir = resume_dir(home, "src")
+        let log = open_log(home, "src", "/项目")?
+        std.sys.Fs.make_dir_all("${dir}/images")?
+        std.sys.write_text("${dir}/images/1.png", "keep")?
+        std.sys.write_text("${dir}/images/2.png", "later")?
+        std.sys.write_text("${dir}/images/3.png", "unused")?
+        log.append_user(1, "skill")?
+        log.append_user_images(1, "q", ["images/1.png"])?
+        log.append_title("初始标题")?
+        let calls = "[{\"id\":\"a\"},{\"id\":\"b\"}]"
+        log.append_assistant_tools(1, calls)?
+        log.append_tool_result(1, "a", "a result")?
+        log.append_tool_result(1, "b", "b result")?
+        log.append_assistant(1, "done")?
+        let cut = session.replay("${dir}/log.jsonl")?.len()
+        log.append_checkpoint(cut, "summary")?
+        log.append_user_images(2, "later", ["images/2.png"])?
+        log.append_assistant(2, "another answer")?
+        log.append_title("后来的标题")?
+        let before = std.sys.Fs.read_text("${dir}/log.jsonl")?
+        assert session.fork_session(root, "src", "copy", 1)? == 1
+        let dst = resume_dir(home, "copy")
+        let path = "${dst}/log.jsonl"
+        let frames = session.replay(path)?
+        assert frames.len() == cut && frames[0].workspace == "/项目"
+        let lines = std.text.lines(std.sys.Fs.read_text(path)?)
+        assert std.json.Cursor.new(lines[0]).field("id")?.as_str()? == "copy"
+        let src = std.text.lines(before)
+        for i in 1..cut { assert lines[i] == src[i] }
+        assert std.sys.Fs.list("${dst}/images")?.len() == 1
+        assert std.sys.Fs.read_text("${dst}/images/1.png")? == "keep"
+        assert sessions_in_workspace(home, "/项目")?.len() == 2
+        std.sys.write_text("${home}/.blood-code/settings.json",
+            "{\"provider\":\"fake\",\"providers\":{\"fake\":{\"base_url\":\"http://127.0.0.1:1/v1\"}},\"models\":{\"fake\":\"fake-model\"}}")?
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", home)])?) } {
+            let next = prepare_resume("copy", ["continue"])?
+            assert next.turn == 2 && next.title == "初始标题"
+            assert session.replay(path)?.len() == cut + 1
+            assert next.history.len() == 6
+            assert next.history[1].images[0] == "${dst}/images/1.png"
+            assert next.history[2].tool_calls_json == calls
+            assert next.history[3].tool_call_id == "a" && next.history[4].tool_call_id == "b"
+            assert next.history[5].content == "done"
+        }
+        std.sys.write_text("${dst}/images/1.png", "changed")?
+        assert std.sys.Fs.read_text("${dir}/images/1.png")? == "keep"
+        assert std.sys.Fs.read_text("${dir}/log.jsonl")? == before
+    }
+}
+
+test "fork: default keeps the whole log, including a trailing title and checkpoint, without settings" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("forkall")?
+        defer td.close()?
+        let home = td.path()
+        let log = open_log(home, "src", "/ws")?
+        log.append_user(3, "q")?
+        log.append_assistant(3, "done")?
+        log.append_title("old")?
+        log.append_checkpoint(3, "summary")?
+        log.append_title("latest")?
+        let output = provide { std.sys.Stdio.Capture, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", home.clone())])?) } {
+            assert fork_command("src", 0)? == 0
+            std.sys.Stdio.Capture.stdout_text()?
+        }
+        // Another in-progress copy must stay out of the session list.
+        let _ = open_log(home, ".fork-staging", "/ws")?
+        let entries = sessions_in_workspace(home, "/ws")?
+        assert entries.len() == 2
+        let id = if entries[0].id == "src" { entries[1].id } else { entries[0].id }
+        assert output.contains("blood-code --resume ${id}")
+        let dest = resume_dir(home, id)
+        let frames = session.replay("${dest}/log.jsonl")?
+        assert frames.len() == 6 && frames[2].turn == 3
+        assert session.title_of(frames.view_of()) == "latest"
+        let hist = history_from(dest, frames.view_of())
+        assert hist.len() == 1 && hist[0].content.contains("summary")
+    }
+}
