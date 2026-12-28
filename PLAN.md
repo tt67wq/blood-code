@@ -29,7 +29,9 @@ CLI 入口 → agent 循环（cli/engine.blood，TurnEvent 五形态+Thinking）
 codemode 唯一模型工具（vendor/lua FFI）→ tools.* 桥 7 工具；session v2 JSONL crc32c 封帧；
 VT 纯终端交互（无参/make tui；全屏 TUI 代码已物理删除 @1cd1012）。配置 ~/.blood-code/settings.json（fx schema）。
 现成包：http+http.tls（HTTPS/SSE）、tui+terminal+ansi（输入解码/编辑器）、std.sys.Process、
-walk/fuzzy/diff/regex/syntax/md 按需。compactor/profiles/recovery 并入相邻模块不单独建包。
+walk/fuzzy/diff/regex/syntax/md 按需。压缩规划由 `compactor` 包负责，回合执行和会话恢复留在 `cli`。
+
+[会话、回合与上下文的演进边界](docs/wiki/架构与演进.md) 说明共用路径、扩展位置和跨入口验收方式。
 
 ## 4. 风险与红线
 
