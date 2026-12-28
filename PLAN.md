@@ -115,7 +115,7 @@ bug（closed）：ISSUE-2 resume 回放历史时 Markdown 渲染丢失（T-45 �
 VT 外观升级（外貌协会全量；T-56..T-60 串行施工）：
 - T-56 Markdown ✅（393 测试绿）
 - T-57 静态 chrome ✅（fec51fc）：256 色语义板、两行 dim header、状态行 `ctx ▰▰▱▱▱ 3.4k/128k (3%) · compact@128k`+阈值色、`📎 #N` 图片徽标、回合前空行+实时 `blood-code:` 前缀、`❯` 提示符+空输入 placeholder、`↻/⚠` 系统行、工具卡自适应宽 40..72+状态色；406 测试绿 + pyte PTY 复核
-- T-58 留白：左右各 2 列 gutter + ANSI 感知软件折行（段续行不再贴左缘，prompt 几何同步 usable）
+- T-58 留白 ✅（a054243）：所有输出左右各 2 列 gutter + ANSI 感知软件折行（SGR 断行重开、OSC8 跨行、CJK 不劈半）；prompt/placeholder 几何按 usable=cols-4；418 测试绿 + pyte PTY 复核（长段 3 物理行全部缩进、右缘留白）
 - T-59 动态反馈：thinking 标签+折叠、等待 spinner+计时
 - T-60 NO_COLOR 纯文本 + OSC 11 主题探测（浅/深色板）
 - T-61 hotfix ✅（用户报 panic `18f55b2e256e77a8`）：markdown `highlight()` 非 ASCII 兜底按整 UTF-8 字符推进（CJK/emoji 围栏不再 utf8_boundary），396 测试绿
