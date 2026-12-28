@@ -309,7 +309,7 @@ fn shape_output(out: std.sys.Output) -> str {
 }
 
 /// T-24 cancellable child: 50ms slices polling the token; abort kills+reaps.
-/// Output collected so far still comes back alongside the interrupt marker.
+/// Drain both pipes while waiting: a full pipe can block the child before exit.
 fn run_command_watch(cmd: std.sys.Command, timeout_ms: u64, tok: std.tasks.CancelToken) -> str
     needs { std.sys.Process, std.tasks.Tasks }
     fails { std.sys.IoError }
@@ -323,12 +323,16 @@ fn watch_child(move child: std.sys.IoChild, timeout_ms: u64, tok: std.tasks.Canc
     fails { std.sys.IoError }
 {
     let deadline_ns = std.perf.now_ns() + timeout_ms * 1_000_000u64
+    let slice_ns = std.num.min(timeout_ms, 50u64) * 1_000_000u64
     loop {
-        if tok.is_cancelled() {
+        if tok.is_cancelled() || std.tasks.scope_cancelled() {
             child.abort()
             return error_json("run_command interrupted (Ctrl+C/Ctrl+D/ESC)")
         }
-        let done = try { child.try_wait()? } catch { e => { child.abort(); fail e } }
+        let done = try { child.wait_within(slice_ns)? } catch {
+            std.sys.IoError { kind: .TimedOut, .. } => .None,
+            e => { child.abort(); fail e },
+        }
         if done is .Some(_) {
             let out = try { child.close()? } catch { e => { fail e } }
             return shape_output(out)
@@ -337,10 +341,6 @@ fn watch_child(move child: std.sys.IoChild, timeout_ms: u64, tok: std.tasks.Canc
             child.abort()
             return error_json("run_command timed out after ${timeout_ms}ms")
         }
-        let _ = try { std.tasks.sleep(std.time.millis(50))? } catch { std.tasks.Cancelled { .. } => {
-            child.abort()
-            return error_json("run_command interrupted (Ctrl+C/Ctrl+D/ESC)")
-        } }
     }
 }
 

@@ -178,6 +178,21 @@ test "dispatch t24: run_command with live cancelled token aborts the child fast"
     }
 }
 
+test "dispatch t24: run_command drains both pipes before exit and caps combined UTF-8" {
+    provide { std.sys.Host, http.tls.Live, http.LiteralLookup, std.tasks.PoolTasks } {
+        let src = std.tasks.CancelSource.new()
+        defer src.close()
+        // Each stream exceeds pipe capacity. The final character crosses 1 MiB.
+        let args = r#"{"command":"printf '%524288s' out; printf '%524287s中' err >&2; exit 7","timeout_ms":3000}"#
+        let v = result_json(dispatch_cancel("run_command", args, .Some(src.token())))?
+        assert field_u64(v, "exit_code")? == 7
+        let output = field_str(v, "output")?
+        assert output.len() == MAX_BYTES - 1
+        assert output.contains("out")
+        assert output.ends_with("err")
+    }
+}
+
 test "dispatch t24: run_command with quiet token runs to completion unchanged" {
     provide { std.sys.Host, http.tls.Live, http.LiteralLookup, std.tasks.PoolTasks } {
         let src = std.tasks.CancelSource.new()
