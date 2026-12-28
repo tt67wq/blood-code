@@ -130,8 +130,18 @@ fn history_in(dir: str, frames: [session.Frame]) -> Vec<gateway.ChatMessage> {
         let first_user_at = first_user_index(frames, covers)
         if first_user_at < frames.len() {
             let fu = frames[first_user_at]
-            out.push(gateway.ChatMessage { role: "user", content: fu.text.clone() })
+            let imgs = Vec.new<str>()
+            for name in fu.images.view_of() {
+                if dir.is_empty() {
+                    imgs.push(name.clone())
+                } else {
+                    imgs.push("${dir}/${name}")
+                }
+            }
+            out.push(gateway.ChatMessage { role: "user", content: fu.text.clone(), images: imgs })
         }
+        // ISSUE-4：first_user_index 只取 seq <= covers 的帧，尾巴循环按 seq > covers
+        // 回放，两者互斥 → 首条 user 不会被输出两次；其图片也按 T-43 口径还原。
         out.push(compactor.summary_message(summary))
     }
     for i in 0..frames.len() {

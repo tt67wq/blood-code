@@ -356,6 +356,29 @@ test "history A: first user frame inside tail range (not covered) is not duplica
     }
 }
 
+test "history A: first kept user message carries its images" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sim.SimClockStore(), std.sim.SimClock } {
+        let dir = cli.resume_dir("/home", "firstimg")
+        std.sys.Fs.make_dir_all(dir)?
+        let log = session.Log.create(dir, "firstimg", "/ws")?
+        let imgs = Vec.new<str>()
+        imgs.push("images/1.png")
+        log.append_user_images(1, "看看这张", imgs.view_of())?
+        log.append_assistant(1, "好的")?
+        log.append_checkpoint(3, "看过图片")?
+        log.append_user(2, "接下来")?
+        let hist = cli.history("${dir}/log.jsonl")?
+        // [首条 user（带图）, 摘要, 接着]
+        assert hist.len() == 3
+        assert hist[0].role == "user"
+        assert hist[0].content == "看看这张"
+        assert hist[0].images.len() == 1
+        assert hist[0].images[0].ends_with("images/1.png")
+        assert hist[1].content.contains("[conversation summary]")
+        assert hist[2].content == "接下来"
+    }
+}
+
 test "compact_messages A: first user message is always kept verbatim, never summarized" {
     let long = std.text.repeat("这是一段很长的历史消息内容用来把预算撑爆，", 40)
     let messages = Vec.new<gateway.ChatMessage>()
