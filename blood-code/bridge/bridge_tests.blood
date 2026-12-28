@@ -131,6 +131,27 @@ test "dispatch: glob_files matches * and ** relative to path" {
     }
 }
 
+test "glob_files matches UTF-8 names and patterns" {
+    provide { std.sim.SimDisk(), std.sys.SimFs } {
+        std.sys.Fs.make_dir_all("/gl/sub")?
+        std.sys.write_text("/gl/说明.md", "x")?
+        std.sys.write_text("/gl/doc.md", "x")?
+        std.sys.write_text("/gl/sub/📄.md", "x")?
+        let star = glob_files(result_json("{\"pattern\":\"*.md\",\"path\":\"/gl\"}")?)?
+        let files = result_json(star)?.get("files")?
+        assert list_len(files) == 2
+        assert list_str(files, 1)? == "说明.md"
+        let prefix = glob_files(result_json("{\"pattern\":\"说明*\",\"path\":\"/gl\"}")?)?
+        let matches = result_json(prefix)?.get("files")?
+        assert list_len(matches) == 1
+        assert list_str(matches, 0)? == "说明.md"
+        let deep = glob_files(result_json("{\"pattern\":\"**/*.md\",\"path\":\"/gl\"}")?)?
+        let dfiles = result_json(deep)?.get("files")?
+        assert list_len(dfiles) == 3
+        assert list_str(dfiles, 1)? == "sub/📄.md"
+    }
+}
+
 test "dispatch: run_command really runs /bin/zsh -c echo" {
     provide { std.sys.Host, http.tls.Live, http.LiteralLookup, std.tasks.PoolTasks } {
         let out = bridge.dispatch("run_command", "{\"command\":\"echo bridge-ok\"}")

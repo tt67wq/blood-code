@@ -217,11 +217,11 @@ fn seg_match(pat: str, s: str) -> bool {
     let star: u64 = std.u64.MAX
     let mark: u64 = 0
     while si < s.len() {
-        if pi < pat.len() && pat[pi..pi + 1u64] == "*" {
+        if pi < pat.len() && pat.byte(pi) == '*' {
             star = pi
             mark = si
             pi += 1u64
-        } else if pi < pat.len() && pat[pi..pi + 1u64] == s[si..si + 1u64] {
+        } else if pi < pat.len() && pat.byte(pi) == s.byte(si) {
             pi += 1u64
             si += 1u64
         } else if star != std.u64.MAX {
@@ -232,7 +232,7 @@ fn seg_match(pat: str, s: str) -> bool {
             return false
         }
     }
-    while pi < pat.len() && pat[pi..pi + 1u64] == "*" {
+    while pi < pat.len() && pat.byte(pi) == '*' {
         pi += 1u64
     }
     return pi == pat.len()
