@@ -112,7 +112,7 @@ bug（closed）：ISSUE-2 resume 回放历史时 Markdown 渲染丢失（T-45 �
 
 功能 plan（待排期）：
 - [x] 完善 README ✅（T-62）：仓库根 `README.md`（简介/特性/构建/配置/用法/交互/slash 命令/结构/红线）：简介/定位（fx→Blood 功能迁移）、安装与构建（blood 0.0.23、make build）、配置（`~/.blood-code/settings.json`，可从 `~/.fx/settings.json` 拷贝）、用法（VT 交互、`/help` 斜杠命令、`--resume <id>` / `--list`、单轮非交互）、特性一览（codemode Lua 沙箱、会话 JSONL/crc32c、压缩、图片粘贴、skills、外观）、测试（`make test` / `check` / `lint`）、目录结构、已知限制与红线（个人自用、无权限门、TLS unaudited）
-- [ ] 输入栏 suggestion（参考 fx `prompt_suggestions` ghost-text；**T-63 施工中**）：
+- [x] 输入栏 suggestion（参考 fx `prompt_suggestions` ghost-text；**T-63 ✅ 合并 379ccde**，461 测试绿）：
       配置 settings `prompt_suggestions.model`（未设=关闭）；回合正常结束 + 输入栏空 + VT 交互时，
       取上轮 assistant 回复尾部（≤8000B）后台请求该模型（≤64 tokens、20s 超时，提示词照 fx）：
       用户口吻/同语言/一句话/纯文本，无合适回 `NONE`；sanitize（首行、去引号、≤200B、NONE→无）。

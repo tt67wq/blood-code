@@ -16,6 +16,7 @@ A personal coding agent CLI written in [Blood](https://github.com/anomalyco/bloo
 - **Skills**: `/skills` lists and activates skills discovered in four roots: `~/.claude/skills`, `~/.agents/skills`, and workspace `.claude/skills`, `.agents/skills`.
 - **Images**: Cmd+V / `/paste` attaches clipboard images (macOS), `/image <path>` attaches by path; image paths in submitted text are promoted to attachments (`[image #N]`) and restored on resume.
 - **Input**: multi-line editing (Ctrl+J / Shift+Enter), `/editor` opens `$EDITOR`, Tab completion, Up/Down history, `/rename` changes the session title (also updates the terminal tab title in Rex).
+- **Prompt suggestions**: optional `prompt_suggestions.model`; after a normal reply with an empty input bar, a dim ghost suggestion appears. Tab accepts it into the input bar (not sent until Enter); typing hides it and clearing restores it.
 - **Rendering**: streaming Markdown — heading levels, lists, quotes, box tables (CJK-aware widths), fenced code cards with syntax highlighting, OSC 8 hyperlinks; codemode calls render as left-rail cards.
 - **Appearance**: 256-color themes dark / light / plain; `NO_COLOR`, `BLOOD_CODE_THEME`, `COLORFGBG`, and an OSC 11 background probe pick the theme automatically.
 - **Thinking**: reasoning deltas collapse into a dim preview (not persisted), with a braille spinner and elapsed timer while waiting.
@@ -47,6 +48,7 @@ Config lives under `~/.blood-code/`; settings are read from `~/.blood-code/setti
 | `providers.<provider>.model_metadata.<model>.reasoning_efforts` | `/effort` / `--effort` level-to-wire mapping |
 | `auto_compact_tokens` | Top level; compaction threshold in tokens (effective only when >= 50000) |
 | `auto_compact_percent` | Top level; compaction threshold as percent of context window (valid range 10–80) |
+| `prompt_suggestions.model` | Top level; model for input-bar ghost suggestions (unset or empty = disabled) |
 
 Environment variables:
 
@@ -81,7 +83,7 @@ Prompt character: `❯`.
 |---|---|
 | Enter | Send (slash commands only apply on a single line) |
 | Ctrl+J / Shift+Enter | Insert a newline at the cursor (multi-line input) |
-| Tab | Complete slash command names / `/skills` arguments; repeated Tab cycles candidates |
+| Tab | Accept the visible prompt suggestion first; otherwise complete slash command names / `/skills` arguments (repeated Tab cycles candidates) |
 | Up / Down | Recall input history (raw path) |
 | ESC | Clear input when idle; interrupt the current turn during a turn |
 | Ctrl+C | Interrupt the current turn; quit when idle |

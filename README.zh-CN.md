@@ -16,6 +16,7 @@
 - **skills**：`/skills` 列出并启用；从 `~/.claude/skills`、`~/.agents/skills` 与工作区 `.claude/skills`、`.agents/skills` 四根发现。
 - **图片**：Cmd+V / `/paste` 粘贴剪贴板图片（macOS），`/image <path>` 按路径挂图；提交文本里的图片路径自动提升为附件（`[image #N]`），resume 时还原。
 - **输入**：多行编辑（Ctrl+J / Shift+Enter）、`/editor` 调 `$EDITOR`、Tab 补全、Up/Down 历史、`/rename` 改标题（Rex 环境下同步改终端 tab）。
+- **输入建议**：可选 `prompt_suggestions.model`；回合正常结束且输入栏为空时，在输入栏内以暗色 ghost 显示建议。Tab 接受填入输入栏（不自动提交）；键入即隐藏，清空恢复。
 - **渲染**：流式 Markdown——标题分级、列表、引用、box 表格（CJK 列宽）、围栏代码卡片（语法高亮）、OSC 8 超链接；codemode 调用左竖线卡片。
 - **外观**：256 色主题 dark / light / plain；`NO_COLOR`、`BLOOD_CODE_THEME`、`COLORFGBG` 与 OSC 11 终端底色探测自动选档。
 - **thinking**：思考增量折叠暗显（不落盘），等待时 braille spinner + 计时。
@@ -47,6 +48,7 @@ make lint     # blood lint
 | `providers.<provider>.model_metadata.<model>.reasoning_efforts` | `/effort` / `--effort` 的 level → wire 映射 |
 | `auto_compact_tokens` | 顶层；压缩 token 阈值（≥ 50000 才生效） |
 | `auto_compact_percent` | 顶层；按窗口百分比压缩（有效区间 10–80） |
+| `prompt_suggestions.model` | 顶层；输入栏 ghost 建议使用的模型（未设或空 = 关闭） |
 
 环境变量：
 
@@ -81,7 +83,7 @@ blood-code --effort <level> ...     # 任意模式可加；level 须在模型 re
 |---|---|
 | Enter | 发送（slash 命令仅单行生效） |
 | Ctrl+J / Shift+Enter | 光标处插换行（多行输入） |
-| Tab | 补全 slash 命令名 / `/skills` 参数；连续 Tab 轮换候选 |
+| Tab | 先接受可见的输入建议；否则补全 slash 命令名 / `/skills` 参数（连续 Tab 轮换候选） |
 | Up / Down | 输入历史回填（raw 路径） |
 | ESC | 空闲清输入；回合中打断本回合 |
 | Ctrl+C | 回合中打断本回合；空闲退出 |
