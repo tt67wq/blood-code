@@ -446,12 +446,14 @@ pub fn event_lines(ev: view Ev) -> Vec<Line> {
 const CODE_PREVIEW_LINES: u64 = 10
 const OUTPUT_PREVIEW_LINES: u64 = 5
 
-/// T-34 卡片 ANSI（字面量，与 Thinking 暗色风格一致）+ 头尾行 visible 宽 40 列。
-const DIM: str = "\u{1b}[2m"
+/// T-57 语义色板（256 色，值锁定便于断言）。
+const DIM: str = "\u{1b}[38;5;245m"
 const RESET: str = "\u{1b}[0m"
 const BOLD: str = "\u{1b}[1m"
-const GREEN: str = "\u{1b}[32m"
-const RED: str = "\u{1b}[31m"
+const ACCENT: str = "\u{1b}[1;38;5;75m"
+const GREEN: str = "\u{1b}[38;5;72m"
+const RED: str = "\u{1b}[38;5;203m"
+const YELLOW: str = "\u{1b}[38;5;220m"
 const CARD_WIDTH: u64 = 40
 
 // ---- T-45 user/assistant 行样式（对齐 T-34 ANSI 风格，不加卡片边框）----
@@ -777,6 +779,12 @@ pub fn Editor.wait_ns(ed: Editor, deadline: u64) -> u64 {
 /// 长行/多行折行几何入状态；单行 fits 首绘字节与旧形态完全一致）。
 pub fn Editor.redraw(mut ed: Editor) -> std.bytes.Bytes {
     return Editor.redraw_with(mut ed, "")
+}
+
+/// T-57: 带占位/placeholder 语义的重绘入口（hint=true 时空输入显示 placeholder）。
+/// 红阶段 stub：转发 redraw_with。
+pub fn Editor.redraw_hint(mut ed: Editor, prefix: str, hint: bool) -> std.bytes.Bytes {
+    return Editor.redraw_with(mut ed, prefix)
 }
 
 /// T-54: 带首行前缀的重绘（图片占位用；prefix 视作首行加宽，几何按加宽算）。
