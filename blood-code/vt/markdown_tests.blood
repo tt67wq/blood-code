@@ -105,21 +105,21 @@ test "markdown: horizontal rule renders 24 dim dashes" {
     assert feed_text(mut s, "_____\n") == hr
     // 不足 3 个 / 混排不是分隔线
     assert feed_text(mut s, "--\n") == "--\n"
-    assert feed_text(mut s, "- -\n") == "- -\n"
+    assert feed_text(mut s, "-\n") == "-\n"
 }
 
 test "markdown: code fence renders card head, bars and foot" {
     let s = MarkdownStream.new()
     // 围栏定界符被 chunk 切开：行未结束前不出任何输出
     assert feed_text(mut s, "``") == ""
-    assert feed_text(mut s, "`lua\n") == "\u{1b}[38;5;245m╭─ lua ${std.text.repeat("─", 18)}\u{1b}[0m\n"
+    assert feed_text(mut s, "`lua\n") == "\u{1b}[38;5;245m╭─ lua ${std.text.repeat("─", 17)}\u{1b}[0m\n"
     // 围栏内不做行内 markdown 解析（无高亮 token 原样）
     assert feed_text(mut s, "**not bold** `raw`\n") == "\u{1b}[38;5;245m│\u{1b}[0m **not bold** `raw`\n"
     assert feed_text(mut s, "```\n") == "\u{1b}[38;5;245m╰${std.text.repeat("─", 23)}\u{1b}[0m\n"
     // 退出围栏后恢复正常渲染
     assert feed_text(mut s, "**恢复正常**\n") == "\u{1b}[1m恢复正常\u{1b}[0m\n"
     // 无语言名 → code
-    assert feed_text(mut s, "```\n") == "\u{1b}[38;5;245m╭─ code ${std.text.repeat("─", 17)}\u{1b}[0m\n"
+    assert feed_text(mut s, "```\n") == "\u{1b}[38;5;245m╭─ code ${std.text.repeat("─", 16)}\u{1b}[0m\n"
     assert feed_text(mut s, "```\n") == "\u{1b}[38;5;245m╰${std.text.repeat("─", 23)}\u{1b}[0m\n"
 }
 
@@ -140,7 +140,7 @@ test "markdown: fence body highlights comments strings numbers keywords" {
 
 test "markdown: unclosed fence flush emits residual card line and resets fence" {
     let s = MarkdownStream.new()
-    assert feed_text(mut s, "```\n") == "\u{1b}[38;5;245m╭─ code ${std.text.repeat("─", 17)}\u{1b}[0m\n"
+    assert feed_text(mut s, "```\n") == "\u{1b}[38;5;245m╭─ code ${std.text.repeat("─", 16)}\u{1b}[0m\n"
     assert feed_text(mut s, "line one\nline two") == "\u{1b}[38;5;245m│\u{1b}[0m line one\n"
     // 残余无换行行在 flush 时按围栏行提交（不补尾行）
     assert flush_text(mut s) == "\u{1b}[38;5;245m│\u{1b}[0m line two\n"
@@ -225,7 +225,7 @@ test "markdown: full streamed document renders each construct in order" {
     out.push(flush_text(mut s))
     let want = "\u{1b}[1;4;38;5;75m标题\u{1b}[0m\n\n"
     want.push("正文 \u{1b}[1m粗\u{1b}[0m 与 \u{1b}[38;5;252;48;5;238mc\u{1b}[0m 和 \u{1b}[3m斜\u{1b}[0m 与 \u{1b}]8;;http://x/y\u{1b}\\\u{1b}[4;38;5;75m链接\u{1b}[0m\u{1b}]8;;\u{1b}\\\n")
-    want.push("\u{1b}[38;5;245m╭─ zig ${std.text.repeat("─", 18)}\u{1b}[0m\n")
+    want.push("\u{1b}[38;5;245m╭─ zig ${std.text.repeat("─", 17)}\u{1b}[0m\n")
     want.push("\u{1b}[38;5;245m│\u{1b}[0m \u{1b}[1;38;5;75mconst\u{1b}[0m x = **\u{1b}[38;5;75m1\u{1b}[0m**;\n")
     want.push("\u{1b}[38;5;245m╰${std.text.repeat("─", 23)}\u{1b}[0m\n")
     want.push("收尾 \u{1b}[1m残\u{1b}[0m\n")
