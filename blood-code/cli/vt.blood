@@ -101,26 +101,48 @@ pub fn hist_of(msgs: [gateway.ChatMessage]) -> Vec<vt.HistMsg> {
     return out
 }
 
+/// T-58: 输出终端宽（stdout winsize；失败 → 0 = 未知，只加 gutter 不软件折行）。
+fn out_cols() -> u64 needs { std.sys.Stdio, std.os.Libc } {
+    if !std.sys.Stdio.is_tty(1) { return 0 }
+    return term_cols().to_u64()
+}
+
+/// T-58: 一条内容 → gutter + ANSI 感知折行后的物理行列表（raw 期 \n → \r\n）。
+fn margined_rows(text: str, raw: bool, cols: u64) -> Vec<str> {
+    let rows = vt.wrap_margined(text, cols)
+    if !raw { return rows }
+    let out = Vec.new<str>()
+    for r in rows.view_of() {
+        out.push(r.replace("\n", "\r\n"))
+    }
+    return out
+}
+
 /// vt.Line 列落到标准流：Warning → stderr，其余 stdout（只追加）。
-pub fn emit_lines(lines: [vt.Line]) needs { std.sys.Stdio } fails { std.sys.IoError } {
+/// T-58: 内容统一左 gutter 2 列 + 右留白 2 列（ANSI 感知软件折行）。
+pub fn emit_lines(lines: [vt.Line]) needs { std.sys.Stdio, std.os.Libc } fails { std.sys.IoError } {
+    let cols = out_cols()
     for l in lines {
-        if l.err {
-            std.sys.Stdio.write_err_bytes(std.bytes.of_str(l.text).view_of())?
-        } else {
-            std.sys.Stdio.write_out(std.bytes.of_str(l.text).view_of())?
+        for row in margined_rows(l.text, false, cols).view_of() {
+            if l.err {
+                std.sys.Stdio.write_err_bytes(std.bytes.of_str(row).view_of())?
+            } else {
+                std.sys.Stdio.write_out(std.bytes.of_str(row).view_of())?
+            }
         }
     }
 }
 
 /// raw 期输出：OPOST 关，\n 不回车，统一转 \r\n（ cooked 期原样）。
-fn emit_lines_raw(lines: [vt.Line], raw: bool) needs { std.sys.Stdio } fails { std.sys.IoError } {
-    if !raw { return emit_lines(lines)? }
+fn emit_lines_raw(lines: [vt.Line], raw: bool) needs { std.sys.Stdio, std.os.Libc } fails { std.sys.IoError } {
+    let cols = out_cols()
     for l in lines {
-        let text = l.text.replace("\n", "\r\n")
-        if l.err {
-            std.sys.Stdio.write_err_bytes(std.bytes.of_str(text).view_of())?
-        } else {
-            std.sys.Stdio.write_out(std.bytes.of_str(text).view_of())?
+        for row in margined_rows(l.text, raw, cols).view_of() {
+            if l.err {
+                std.sys.Stdio.write_err_bytes(std.bytes.of_str(row).view_of())?
+            } else {
+                std.sys.Stdio.write_out(std.bytes.of_str(row).view_of())?
+            }
         }
     }
 }
@@ -301,7 +323,7 @@ fn strip_esc(bs: [u8]) -> std.bytes.Bytes {
 pub fn cooked_loop(on_submit: str -> ()) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
     let pending = std.bytes.Bytes.new()
     loop {
-        std.sys.Stdio.write_out(std.bytes.of_str(vt.PROMPT).view_of())?
+        std.sys.Stdio.write_out(std.bytes.of_str("  ${vt.PROMPT}").view_of())?
         loop {
             let line = take_line(mut pending)
             match line {
@@ -376,8 +398,10 @@ pub fn vt_session(id: str) -> u8
     }
     // T-37: env 覆盖优先，否则 settings auto_compact_*（fx 口径）算预算。
     let budget = budget_for_settings(std.sys.Env.var("BLOOD_CODE_COMPACT_BUDGET"), t.settings)
-    std.sys.Stdio.write_out(std.bytes.of_str("\u{1b}[38;5;245mblood-code · session ${sid}\u{1b}[0m\n").view_of())?
-    std.sys.Stdio.write_out(std.bytes.of_str("\u{1b}[38;5;245mEnter 发送 · /help 查看命令 · q 退出\u{1b}[0m\n").view_of())?
+    emit_lines([
+        vt.Line { text: "\u{1b}[38;5;245mblood-code · session ${sid}\u{1b}[0m\n", err: false },
+        vt.Line { text: "\u{1b}[38;5;245mEnter 发送 · /help 查看命令 · q 退出\u{1b}[0m\n", err: false },
+    ])?
     if !fresh {
         emit_lines(vt.prefill_lines(hist_of(t.history.view_of()).view_of()).view_of())?
     }
@@ -1485,7 +1509,7 @@ fn vt_run(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64) -> u
         let code = vt_run_raw(mut t, mut messages, budget, mut ctx)?
         let _ = std.os.term_exit_finish_for(1, 1)
         // T-40: 退出提示要在终端回到 cooked 之后打（raw 下 \n 不回车）
-        std.sys.Stdio.write_out(std.bytes.of_str(exit_notice(t.id)).view_of())?
+        emit_lines([vt.Line { text: exit_notice(t.id), err: false }])?
         return code
     }
     return vt_run_cooked(mut t, mut messages, budget, mut ctx)?
@@ -1681,7 +1705,7 @@ fn vt_run_cooked(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u6
     let quitting = false
     loop {
         if quitting { break }
-        std.sys.Stdio.write_out(std.bytes.of_str("${vt.PROMPT}${image_placeholder(ctx.pending_images.view_of())}").view_of())?
+        std.sys.Stdio.write_out(std.bytes.of_str("  ${vt.PROMPT}${image_placeholder(ctx.pending_images.view_of())}").view_of())?
         loop {
             let line = take_line(mut pending)
             match line {
@@ -1731,7 +1755,7 @@ fn vt_run_cooked(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u6
     // T-47: 退出清空终端标题
     title_clear()
     // T-40: cooked 路径退出也打印 resume 提示（vt_run 的 raw 路径另打）
-    std.sys.Stdio.write_out(std.bytes.of_str(exit_notice(t.id)).view_of())?
+    emit_lines([vt.Line { text: exit_notice(t.id), err: false }])?
     return 0
 }
 
@@ -1773,7 +1797,7 @@ fn run_turn_raw(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64
 /// 其余事件先 flush Markdown 行缓冲残余，再走原样事件行（raw 语义不变）。
 /// T-57: prefixed 标记本回合首条正文首行是否已加 S_MD（与 prefill 一致；
 /// 工具卡/思考不消耗该标记，前缀只落在首条正文首行）。
-priv fn emit_event(mut md: vt.MarkdownStream, ev: TurnEvent, raw: bool, mut prefixed: bool) needs { std.sys.Stdio } {
+priv fn emit_event(mut md: vt.MarkdownStream, ev: TurnEvent, raw: bool, mut prefixed: bool) needs { std.sys.Stdio, std.os.Libc } {
     if ev is .Delta { text } {
         emit_md_lines(md.feed(text), raw, mut prefixed) ?? ()
     } else {
@@ -1783,7 +1807,7 @@ priv fn emit_event(mut md: vt.MarkdownStream, ev: TurnEvent, raw: bool, mut pref
 }
 
 /// Markdown 渲染行落屏：本回合第一条渲染行前加 S_MD（一次性）。
-priv fn emit_md_lines(lines: Vec<vt.Line>, raw: bool, mut prefixed: bool) needs { std.sys.Stdio } fails { std.sys.IoError } {
+priv fn emit_md_lines(lines: Vec<vt.Line>, raw: bool, mut prefixed: bool) needs { std.sys.Stdio, std.os.Libc } fails { std.sys.IoError } {
     if !prefixed && lines.len() > 0 {
         prefixed = true
         let first = vt.Line { text: "${vt.S_MD}${lines[0].text}", err: lines[0].err }
@@ -1818,7 +1842,7 @@ fn vt_turn(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, tex
         true
     } catch { std.sys.IoError { .. } => false }
     if !show {
-        std.sys.Stdio.eprintln("warning: session log write failed; turn aborted")
+        emit_lines_raw([vt.Line { text: "warning: session log write failed; turn aborted\n", err: true }], raw) ?? ()
         for name in imgs_rel.view_of() {
             ctx.pending_images.push(name.clone())
         }
@@ -1894,7 +1918,7 @@ fn vt_turn(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, tex
             emit_lines_raw([vt.Line { text: "${vt.status_line(used, budget, t.settings.context_window)}\n", err: false }], raw) ?? ()
         },
         .None => {
-            std.sys.Stdio.eprintln("warning: turn failed (gateway or session log); partial frames stay on disk")
+            emit_lines_raw([vt.Line { text: "warning: turn failed (gateway or session log); partial frames stay on disk\n", err: true }], raw) ?? ()
             let _ = messages.try_pop()
         },
     }

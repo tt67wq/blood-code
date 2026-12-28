@@ -267,6 +267,7 @@ priv fn redraw_seq(text: str, caret_cells: u64, cols: u64) -> std.bytes.Bytes {
     let out = std.bytes.Bytes.new()
     if !text.contains("\n") {
         out.push_str("\r")
+        out.push_str(std.text.repeat(" ", GUTTER))
         out.push_str(PROMPT)
         out.push_str(text)
         out.push_str("\u{1b}[K")
@@ -276,15 +277,16 @@ priv fn redraw_seq(text: str, caret_cells: u64, cols: u64) -> std.bytes.Bytes {
         }
         return out
     }
-    // 每逻辑行占的物理行数（(前缀宽+文本宽)/cols 向上取整，至少 1；cols=0 不折行）
+    // T-58: 折行口径 = GUTTER + usable；绝对列 = GUTTER + 内容列
+    let unit = block_unit(cols)
     let rows = Vec.new<u64>()
     let starts = Vec.new<u64>()
     let widths = Vec.new<u64>()
     let at: u64 = 0
     loop {
         let end = text.find_from("\n", at) ?? text.len()
-        let w = 2 + std.text.str_width(text[at..end])
-        let phys = if cols == 0 { 1 } else { (w + cols - 1) / cols }
+        let w = GUTTER + 2 + std.text.str_width(text[at..end])
+        let phys = if unit == 0 { 1 } else { (w + unit - 1) / unit }
         rows.push(if phys == 0 { 1 } else { phys })
         starts.push(at)
         widths.push(w)
@@ -299,12 +301,13 @@ priv fn redraw_seq(text: str, caret_cells: u64, cols: u64) -> std.bytes.Bytes {
         .Some(i) => i + 1,
         .None => 0u64,
     }
-    let caret_col = 2 + std.text.str_width(prefix[line_start..prefix.len()])
+    let caret_col = GUTTER + 2 + std.text.str_width(prefix[line_start..prefix.len()])
     // 画块：光标从块顶出发，逐行输出（raw 下 \n 需显式 \r 回列首）
     out.push_str("\r")
     loop (i: u64 = 0) {
         let st = starts[i]
         let en = if i + 1 < starts.len() { starts[i + 1] - 1 } else { text.len() }
+        out.push_str(std.text.repeat(" ", GUTTER))
         if i == 0 { out.push_str(PROMPT) } else { out.push_str("  ") }
         out.push_str(text[st..en])
         out.push_str("\u{1b}[K")
@@ -312,16 +315,16 @@ priv fn redraw_seq(text: str, caret_cells: u64, cols: u64) -> std.bytes.Bytes {
         out.push_str("\n\r")
         continue(i + 1)
     }
-    // 块尾物理行列 → 光标物理行列，先纵向后横向（同一 (row + col/cols) 口径）
+    // 块尾物理行列 → 光标物理行列，先纵向后横向（同一 (row + col/unit) 口径）
     let tail_row: u64 = 0
     for i in 0..rows.len() - 1 { tail_row += rows[i] }
-    // widths 已含 2 列前缀
+    // widths 已含 GUTTER+2 列前缀
     let last_w = widths[widths.len() - 1]
-    let unit = if cols == 0 { 1 } else { cols }
-    let tail_phys_row = tail_row + last_w / unit
-    let tail_col = if cols == 0 { last_w } else { last_w % cols }
-    let caret_phys_row = caret_row + caret_col / unit
-    let caret_phys_col = if cols == 0 { caret_col } else { caret_col % cols }
+    let u = if unit == 0 { 1 } else { unit }
+    let tail_phys_row = tail_row + last_w / u
+    let tail_col = if unit == 0 { last_w } else { last_w % u }
+    let caret_phys_row = caret_row + caret_col / u
+    let caret_phys_col = if unit == 0 { caret_col } else { caret_col % u }
     if tail_phys_row > caret_phys_row { out.push_str("\u{1b}[${tail_phys_row - caret_phys_row}A") }
     if caret_phys_row > tail_phys_row { out.push_str("\u{1b}[${caret_phys_row - tail_phys_row}B") }
     if caret_phys_col > tail_col { out.push_str("\u{1b}[${caret_phys_col - tail_col}C") }
@@ -349,9 +352,10 @@ priv fn block_clear_lines(mut out: std.bytes.Bytes, lines: [str], phys: [u64], t
 /// 各逻辑行物理行数（2 列前缀 + 显示宽，向上取整至少 1；cols=0 不折行）。
 priv fn block_phys_rows(lines: [str], cols: u64) -> Vec<u64> {
     let phys = Vec.new<u64>()
+    let unit = block_unit(cols)
     for l in lines {
-        let w = 2 + std.text.str_width(l)
-        phys.push(if cols == 0 { 1 } else { std.num.max<u64>(1, (w + cols - 1) / cols) })
+        let w = GUTTER + 2 + std.text.str_width(l)
+        phys.push(if unit == 0 { 1 } else { std.num.max<u64>(1, (w + unit - 1) / unit) })
     }
     return phys
 }
@@ -369,8 +373,9 @@ priv fn submit_clear_seq(text: str, cols: u64) -> std.bytes.Bytes {
     let phys = block_phys_rows(lines.view_of(), cols)
     let total: u64 = 0
     for p in phys.view_of() { total += p }
-    let last_w = 2 + std.text.str_width(lines[lines.len() - 1])
-    let tail_extra = if cols != 0 && last_w > 0 && last_w % cols == 0 { 1 } else { 0 }
+    let unit = block_unit(cols)
+    let last_w = GUTTER + 2 + std.text.str_width(lines[lines.len() - 1])
+    let tail_extra = if unit != 0 && last_w > 0 && last_w % unit == 0 { 1 } else { 0 }
     let up = total - 1 + tail_extra
     if up > 0 { out.push_str("\u{1b}[${up}A") }
     block_clear_lines(mut out, lines.view_of(), phys.view_of(), total)
@@ -488,6 +493,125 @@ const CARD_WIDTH_MAX: u64 = 72
 pub const PROMPT: str = "\u{1b}[1;38;5;75m❯\u{1b}[0m "
 /// T-57: 空闲空输入 placeholder（dim；不是输入内容，提交清块一并清掉）。
 const PLACEHOLDER: str = "输入消息，/help 查看命令"
+
+/// T-58: 输出左右留白（列）。usable = max(cols - GUTTER - RIGHT, 10)。
+pub const GUTTER: u64 = 2
+pub const RIGHT: u64 = 2
+
+/// T-58: 内容可用宽（窄屏 clamp 下限 10；cols=0 未知返回 0 = 不软件折行）。
+pub fn usable_cols(cols: u64) -> u64 {
+    if cols == 0 { return 0 }
+    if cols <= GUTTER + RIGHT + 10 { return 10 }
+    return cols - GUTTER - RIGHT
+}
+
+/// T-58: 提示符块折行口径 = GUTTER + usable（块从 col0 画起，gutter 计入行宽；
+/// 右缘 RIGHT 列仍留白）。cols=0 未知返回 0 = 不折行。
+fn block_unit(cols: u64) -> u64 {
+    let u = usable_cols(cols)
+    if u == 0 { return 0 }
+    return GUTTER + u
+}
+
+/// T-58: ANSI 感知软件折行。SGR/OSC8 零宽不拆断；字符不拆（CJK 宽 2）；
+/// 断点处 SGR 活跃则行尾补 reset、续行 gutter 后重开；OSC8 跨物理行持续；
+/// 无换行残行原样返回（spinner 类路径不折不动）；空行只出 \n。
+/// cols=0（未知宽）只加 gutter 不折行；usable = max(cols-4, 10)。
+pub fn wrap_margined(line: str, cols: u64) -> Vec<str> {
+    let out = Vec.new<str>()
+    if !line.ends_with("\n") || line == "\n" {
+        out.push(line.clone())
+        return out
+    }
+    // 多条逻辑行（内嵌 \n）：逐行折行；末尾 \n 保留
+    if line[0..line.len() - 1].contains("\n") {
+        let parts = line.split("\n")
+        // split 末尾空段对应结尾 \n：忽略之，逐段补 \n
+        let n = parts.len()
+        let i: u64 = 0
+        while i + 1 < n {
+            for row in wrap_margined("${parts[i]}\n", cols).view_of() {
+                out.push(row.clone())
+            }
+            i += 1
+        }
+        return out
+    }
+    let body = line[0..line.len() - 1]
+    let usable = usable_cols(cols)
+    let pad = std.text.repeat(" ", GUTTER)
+    // 单遍扫描：cur 累积当前物理行内容；w 当前显示宽；active 活跃 SGR 串
+    let cur = ""
+    let w: u64 = 0
+    let active = ""
+    let n = body.len()
+    let i: u64 = 0
+    while i < n {
+        // 转义序列整体吞入（零宽）
+        if body.byte(i) == 27 && i + 1 < n {
+            let nx = body.byte(i + 1)
+            if nx == 91 {
+                // CSI：到终结字节（0x40..0x7e）
+                let j = i + 2
+                while j < n && (body.byte(j) < 0x40 || body.byte(j) > 0x7e) {
+                    j += 1
+                }
+                let end = if j < n { j + 1 } else { n }
+                let seq = body[i..end].clone()
+                if end <= n && j < n && body.byte(j) == 109 {
+                    // SGR：更新活跃状态（0m 清空；其余追加）
+                    if seq == "\u{1b}[0m" || seq == "\u{1b}[m" {
+                        active = ""
+                    } else {
+                        active.push(seq)
+                    }
+                }
+                cur.push(seq)
+                i = end
+                continue
+            }
+            if nx == 93 {
+                // OSC：到 ST（ESC \）或 BEL；零宽整体保留（OSC8 跨行持续）
+                let j = i + 2
+                let end = n
+                while j < n {
+                    if body.byte(j) == 7 {
+                        end = j + 1
+                        break
+                    }
+                    if body.byte(j) == 27 && j + 1 < n && body.byte(j + 1) == 92 {
+                        end = j + 2
+                        break
+                    }
+                    j += 1
+                }
+                cur.push(body[i..end])
+                i = end
+                continue
+            }
+            // 其他 ESC 序列（双字节）零宽保留
+            cur.push(body[i..i + 2])
+            i += 2
+            continue
+        }
+        // 普通字符：按显示宽决定是否先折行
+        let d = std.text.decode_char(body, i)
+        let cw = std.text.str_width(body[i..i + d.len])
+        if usable > 0 && w + cw > usable && w > 0 {
+            // 断点：SGR 活跃则行尾 reset；续行 gutter 后重开
+            let tail = if active.is_empty() { "" } else { RESET }
+            out.push("${pad}${cur}${tail}\n")
+            cur = ""
+            if !active.is_empty() { cur.push(active) }
+            w = 0
+        }
+        cur.push(body[i..i + d.len])
+        w += cw
+        i += d.len
+    }
+    out.push("${pad}${cur}\n")
+    return out
+}
 
 /// T-57: 卡片宽度 = clamp(max(头/尾可见宽, 各预览行 │+空格 前缀宽), 40, 72)。
 fn card_width(edge: str, lines: [str], shown: u64, total: u64) -> u64 {
@@ -630,15 +754,16 @@ pub fn block_render(text: str, caret: u64, cols: u64, prev: Option<BlockGeom>) -
     if prev is .Some(g) {
         if g.caret_row > 0 { out.push_str("\u{1b}[${g.caret_row}A") }
     }
-    // 每逻辑行物理行数（2 列前缀 + 显示宽向上取整至少 1；cols=0 不折行）
+    // T-58: 折行口径 = GUTTER + usable；绝对列 = GUTTER + 内容列
+    let unit = block_unit(cols)
     let lines = text.split("\n")
     let phys = Vec.new<u64>()
     let widths = Vec.new<u64>()
     let total: u64 = 0
     for l in lines.view_of() {
-        let w = 2 + std.text.str_width(l)
+        let w = GUTTER + 2 + std.text.str_width(l)
         widths.push(w)
-        let p = if cols == 0 { 1 } else { std.num.max<u64>(1, (w + cols - 1) / cols) }
+        let p = if unit == 0 { 1 } else { std.num.max<u64>(1, (w + unit - 1) / unit) }
         phys.push(p)
         total += p
     }
@@ -650,29 +775,31 @@ pub fn block_render(text: str, caret: u64, cols: u64, prev: Option<BlockGeom>) -
         .Some(i) => i + 1,
         .None => 0u64,
     }
-    let caret_col = 2 + std.text.str_width(prefix[line_start..prefix.len()])
+    let caret_col = GUTTER + 2 + std.text.str_width(prefix[line_start..prefix.len()])
     let caret_w = widths[caret_row]
     let rows_before: u64 = 0
     for i in 0..caret_row { rows_before += phys[i] }
     // caret 恰在行尾且行宽整列倍：pending wrap 口径折到末列（别多进一行）
-    let caret_phys_row = rows_before + disp_row(caret_col, caret_w, cols)
-    let caret_phys_col = disp_col(caret_col, caret_w, cols)
-    // 画块：逐行前缀 + 文本 + 清行尾（raw 下 \n 需显式 \r 回列首）。
-    // 单行 fits 首绘走旧单行字节形态（\r> 文本 ESC[K + 同行 ESC[nD，无纵向）
-    let single_fast = prev is .None && lines.len() == 1 && (cols == 0 || widths[0] <= cols)
+    let caret_phys_row = rows_before + disp_row(caret_col, caret_w, unit)
+    let caret_phys_col = disp_col(caret_col, caret_w, unit)
+    // 画块：逐行 gutter + 前缀 + 文本 + 清行尾（raw 下 \n 需显式 \r 回列首）。
+    // 单行 fits 首绘走旧单行字节形态（\r + gutter + ❯ + 文本 ESC[K + 同行回跳）
+    let single_fast = prev is .None && lines.len() == 1 && (unit == 0 || widths[0] <= unit)
     if single_fast {
         out.push_str("\r")
+        out.push_str(std.text.repeat(" ", GUTTER))
         out.push_str(PROMPT)
         out.push_str(lines[0])
         out.push_str("\u{1b}[K")
         // 恰整列宽：末字符留末列（pending wrap），同行回跳按末列算
-        let cc = disp_col(caret_col, widths[0], cols)
-        let tail = disp_col(widths[0], widths[0], cols)
+        let cc = disp_col(caret_col, widths[0], unit)
+        let tail = disp_col(widths[0], widths[0], unit)
         if tail > cc { out.push_str("\u{1b}[${tail - cc}D") }
         return Rendered { seq: out, geom: BlockGeom { caret_row: 0, caret_col: cc, total: 1 } }
     }
     out.push_str("\r")
     loop (i: u64 = 0) {
+        out.push_str(std.text.repeat(" ", GUTTER))
         if i == 0 { out.push_str(PROMPT) } else { out.push_str("  ") }
         out.push_str(lines[i])
         out.push_str("\u{1b}[K")
@@ -683,7 +810,7 @@ pub fn block_render(text: str, caret: u64, cols: u64, prev: Option<BlockGeom>) -
     // 块尾物理行列（最后字符所在位置；pending wrap 已被 ESC[K 清）
     let last_w = widths[widths.len() - 1]
     let tail_row = total - 1
-    let tail_col = disp_col(last_w, last_w, cols)
+    let tail_col = disp_col(last_w, last_w, unit)
     let cur_col = tail_col
     // 新块比上次矮：逐物理行下移清掉旧块多出的行（别擦到块外），回块尾行 col0
     if prev is .Some(g) {
@@ -746,10 +873,10 @@ pub fn Editor.submit_clear(mut ed: Editor, text: str) -> std.bytes.Bytes {
         .None => {
             let lines = text.split("\n")
             let total: u64 = 0
+            let unit = block_unit(ed.line.cols.to_u64())
             for l in lines.view_of() {
-                let w = 2 + std.text.str_width(l)
-                let cols = ed.line.cols.to_u64()
-                total += if cols == 0 { 1 } else { std.num.max<u64>(1, (w + cols - 1) / cols) }
+                let w = GUTTER + 2 + std.text.str_width(l)
+                total += if unit == 0 { 1 } else { std.num.max<u64>(1, (w + unit - 1) / unit) }
             }
             BlockGeom { caret_row: total - 1, caret_col: 0, total: total }
         },
@@ -835,23 +962,27 @@ pub fn Editor.redraw(mut ed: Editor) -> std.bytes.Bytes {
 pub fn Editor.redraw_hint(mut ed: Editor, prefix: str, hint: bool) -> std.bytes.Bytes {
     if hint && prefix.is_empty() && ed.line.input.is_empty() {
         let cols = ed.line.cols.to_u64()
-        let limit = if cols > 2 { cols - 2 } else { 0 }
+        let u = usable_cols(cols)
+        let limit = if u == 0 { PLACEHOLDER.len() } else if u > 2 { u - 2 } else { 0 }
         let ph = clip_width(PLACEHOLDER, limit)
         let out = std.bytes.Bytes.new()
         if ed.geom is .Some(g) {
             if g.caret_row > 0 { out.push_str("\u{1b}[${g.caret_row}A") }
         }
         out.push_str("\r")
+        out.push_str(std.text.repeat(" ", GUTTER))
         out.push_str(PROMPT)
         out.push_str(DIM)
         out.push_str(ph)
         out.push_str(RESET)
         out.push_str("\u{1b}[K")
-        // 光标回提示符后（col 2）；行尾按 pending-wrap 口径取物理列
-        let total_w = 2 + std.text.str_width(ph)
-        let tail = disp_col(total_w, total_w, cols)
-        if tail > 2 { out.push_str("\u{1b}[${tail - 2}D") }
-        ed.geom = .Some(BlockGeom { caret_row: 0, caret_col: 2, total: 1 })
+        // 光标回提示符后（绝对列 GUTTER+2）；行尾按 pending-wrap 口径取物理列
+        let unit = block_unit(cols)
+        let total_w = GUTTER + 2 + std.text.str_width(ph)
+        let tail = disp_col(total_w, total_w, unit)
+        let caret = GUTTER + 2
+        if tail > caret { out.push_str("\u{1b}[${tail - caret}D") }
+        ed.geom = .Some(BlockGeom { caret_row: 0, caret_col: caret, total: 1 })
         return out
     }
     if prefix.is_empty() { return Editor.redraw(mut ed) }

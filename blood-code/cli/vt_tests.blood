@@ -127,11 +127,11 @@ test "vt wiring: real engine turn streams append-only lines + status into Stdio"
                 let out = std.sys.Stdio.Capture.stdout_text()?
                 // user 行普通打印（进 scrollback），⚙ 两行，流式正文，收尾状态行
                 // T-45: 实时 user 行带 cyan+bold 前缀（vt_turn 路径），正文默认色
-                assert out.contains("\u{1b}[1;36myou:\u{1b}[0m 跑个工具\n")
-                assert out.contains("\u{1b}[38;5;245m╭─ \u{1b}[1;38;5;75mcodemode\u{1b}[0m ")
-                assert out.contains("\u{1b}[38;5;245m│\u{1b}[0m vt-e2e-ok\n")
+                assert out.contains("  \u{1b}[1;36myou:\u{1b}[0m 跑个工具\n")
+                assert out.contains("  \u{1b}[38;5;245m╭─ \u{1b}[1;38;5;75mcodemode\u{1b}[0m ")
+                assert out.contains("  \u{1b}[38;5;245m│\u{1b}[0m vt-e2e-ok\n")
                 assert out.contains(" Took ")
-                assert out.contains("\u{1b}[38;5;245mblood-code:\u{1b}[0m 最终回答\n")
+                assert out.contains("  \u{1b}[38;5;245mblood-code:\u{1b}[0m 最终回答\n")
                 assert out.contains("ctx ")
                 // settings_for 无 context_window（0）→ 回退分母=budget（现行为）
                 assert out.contains("/128k (")
@@ -183,7 +183,7 @@ test "vt t17 wiring: raw_loop hanzi backspace redraw leaves no space residue" {
         // 不落屏是正确行为；「你好+\x7f → 重绘恰你」的逐键面由 vt 层
         // Editor.feed_bytes 测试锁定。这里锁定：无 cooked erase 空格回填
         assert !out.contains("\x08 \x08")
-        assert !out.contains("\r\u{1b}[1;38;5;75m❯\u{1b}[0m 你好 ")
+        assert !out.contains("\r  \u{1b}[1;38;5;75m❯\u{1b}[0m 你好 ")
         // 提交前清提示符行
         assert out.contains("\r\u{1b}[K")
         // enter_seq 已开（bracketed paste + kitty），退出写 leave_seq
@@ -219,10 +219,10 @@ test "vt t17 wiring: raw_loop paste inserts, lone Esc clears on expiry" {
         assert raw_loop({ text => got.push(text.clone()) }, 1_000_000)? == 0
         assert got.is_empty()
         let out = std.sys.Stdio.Capture.stdout_text()?
-        assert out.contains("\r\u{1b}[1;38;5;75m❯\u{1b}[0m 甲\u{1b}[K\n\r  乙\u{1b}[K")
+        assert out.contains("\r  \u{1b}[1;38;5;75m❯\u{1b}[0m 甲\u{1b}[K\n\r    乙\u{1b}[K")
         assert !out.contains("甲 乙")
         // Esc 到期清空后的最终重绘回空输入 → dim placeholder
-        assert out.contains("\r\u{1b}[1;38;5;75m❯\u{1b}[0m \u{1b}[38;5;245m输入消息，/help 查看命令")
+        assert out.contains("\r  \u{1b}[1;38;5;75m❯\u{1b}[0m \u{1b}[38;5;245m输入消息，/help 查看命令")
     }
 }
 
@@ -858,8 +858,8 @@ test "vt t35 markdown: vt_turn renders **bold** delta as ANSI and flushes at tur
                 assert served == 1
                 let out = std.sys.Stdio.Capture.stdout_text()?
                 // T-45: user 行 cyan+bold 前缀；assistant 正文仍走 Markdown 渲染
-                assert out.contains("\u{1b}[1;36myou:\u{1b}[0m 渲染我\n")
-                assert out.contains("\u{1b}[38;5;245mblood-code:\u{1b}[0m \u{1b}[1mb\u{1b}[0m\n")
+                assert out.contains("  \u{1b}[1;36myou:\u{1b}[0m 渲染我\n")
+                assert out.contains("  \u{1b}[38;5;245mblood-code:\u{1b}[0m \u{1b}[1mb\u{1b}[0m\n")
                 assert !out.contains("**b**")
                 assert out.contains("ctx ")
                 let err = std.sys.Stdio.Capture.stderr_text()?
@@ -2895,7 +2895,7 @@ test "vt t51 wiring: raw_loop paste multiline submits with real newlines, histor
         assert got[1] == "甲\n乙"
         let out = std.sys.Stdio.Capture.stdout_text()?
         // Up 回填后的整块重绘（首行 "> "、续行两空格缩进、逐行清尾）
-        assert out.contains("\r\u{1b}[1;38;5;75m❯\u{1b}[0m 甲\u{1b}[K\n\r  乙\u{1b}[K")
+        assert out.contains("\r  \u{1b}[1;38;5;75m❯\u{1b}[0m 甲\u{1b}[K\n\r    乙\u{1b}[K")
         assert !out.contains("甲 乙")
         // T-54: 提交清整块（两行）：上移 + 两行清尾 + 回块顶，落在下一新行
         assert out.contains("\u{1b}[1A\r\u{1b}[K\n\r\u{1b}[K\u{1b}[1A\n\r")
@@ -2970,8 +2970,8 @@ test "vt t51 wiring: multiline submit persists user frame verbatim and clears th
         let out = std.sys.Stdio.Capture.stdout_text()?
         // T-54: 两行块整体清掉后落新行；you: 行照打；标题取首行不受换行影响
         assert out.contains("\u{1b}[1A\r\u{1b}[K\n\r\u{1b}[K\u{1b}[1A\n\r")
-        // raw 行尾 \n → \r\n（emit_lines_raw）
-        assert out.contains("you:\u{1b}[0m abc\r\ndef")
+        // raw 行尾 \n → \r\n（emit_lines_raw）；T-58: 续行也带 gutter
+        assert out.contains("you:\u{1b}[0m abc\r\n  def")
         assert out.contains("\u{1b}]2;abc\u{7}")
         assert out.contains("好的")
     }
@@ -3195,7 +3195,7 @@ test "vt t52 raw loop step: /editor prefill fills multiline buffer, next Enter s
         // 屏幕重绘含多行续行（两空格缩进、逐行清尾）
         std.sys.Stdio.write_out(redraw_prompt(mut ed, ctx.pending_images.view_of()).view_of())?
         let out = std.sys.Stdio.Capture.stdout_text()?
-        assert out.contains("\r\u{1b}[1;38;5;75m❯\u{1b}[0m 第一行\u{1b}[K\n\r  第二行\u{1b}[K")
+        assert out.contains("\r  \u{1b}[1;38;5;75m❯\u{1b}[0m 第一行\u{1b}[K\n\r    第二行\u{1b}[K")
         // 第二步：用户直接 Enter → 提交文本 = 编辑内容原文（内部 \n 保留）
         let _ = vt.Editor.feed_bytes(mut ed, b"\r", 2_000_000)
         let edits2 = vt.Editor.take_edits(mut ed)
@@ -3316,14 +3316,14 @@ test "vt t54 wiring: raw_loop enter_seq restores autowrap (?7h), never disables 
 
 test "vt t54 wiring: redraw_prompt with image placeholder widens geometry (wrapped first row)" {
     let ed = vt.Editor.new(20)
-    // 占位 "[image #1] " 11 列 + "> " 2 + 汉*4 8 列 = 21 > 20 → 首行折 2 物理行
+    // T-58: unit=18（gutter2+usable16）；gutter2+❯2+占位11+汉4*2=8 → 23 列 → 2 物理行
     let _ = vt.Editor.feed_bytes(mut ed, std.bytes.of_str("汉汉汉汉").view_of(), 1_000_000)
     let seq = redraw_prompt(mut ed, ["images/1.png"]).to_str()?
     assert seq.contains("[image #1] 汉汉汉汉")
-    assert ed.geom == .Some(vt.BlockGeom { caret_row: 1, caret_col: 1, total: 2 })
+    assert ed.geom == .Some(vt.BlockGeom { caret_row: 1, caret_col: 5, total: 2 })
     // 二次重绘：从上次 caret (1,1) 回块顶
     let seq2 = redraw_prompt(mut ed, ["images/1.png"]).to_str()?
-    assert seq2.starts_with("\u{1b}[1A\r\u{1b}[1;38;5;75m❯\u{1b}[0m [image #1] ")
+    assert seq2.starts_with("\u{1b}[1A\r  \u{1b}[1;38;5;75m❯\u{1b}[0m [image #1] ")
 }
 
 
@@ -3340,7 +3340,7 @@ test "vt t54 wiring: raw_loop multiline block — redraw geometry drives EOF sub
         assert got[0] == "a\nb"
         let out = std.sys.Stdio.Capture.stdout_text()?
         // 多行块首绘（t51 形态）
-        assert out.contains("\r\u{1b}[1;38;5;75m❯\u{1b}[0m a\u{1b}[K\n\r  b\u{1b}[K")
+        assert out.contains("\r  \u{1b}[1;38;5;75m❯\u{1b}[0m a\u{1b}[K\n\r    b\u{1b}[K")
         // 提交清块按几何（caret row1 → 上移 1 清 2 行），收在块顶下一新行
         assert out.contains("\u{1b}[1A\r\u{1b}[K\n\r\u{1b}[K\u{1b}[1A\n\r")
     }
@@ -3366,8 +3366,8 @@ test "vt t54 wiring: raw_loop second multiline redraw returns from caret to bloc
         assert got[2] == "z\nwv"
         let out = std.sys.Stdio.Capture.stdout_text()?
         // 批2 尾多行首绘；批3 二次重绘从 caret（row1 col3）回块顶，不堆叠
-        assert out.contains("\r\u{1b}[1;38;5;75m❯\u{1b}[0m z\u{1b}[K\n\r  w\u{1b}[K")
-        assert out.contains("\u{1b}[1A\r\u{1b}[1;38;5;75m❯\u{1b}[0m z\u{1b}[K\n\r  wv\u{1b}[K")
+        assert out.contains("\r  \u{1b}[1;38;5;75m❯\u{1b}[0m z\u{1b}[K\n\r    w\u{1b}[K")
+        assert out.contains("\u{1b}[1A\r  \u{1b}[1;38;5;75m❯\u{1b}[0m z\u{1b}[K\n\r    wv\u{1b}[K")
     }
 }
 
@@ -3397,9 +3397,9 @@ test "vt t57 wiring: turn prints leading blank line and S_MD prefix on first bod
                 assert served == 1
                 let out = std.sys.Stdio.Capture.stdout_text()?
                 // E: you: 行前有空行（回合留白）
-                assert out.contains("\n\u{1b}[1;36myou:\u{1b}[0m 问\n")
+                assert out.contains("\n  \u{1b}[1;36myou:\u{1b}[0m 问\n")
                 // E: 首条正文首行加 S_MD，后续行不加
-                assert out.contains("\u{1b}[38;5;245mblood-code:\u{1b}[0m 首行\n次行\n")
+                assert out.contains("  \u{1b}[38;5;245mblood-code:\u{1b}[0m 首行\n  次行\n")
                 let err = std.sys.Stdio.Capture.stderr_text()?
                 assert err.is_empty()
             } catch { e => { src.cancel(); fail e } }
@@ -3435,9 +3435,9 @@ test "vt t57 wiring: tool card before body — prefix lands on first body line, 
                 assert served == 2
                 let out = std.sys.Stdio.Capture.stdout_text()?
                 // 工具卡头行不带 S_MD；前缀只加在首条正文首行
-                assert out.contains("\u{1b}[38;5;245m╭─ \u{1b}[1;38;5;75mcodemode")
+                assert out.contains("  \u{1b}[38;5;245m╭─ \u{1b}[1;38;5;75mcodemode")
                 assert !out.contains("blood-code:\u{1b}[0m \u{1b}[38;5;245m╭")
-                assert out.contains("\u{1b}[38;5;245mblood-code:\u{1b}[0m 正文来了\n")
+                assert out.contains("  \u{1b}[38;5;245mblood-code:\u{1b}[0m 正文来了\n")
             } catch { e => { src.cancel(); fail e } }
         }
     }
@@ -3473,9 +3473,35 @@ test "vt t57 wiring: vt_session header is two dim lines (session id + key hints)
         let code = vt_session("")?
         assert code == 0
         let out = std.sys.Stdio.Capture.stdout_text()?
-        assert out.contains("\u{1b}[38;5;245mblood-code · session ")
-        assert out.contains("\u{1b}[38;5;245mEnter 发送 · /help 查看命令 · q 退出\u{1b}[0m\n")
+        assert out.contains("  \u{1b}[38;5;245mblood-code · session ")
+        assert out.contains("  \u{1b}[38;5;245mEnter 发送 · /help 查看命令 · q 退出\u{1b}[0m\n")
         assert !out.contains("blood-code VT ·")
     }
+    }
+}
+
+// ---- T-58: 输出 gutter + 软件折行接线（红阶段先行）----
+
+test "vt t58 wiring: emit_lines adds gutter to stdout and stderr, wraps long lines" {
+    provide { std.sys.Stdio.Capture, std.os.Libc } {
+        // cols=0（无 winsize）→ 不软件折行只加 gutter；短行/空行/残行形态
+        emit_lines([
+            vt.Line { text: "短行\n", err: false },
+            vt.Line { text: "\n", err: false },
+            vt.Line { text: "残行", err: false },
+            vt.Line { text: "警告行\n", err: true },
+        ])?
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        assert out == "  短行\n\n残行"
+        let err = std.sys.Stdio.Capture.stderr_text()?
+        assert err == "  警告行\n"
+    }
+}
+
+test "vt t58 wiring: raw emit converts wrapped lines to CRLF with gutter" {
+    provide { std.sys.Stdio.Capture, std.os.Libc } {
+        emit_lines_raw([vt.Line { text: "甲\n乙\n", err: false }], true)?
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        assert out == "  甲\r\n  乙\r\n"
     }
 }
