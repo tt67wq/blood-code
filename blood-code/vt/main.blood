@@ -184,6 +184,8 @@ pub enum Edit {
     Clear,
     /// T-28: Tab 在空闲且命令名区：请求补全（调用方算候选并替换整行）
     Complete,
+    /// Ctrl+G：交给外部编辑器，保留草稿直到成功读回。
+    ExternalEditor,
     /// T-41: 空闲 Up：请求回填上一条历史（LineState.feed 已同步改好输入行，
     /// 调用方只需重绘；命名取 HistPrev/HistNext 而非 Up/Down，语义是历史游标移动）
     HistPrev,
@@ -230,6 +232,11 @@ pub fn LineState.feed(mut s: LineState, ev: view terminal.Event, busy: bool) -> 
         // T-28: busy 中 Tab 吞掉（不排队）；空闲请求命令补全
         if busy { return .Continue }
         return .Complete
+    }
+    // Ctrl+G（legacy BEL / kitty CSI-u），busy 期间不排队启动编辑器。
+    if (code == 7 && mods == 0) || (mods == terminal.MOD_CTRL && (code == 'g' || code == 'G')) {
+        if busy { return .Continue }
+        return .ExternalEditor
     }
     // T-51: Shift+Enter / Ctrl+J 在光标处插换行，不提交、不退出历史。
     // legacy Ctrl+J（0x0A）被 decode 归一成 KEY_ENTER mods=0，在 Editor.feed_bytes
@@ -1404,6 +1411,11 @@ pub fn Editor.feed_bytes(mut ed: Editor, bytes: [u8], now: u64) -> u64 {
                     terminal.Event.Key { code: 10u32, mods: terminal.MOD_CTRL, kind: kind }
                 } else { ev }
                 let edit = LineState.feed(mut ed.line, ev2, ed.busy)
+                // 等外部编辑结果回填后再解码同批余键，避免 Enter 提交旧稿。
+                if edit == Edit.ExternalEditor {
+                    ed.edits.push(edit)
+                    break
+                }
                 if edit != Edit.Continue { ed.edits.push(edit) }
             },
             .Paste { span } => {

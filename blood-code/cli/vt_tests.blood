@@ -3015,14 +3015,15 @@ test "vt t51 wiring: multiline submit persists user frame verbatim and clears th
 // dispatch 层：EditorExec 假 Process 在 run_status 里往 argv 最后一个路径写内容；
 // prefill 单点：dispatch 设 ctx.prefill，raw 循环 .Handled 后取走设进编辑器。
 
-/// T-52: 假编辑器层：run_status 把 content 写进 argv 最后一个路径（临时文件），
+/// T-52: 假编辑器层：run_status 核对临时文件初值，再把 content 写进 argv 最后一个路径，
 /// 回 exit 0；命令记录进 channel 供 argv 断言。
-layer EditorExec(move tx: std.sync.Sink<std.sys.Command>, move content: str): std.sys.Process needs { std.sys.Fs } {
+layer EditorExec(move tx: std.sync.Sink<std.sys.Command>, move initial: str, move content: str): std.sys.Process needs { std.sys.Fs } {
     defer spy_sink_drop(move tx)
     fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
         match tx.try_send(cmd.clone()) { .Ok(_) => (), .Err(_) => () }
         if cmd.args.len() > 0 {
             let path = cmd.args[cmd.args.len() - 1].clone()
+            assert std.sys.Fs.read(path)? == std.bytes.of_str(initial)
             std.sys.Fs.write(path, std.bytes.of_str(content))?
         }
         std.sys.Output { status: std.sys.Exit.Code { code: 0 }, stdout: "", stderr: "" }
@@ -3067,7 +3068,7 @@ test "vt t52: /editor dispatch reads back content into ctx.prefill, strips one t
     let spy_ch = std.sync.Channel.unbounded<std.sys.Command>()
     let spy_tx = spy_ch.sink()
     defer spy_ch_release(move spy_ch)
-    provide { std.sys.Stdio.Capture, EditorExec(move spy_tx, "第一行\n第二行\n"), std.sys.Env.Fixed(std.sys.EnvMap.from([("EDITOR", "fakeed")])?) } {
+    provide { std.sys.Stdio.Capture, EditorExec(move spy_tx, "", "第一行\n第二行\n"), std.sys.Env.Fixed(std.sys.EnvMap.from([("EDITOR", "fakeed")])?) } {
         let td = std.r#test.TempDir.with_prefix("t52d1")?
         defer td.close()?
         let dir = td.join("s1")?
@@ -3095,7 +3096,7 @@ test "vt t52: /editor splits $EDITOR on whitespace into program + args, path las
     let spy_ch = std.sync.Channel.unbounded<std.sys.Command>()
     let spy_tx = spy_ch.sink()
     defer spy_ch_release(move spy_ch)
-    provide { std.sys.Stdio.Capture, EditorExec(move spy_tx, "x\n"), std.sys.Env.Fixed(std.sys.EnvMap.from([("EDITOR", "code  --wait")])?) } {
+    provide { std.sys.Stdio.Capture, EditorExec(move spy_tx, "", "x\n"), std.sys.Env.Fixed(std.sys.EnvMap.from([("EDITOR", "code  --wait")])?) } {
         let td = std.r#test.TempDir.with_prefix("t52d2")?
         defer td.close()?
         let dir = td.join("s2")?
@@ -3120,7 +3121,7 @@ test "vt t52: /editor falls back to vi when EDITOR unset or empty" {
     let spy_ch = std.sync.Channel.unbounded<std.sys.Command>()
     let spy_tx = spy_ch.sink()
     defer spy_ch_release(move spy_ch)
-    provide { std.sys.Stdio.Capture, EditorExec(move spy_tx, "y\n"), std.sys.Env.Fixed(std.sys.EnvMap.from([("EDITOR", "")])?) } {
+    provide { std.sys.Stdio.Capture, EditorExec(move spy_tx, "", "y\n"), std.sys.Env.Fixed(std.sys.EnvMap.from([("EDITOR", "")])?) } {
         let td = std.r#test.TempDir.with_prefix("t52d3")?
         defer td.close()?
         let dir = td.join("s3")?
@@ -3143,7 +3144,7 @@ test "vt t52: /editor empty or whitespace file leaves prefill unset; failure nev
     let spy_tx = spy_ch.sink()
     defer spy_ch_release(move spy_ch)
     // 全空白（含一个尾换行）→ 不改输入
-    provide { std.sys.Stdio.Capture, EditorExec(move spy_tx, "  \n"), std.sys.Env.Fixed(std.sys.EnvMap.from([("EDITOR", "fakeed")])?) } {
+    provide { std.sys.Stdio.Capture, EditorExec(move spy_tx, "", "  \n"), std.sys.Env.Fixed(std.sys.EnvMap.from([("EDITOR", "fakeed")])?) } {
         let td = std.r#test.TempDir.with_prefix("t52d4")?
         defer td.close()?
         let dir = td.join("s4")?
@@ -3200,7 +3201,7 @@ test "vt t52 raw loop step: /editor prefill fills multiline buffer, next Enter s
     let spy_ch = std.sync.Channel.unbounded<std.sys.Command>()
     let spy_tx = spy_ch.sink()
     defer spy_ch_release(move spy_ch)
-    provide { std.sys.Stdio.Capture, EditorExec(move spy_tx, "第一行\n第二行\n"), std.sys.Env.Fixed(std.sys.EnvMap.from([("EDITOR", "fakeed"), ("PWD", "/ws")])?) } {
+    provide { std.sys.Stdio.Capture, EditorExec(move spy_tx, "", "第一行\n第二行\n"), std.sys.Env.Fixed(std.sys.EnvMap.from([("EDITOR", "fakeed"), ("PWD", "/ws")])?) } {
         std.sys.Stdio.Capture.set_tty(true)
         let port: u16 = 39955
         let replies = [ sse_reply([delta_chunk("收到")], true) ]
@@ -3262,7 +3263,7 @@ test "vt t52 raw loop step: empty editor file keeps current input untouched" {
     let spy_ch = std.sync.Channel.unbounded<std.sys.Command>()
     let spy_tx = spy_ch.sink()
     defer spy_ch_release(move spy_ch)
-    provide { std.sys.Stdio.Capture, EditorExec(move spy_tx, "\n"), std.sys.Env.Fixed(std.sys.EnvMap.from([("EDITOR", "fakeed")])?) } {
+    provide { std.sys.Stdio.Capture, EditorExec(move spy_tx, "", "\n"), std.sys.Env.Fixed(std.sys.EnvMap.from([("EDITOR", "fakeed")])?) } {
         let td = std.r#test.TempDir.with_prefix("t52e2")?
         defer td.close()?
         let dir = td.join("e2")?
@@ -3277,6 +3278,55 @@ test "vt t52 raw loop step: empty editor file keeps current input untouched" {
         apply_prefill(mut ed, mut ctx)
         assert vt.Editor.text(ed) == "keep"
     }
+    }
+}
+
+test "vt: Ctrl+G edits the draft without sending or consuming images" {
+    provide { std.os.Libc, std.sys.Stdio.Capture, std.sim.SimDisk(), std.sys.SimFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("EDITOR", "fakeed")])?) } {
+        std.sys.Fs.make_dir_all("/session")?
+        let ctx = VtContext {}
+        ctx.pending_images.push("images/1.png")
+        let ed = vt.Editor.new(80, move vt.Theme.dark())
+        let _ = vt.Editor.feed_bytes(mut ed, "  甲\n乙\u{7}", 1_000_000)
+        let edits = vt.Editor.take_edits(mut ed)
+        assert edits.len() == 1 && edits[0] == vt.Edit.ExternalEditor
+        let spy_ch = std.sync.Channel.unbounded<std.sys.Command>()
+        defer spy_ch_release(move spy_ch)
+        provide { EditorExec(spy_ch.sink(), "  甲\n乙", "改后\n中文\n") } {
+            edit_draft(mut ed, "/session", mut ctx)?
+        }
+        assert !std.sys.Fs.exists("/session/editor-input.md")?
+        assert vt.Editor.text(ed) == "改后\n中文"
+        assert ed.line.history.len() == 0 && ctx.prefill is .None
+        assert ctx.pending_images.len() == 1 && ctx.pending_images[0] == "images/1.png"
+        let _ = vt.Editor.feed_bytes(mut ed, b"\x1b[D!\r", 2_000_000)
+        let sent = vt.Editor.take_edits(mut ed)
+        assert sent.len() == 1 && sent[0] == (vt.Edit.Submit { text: "改后\n中!文" })
+    }
+}
+
+test "vt: Ctrl+G untouched file, empty save or nonzero exit keeps draft and caret" {
+    provide { std.os.Libc, std.sys.Stdio.Capture, std.sim.SimDisk(), std.sys.SimFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("EDITOR", "fakeed")])?) } {
+        std.sys.Fs.make_dir_all("/session")?
+        let ctx = VtContext {}
+        ctx.pending_images.push("images/1.png")
+        let ed = vt.Editor.new(80, move vt.Theme.dark())
+        let _ = vt.Editor.feed_bytes(mut ed, "原文\n\u{1b}[D", 1_000_000)
+        let caret = ed.line.input.caret()
+        for result in ["原文\n", ""] {
+            let spy_ch = std.sync.Channel.unbounded<std.sys.Command>()
+            defer spy_ch_release(move spy_ch)
+            provide { EditorExec(spy_ch.sink(), "原文\n", result.clone()) } {
+                edit_draft(mut ed, "/session", mut ctx)?
+            }
+            assert vt.Editor.text(ed) == "原文\n" && ed.line.input.caret() == caret
+        }
+        provide { EditorFail } {
+            edit_draft(mut ed, "/session", mut ctx)?
+        }
+        assert vt.Editor.text(ed) == "原文\n" && ed.line.input.caret() == caret
+        assert ctx.pending_images.len() == 1 && ctx.pending_images[0] == "images/1.png"
+        assert !std.sys.Fs.exists("/session/editor-input.md")?
     }
 }
 

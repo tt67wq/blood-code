@@ -708,6 +708,37 @@ test "vt t51: Ctrl+J (legacy 0x0A / kitty CSI-u) inserts newline, no Submit" {
     assert Editor.text(kitty) == "abc\ndef"
 }
 
+test "vt: Ctrl+G (legacy / kitty / modifyOtherKeys) requests external editing only when idle" {
+    let ed = Editor.new(80, move Theme.dark())
+    let _ = Editor.feed_bytes(mut ed, "草稿\ng\u{7}", 1_000_000)
+    let edits = Editor.take_edits(mut ed)
+    assert edits.len() == 1 && edits[0] == Edit.ExternalEditor
+    assert Editor.text(ed) == "草稿\ng"
+    assert ed.line.history.len() == 0
+    for key in ["\u{1b}[103;5u", "\u{1b}[27;5;103~"] {
+        let _ = Editor.feed_bytes(mut ed, key, 2_000_000)
+        let keys = Editor.take_edits(mut ed)
+        assert keys.len() == 1 && keys[0] == edits[0]
+    }
+    assert LineState.feed(mut ed.line, terminal.Event.Key { code: 'g', mods: terminal.MOD_CTRL, kind: terminal.KEY_RELEASE }, false) == Edit.Continue
+    ed.busy = true
+    let _ = Editor.feed_bytes(mut ed, b"\x07\x1b[103;5u", 3_000_000)
+    assert Editor.take_edits(mut ed).len() == 0
+    assert Editor.text(ed) == "草稿\ng" && !ed.line.quit_pending
+}
+
+test "vt: keys after Ctrl+G in the same read edit the replacement draft" {
+    let ed = Editor.new(80, move Theme.dark())
+    let _ = Editor.feed_bytes(mut ed, "原稿\u{7}!\r", 1_000_000)
+    let edits = Editor.take_edits(mut ed)
+    assert edits.len() == 1 && edits[0] == Edit.ExternalEditor
+    assert Editor.text(ed) == "原稿" && ed.line.history.len() == 0
+    ed.line.input.set_text("改后")
+    let _ = Editor.feed_bytes(mut ed, b"", 2_000_000)
+    let sent = Editor.take_edits(mut ed)
+    assert sent.len() == 1 && sent[0] == (Edit.Submit { text: "改后!" })
+}
+
 test "vt t51: Enter still submits, text keeps newlines; history stores whole block" {
     let ed = Editor.new(80, move Theme.dark())
     let _ = Editor.feed_bytes(mut ed, b"abc\x1b[13;2udef\r", 1_000_000)

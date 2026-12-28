@@ -83,6 +83,7 @@ blood-code --effort <level> ...     # 任意模式可加；level 须在模型 re
 | 按键 | 行为 |
 |---|---|
 | Enter | 发送（slash 命令仅单行生效） |
+| Ctrl+G | 用 `$EDITOR` 编辑当前草稿，回填后不发送（raw 模式） |
 | Ctrl+J / Shift+Enter | 光标处插换行（多行输入） |
 | Tab | 先接受可见的输入建议；否则补全 slash 命令名 / `/skills` 参数（连续 Tab 轮换候选） |
 | Up / Down | 输入历史回填（raw 路径） |

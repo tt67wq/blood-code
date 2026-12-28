@@ -187,7 +187,7 @@ pub struct VtContext {
     /// T-47 fix: 仅真实 vt_run 会话置 true 才允许 spawn rex 改当前 tab 标签；
     /// 默认 false——测试/库调用即使继承 REX_BLOCK 也不会误改所在 rex tab。
     pub rex_tab: bool = false,
-    /// T-52: /editor 编辑结果待填回输入栏（raw 循环 .Handled 后取走设进编辑器）。
+    /// /editor 与 Ctrl+G 的编辑结果，raw 循环取走后填回输入栏。
     pub prefill: Option<str> = .None,
     /// T-60: 渲染主题（NO_COLOR/env/OSC11 探测决定；默认 dark）。
     pub theme: vt.Theme = vt.Theme.dark(),
@@ -1331,38 +1331,63 @@ pub fn dispatch_slash(s: Slash, mut t: Turn, mut messages: Vec<gateway.ChatMessa
             out.line("renamed to \"${want}\"")
             return out
         },
-        .Editor => {
-            // T-52: 临时文件 → spawn $EDITOR（阻塞等退出）→ 读回去尾换行 → prefill。
-            // 找不到/非 0 退出/读失败：一行提示，不改输入，绝不 fail 会话。
-            let path = "${t.dir}/editor-input.md"
-            let wrote = try { std.sys.Fs.write(path, [])?
-                true
-            } catch { std.sys.IoError { .. } => false }
-            if !wrote {
-                out.line("editor: cannot create temp file")
-                return out
-            }
-            let ran = run_editor(path)
-            let content: Option<str> = if ran {
-                try { editor_readback(std.sys.Fs.read_text(path)?) } catch { std.sys.IoError { .. } => .None, std.Malformed { .. } => .None }
-            } else { .None }
-            // 正常/失败路径都尽量删临时文件
-            let _ = try { std.sys.Fs.remove(path)?
-                true
-            } catch { std.sys.IoError { .. } => false }
-            if !ran {
-                out.line("editor: launch failed or non-zero exit; input unchanged")
-                return out
-            }
-            if content is .Some(text) { ctx.prefill = .Some(text) }
-            return out
-        },
+        .Editor => return edit_file(t.dir, "", mut ctx),
         .Quit => {
             out.clear = true
             out.quit = true
             return out
         },
     }
+}
+
+/// /editor 从空文件开始，Ctrl+G 带入当前草稿。未保存退出时连原有尾换行也保留。
+fn edit_file(dir: str, draft: str, mut ctx: VtContext) -> SlashOutcome
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process }
+{
+    let out = SlashOutcome.new()
+    let path = "${dir}/editor-input.md"
+    try { std.sys.Fs.write(path, std.bytes.of_str(draft))? } catch {
+        std.sys.IoError { .. } => {
+            out.line("editor: cannot create temp file")
+            return out
+        },
+    }
+    if run_editor(path) {
+        let raw = std.sys.Fs.read_text(path) ?? ""
+        if raw != draft { ctx.prefill = editor_readback(raw) }
+    } else {
+        out.line("editor: launch failed or non-zero exit; input unchanged")
+    }
+    std.sys.Fs.remove(path) ?? ()
+    return out
+}
+
+/// 仅真终端临时退 raw，编辑器退出后恢复，提示符由 raw 循环重绘。
+fn raw_editor(dir: str, draft: str, mut ctx: VtContext)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.os.Libc }
+    fails { std.sys.IoError }
+{
+    let live_tty = interactive_ok()
+    if live_tty {
+        std.sys.Stdio.write_out(vt.leave_seq().view_of())?
+        let _ = std.os.term_exit_finish_for(1, 1)
+    }
+    let out = edit_file(dir, draft, mut ctx)
+    if live_tty {
+        let _ = std.os.term_exit_enter_raw(0, 1)
+        std.sys.Stdio.write_out(vt.enter_seq().view_of())?
+    }
+    emit_lines_raw(out.lines.view_of(), true, ctx.theme)?
+}
+
+fn edit_draft(mut ed: vt.Editor, dir: str, mut ctx: VtContext)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.os.Libc }
+    fails { std.sys.IoError }
+{
+    let draft = vt.Editor.text(ed)
+    std.sys.Stdio.write_out(vt.Editor.submit_clear(mut ed, draft).view_of())?
+    raw_editor(dir, draft, mut ctx)?
+    apply_prefill(mut ed, mut ctx)
 }
 
 /// T-52: 编辑器临时文件读回：去掉末尾一个换行（编辑器保存通常带尾 \n）；
@@ -1419,11 +1444,12 @@ fn consume_ahead(mut ed: vt.Editor, layers: [std.bytes.Bytes]) -> bool {
 }
 
 /// T-52: 取走 ctx.prefill 设进输入编辑器（set_text 光标在末尾；不自动提交，
-/// Enter 才提交）。无 prefill 不动输入。raw 循环 .Handled 后单点调用。
+/// Enter 才提交）。无 prefill 不动输入。
 fn apply_prefill(mut ed: vt.Editor, mut ctx: VtContext) {
     let pick = std.mem.replace(mut ctx.prefill, .None)
     let .Some(text) = pick else { return }
     ed.line.input.set_text(text)
+    ed.line.hist_idx = -1
 }
 
 /// T-27b: 提交点统一分流（classify_line 之后、引擎之前）：
@@ -1478,25 +1504,11 @@ pub fn submit_slash_or_text(text: str, mut t: Turn, mut messages: Vec<gateway.Ch
             // 阻塞等编辑器退出，再重进 raw + enter_seq。测试管道（is_tty=false）
             // 不动 termios。提示符重绘由调用方 .Handled 分支统一做。
             let is_editor = classify_action(s) == Action.Editor
-            let live_tty = raw && is_editor && std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(1)
-            if live_tty {
-                std.sys.Stdio.write_out(vt.leave_seq().view_of())?
-                let _ = std.os.term_exit_finish_for(1, 1)
+            if raw && is_editor {
+                raw_editor(t.dir, "", mut ctx)?
+                return .Handled
             }
-            let outcome = try { dispatch_slash(s, mut t, mut messages, budget, mut ctx)? } catch {
-                e => {
-                    if live_tty {
-                        let _ = std.os.term_exit_enter_raw(0, 1)
-                        std.sys.Stdio.write_out(vt.enter_seq().view_of()) ?? ()
-                    }
-                    fail e
-                },
-            }
-            if live_tty {
-                let _ = std.os.term_exit_enter_raw(0, 1)
-                std.sys.Stdio.write_out(vt.enter_seq().view_of())?
-            }
-            let out = outcome
+            let out = dispatch_slash(s, mut t, mut messages, budget, mut ctx)?
             if out.clear {
                 std.sys.Stdio.write_out(b"\x1b[2J\x1b[H")?
             }
@@ -1698,6 +1710,7 @@ fn raw_suggest_loop(mut ed: vt.Editor, mut t: Turn, mut messages: Vec<gateway.Ch
     scope {
     // 任务永远 pump 形态；job.tail 空 = 静默闲置（不发结果，只释放份额）。
     let suggest_task = fork { suggest_pump_src(suggest_ch.sink(), ctl.share(), job.share()) }
+    let resume_input = ed.edits.len() > 0
     loop {
         chunk.clear()
         let eof = false
@@ -1742,7 +1755,8 @@ fn raw_suggest_loop(mut ed: vt.Editor, mut t: Turn, mut messages: Vec<gateway.Ch
                 }
             }
         }
-        let ready = std.os.term_poll(0, std.os.POLLIN, wait_ms)
+        // 先处理探测期已有的编辑动作或 Ctrl+G 后同批余键，不等下一次键入。
+        let ready = if resume_input { 0 } else { std.os.term_poll(0, std.os.POLLIN, wait_ms) }
         if ready > 0 {
             let n = try { std.os.Libc.read(0, mut scratch)? } catch { std.os.Errno { .. } => 0 }
             if n > 0 { chunk.push_bytes(scratch[0..n.to_u64()]) }
@@ -1756,14 +1770,18 @@ fn raw_suggest_loop(mut ed: vt.Editor, mut t: Turn, mut messages: Vec<gateway.Ch
             chunk.clear()
             chunk.push_bytes(kept.view_of())
         }
-        let _ = vt.Editor.feed_bytes(mut ed, chunk.view_of(), std.perf.now_ns())
+        let typed = resume_input || chunk.len() > 0
+        resume_input = false
+        if ed.edits.len() == 0 {
+            let _ = vt.Editor.feed_bytes(mut ed, chunk.view_of(), std.perf.now_ns())
+        }
         let edits = vt.Editor.take_edits(mut ed)
         // T-28: 有新键入（不是 Tab 触发的 Complete）→ 结束本轮 Tab 轮换
         let has_complete = false
         for e in edits.view_of() {
             if e == .Complete { has_complete = true }
         }
-        if chunk.len() > 0 && !has_complete {
+        if typed && !has_complete {
             complete_idx = 0
             complete_origin.clear()
         }
@@ -1850,6 +1868,12 @@ fn raw_suggest_loop(mut ed: vt.Editor, mut t: Turn, mut messages: Vec<gateway.Ch
                 // T-41: Up/Down 历史回填已在 LineState.feed 内改好输入行，这里只重绘
                 .HistPrev => std.sys.Stdio.write_out(redraw_prompt(mut ed, ctx.pending_images.view_of()).view_of()) ?? (),
                 .HistNext => std.sys.Stdio.write_out(redraw_prompt(mut ed, ctx.pending_images.view_of()).view_of()) ?? (),
+                .ExternalEditor => {
+                    complete_idx = 0
+                    complete_origin.clear()
+                    edit_draft(mut ed, t.dir, mut ctx) ?? ()
+                    resume_input = ed.buf.len() > 0
+                },
                 .Complete => {
                     // T-63: ghost 可见时 Tab 接受建议（填入不提交），优先于 slash 补全
                     let accepted = vt.Editor.accept_suggestion(mut ed)
@@ -1904,7 +1928,7 @@ fn raw_suggest_loop(mut ed: vt.Editor, mut t: Turn, mut messages: Vec<gateway.Ch
             }
             break
         }
-        if chunk.len() > 0 || edits.len() > 0 || vt.Editor.wait_ns(ed, 0) != 0 {
+        if typed || edits.len() > 0 || vt.Editor.wait_ns(ed, 0) != 0 {
             std.sys.Stdio.write_out(redraw_prompt(mut ed, ctx.pending_images.view_of()).view_of()) ?? ()
         }
     }
@@ -2337,6 +2361,7 @@ priv fn raw_edit_loop(mut ed: vt.Editor, on_submit: str -> (), now_ns: u64) -> u
                 // T-41: 历史回填已改好输入行，循环尾部统一重绘
                 .HistPrev => (),
                 .HistNext => (),
+                .ExternalEditor => (), // Capture 镜像无会话目录，不启动外部编辑器。
                 .Complete => {
                     // raw_edit_loop 无 Turn/home 上下文：只补命令名（skill 参数补全在 vt_run_raw）
                     let cur = vt.Editor.text(ed)

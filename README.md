@@ -83,6 +83,7 @@ Prompt character: `❯`.
 | Key | Action |
 |---|---|
 | Enter | Send (slash commands only apply on a single line) |
+| Ctrl+G | Edit the current draft in `$EDITOR` without sending it (raw mode) |
 | Ctrl+J / Shift+Enter | Insert a newline at the cursor (multi-line input) |
 | Tab | Accept the visible prompt suggestion first; otherwise complete slash command names / `/skills` arguments (repeated Tab cycles candidates) |
 | Up / Down | Recall input history (raw path) |
