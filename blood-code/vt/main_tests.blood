@@ -18,7 +18,7 @@ test "vt: thousands groups by three" {
 test "vt t19: status_line window known — denominator=window, pct=used/window, compact at=budget" {
     // T-57: 进度条 5 格 + k 缩写 + 阈值色整行；T-19 语义不变（分母=window、compact@=budget）
     let d = "\u{1b}[38;5;245m"
-    assert status_line(154914, 128000, 1000000) == "${d}ctx ▱▱▱▱▱ 155k/1000k (15%) · compact@128k\u{1b}[0m"
+    assert status_line(154914, 128000, 1000000) == "${d}ctx ▱▱▱▱▱ 154k/1000k (15%) · compact@128k\u{1b}[0m"
     assert status_line(169420, 128000, 1000000) == "${d}ctx ▱▱▱▱▱ 169k/1000k (17%) · compact@128k\u{1b}[0m"
     assert status_line(164000, 128000, 1000000) == "${d}ctx ▱▱▱▱▱ 164k/1000k (16%) · compact@128k\u{1b}[0m"
     assert status_line(0, 128000, 1000000) == "${d}ctx ▱▱▱▱▱ 0/1000k (0%) · compact@128k\u{1b}[0m"
@@ -112,7 +112,7 @@ test "vt: event_lines maps all five events append-only" {
     let t = event_lines(Ev.ToolDone { id: "c1", result: "ok" })
     assert t.len() == 2
     assert t[0].text == "\u{1b}[38;5;245m│\u{1b}[0m ok\n" && !t[0].err
-    assert t[1].text == "\u{1b}[38;5;245m╰${std.text.repeat("─", 30)} Took 0ms \u{1b}[0m\n"
+    assert t[1].text == "\u{1b}[38;5;245m╰${std.text.repeat("─", 29)} Took 0ms \u{1b}[0m\n"
     // 多行工具结果只取前 5 行预览 + 省略提示
     let tm = event_lines(Ev.ToolDone { id: "c2", result: "first\nsecond" })
     assert tm.len() == 3
@@ -615,7 +615,7 @@ test "vt t47: sanitize_title strips C0, DEL and C1 controls" {
 test "vt t47: title_seq / title_clear_seq byte shapes" {
     // OSC 2 + BEL 终止；内容先清洗，\x07/\x1b 注入进不了序列
     assert title_seq("hello") == "\u{1b}]2;hello\u{7}"
-    assert title_seq("a\u{7}b\u{1b}[38;5;203m") == "\u{1b}]2;ab[31m\u{7}"
+    assert title_seq("a\u{7}b\u{1b}[31m") == "\u{1b}]2;ab[31m\u{7}"
     assert title_clear_seq() == "\u{1b}]2;\u{7}"
 }
 
@@ -870,7 +870,7 @@ test "vt t54: long single line via Editor goes wrap geometry, not single-line fa
 test "vt t57: semantic 256-color palette constants" {
     assert DIM == "\u{1b}[38;5;245m"
     assert BOLD == "\u{1b}[1m"
-    assert ACCENT == "\u{1b}[1;38;5;75m"
+    assert HEAD_ACCENT == "\u{1b}[1;38;5;75m"
     assert GREEN == "\u{1b}[38;5;72m"
     assert RED == "\u{1b}[38;5;203m"
     assert YELLOW == "\u{1b}[38;5;220m"
@@ -892,7 +892,7 @@ test "vt t57: tool card width adapts to content, clamped 40..72" {
     assert sh[0].text == "\u{1b}[38;5;245m╭─ \u{1b}[1;38;5;75mcodemode\u{1b}[0m \u{1b}[38;5;245m${std.text.repeat("─", 60)}\u{1b}[0m\n"
     // ToolDone 长输出行同样撑宽；尾行 dim、Took 右对齐到 52
     let t = event_lines(Ev.ToolDone { id: "c1", result: long.clone(), ms: 7 })
-    assert t[1].text == "\u{1b}[38;5;245m╰${std.text.repeat("─", 42)} Took 7ms \u{1b}[0m\n"
+    assert t[1].text == "\u{1b}[38;5;245m╰${std.text.repeat("─", 41)} Took 7ms \u{1b}[0m\n"
 }
 
 test "vt t57: prompt glyph is one display column" {

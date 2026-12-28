@@ -11,7 +11,7 @@ const MD_BOLD: str = "\u{1b}[1m"
 const MD_ITALIC: str = "\u{1b}[3m"
 const H1_STYLE: str = "\u{1b}[1;4;38;5;75m"
 const H2_STYLE: str = "\u{1b}[1;38;5;75m"
-const MD_ACCENT: str = "\u{1b}[38;5;75m"
+const ACCENT: str = "\u{1b}[38;5;75m"
 const HR_STYLE: str = "\u{1b}[38;5;240m"
 const CODE_STYLE: str = "\u{1b}[38;5;252;48;5;238m"
 const LINK_STYLE: str = "\u{1b}[4;38;5;75m"
@@ -152,7 +152,7 @@ fn render_basic(line: str) -> Option<str> {
     if rest.len() >= 2 && rest.byte(1) == 32 {
         let b = rest.byte(0)
         if b == 45 || b == 42 || b == 43 {
-            return .Some("${indent}${MD_ACCENT}•${RESET} ${render_inline(rest[2..rest.len()])}")
+            return .Some("${indent}${ACCENT}•${RESET} ${render_inline(rest[2..rest.len()])}")
         }
     }
     // 有序列表：数字 + ". "，数字加粗

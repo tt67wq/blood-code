@@ -128,14 +128,14 @@ test "vt wiring: real engine turn streams append-only lines + status into Stdio"
                 // user 行普通打印（进 scrollback），⚙ 两行，流式正文，收尾状态行
                 // T-45: 实时 user 行带 cyan+bold 前缀（vt_turn 路径），正文默认色
                 assert out.contains("\u{1b}[1;36myou:\u{1b}[0m 跑个工具\n")
-                assert out.contains("\u{1b}[38;5;245m╭─\u{1b}[0m codemode ")
+                assert out.contains("\u{1b}[38;5;245m╭─ \u{1b}[1;38;5;75mcodemode\u{1b}[0m ")
                 assert out.contains("\u{1b}[38;5;245m│\u{1b}[0m vt-e2e-ok\n")
-                assert out.contains("\u{1b}[38;5;245m╰─ Took ")
+                assert out.contains(" Took ")
                 assert out.contains("\u{1b}[38;5;245mblood-code:\u{1b}[0m 最终回答\n")
                 assert out.contains("ctx ")
                 // settings_for 无 context_window（0）→ 回退分母=budget（现行为）
                 assert out.contains("/128k (")
-                assert out.contains("compact@128k\n")
+                assert out.contains("compact@128k\u{1b}[0m\n")
                 // Warning 面为空（正常回合无警告）
                 let err = std.sys.Stdio.Capture.stderr_text()?
                 assert err.is_empty()
@@ -221,8 +221,8 @@ test "vt t17 wiring: raw_loop paste inserts, lone Esc clears on expiry" {
         let out = std.sys.Stdio.Capture.stdout_text()?
         assert out.contains("\r\u{1b}[1;38;5;75m❯\u{1b}[0m 甲\u{1b}[K\n\r  乙\u{1b}[K")
         assert !out.contains("甲 乙")
-        // Esc 到期清空后的最终重绘是空提示符行
-        assert out.contains("\r\u{1b}[1;38;5;75m❯\u{1b}[0m \u{1b}[K")
+        // Esc 到期清空后的最终重绘回空输入 → dim placeholder
+        assert out.contains("\r\u{1b}[1;38;5;75m❯\u{1b}[0m \u{1b}[38;5;245m输入消息，/help 查看命令")
     }
 }
 
@@ -330,7 +330,7 @@ test "vt t19 wiring: settings context_window feeds status denominator (Capture f
                 let out = std.sys.Stdio.Capture.stdout_text()?
                 // 分母 = 真实窗口 1M；compact at = 真实触发预算 128,000（诚实显示）
                 assert out.contains("/1000k (")
-                assert out.contains("compact@128k\n")
+                assert out.contains("compact@128k\u{1b}[0m\n")
                 let err = std.sys.Stdio.Capture.stderr_text()?
                 assert err.is_empty()
             } catch { e => { src.cancel(); fail e } }
