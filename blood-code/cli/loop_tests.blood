@@ -186,3 +186,28 @@ test "t49: sessions_in_workspace filters by cwd, keeps order, empty cwd yields n
         assert cli.sessions_in_workspace("/home", "/nowhere")?.len() == 0
     }
 }
+
+test "t49: workspace survives a partial UTF-8 character in the next frame" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sim.SimClockStore(), std.sim.SimClock } {
+        let dir = cli.resume_dir("/home", "long")
+        let _ = cli.open_log("/home", "long", "/proj/甲")?
+        let path = "${dir}/log.jsonl"
+        let first = std.sys.Fs.read_text(path)?
+        let prefix = "{\"v\":1,\"seq\":2,\"ts\":0,\"kind\":\"item\",\"turn\":1,\"type\":\"user\",\"data\":{\"text\":\""
+        // Byte 65536 is the first of three bytes in 中.
+        let pad = std.text.repeat("x", 65_535u64 - first.len() - prefix.len())
+        let next = session.seal("${prefix}${pad}中\"}")
+        std.sys.write_text(path, "${first}${next}")?
+        let rows = cli.sessions_in_workspace("/home", "/proj/甲")?
+        assert rows.len() == 1 && rows[0].id == "long"
+        assert rows[0].preview == std.text.repeat("x", 60)
+    }
+}
+
+test "t49: workspace still requires a complete first line within 64 KiB" {
+    provide { std.sim.SimDisk(), std.sys.SimFs } {
+        let first = "{\"kind\":\"session_created\",\"workspace\":\"/ws\"}"
+        std.sys.write_text("/log.jsonl", "${first}${std.text.repeat(" ", 65_536)}\n")?
+        assert first_line_workspace("/log.jsonl") == ""
+    }
+}

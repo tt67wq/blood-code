@@ -227,10 +227,10 @@ fn first_line_workspace(path: str) -> str needs { std.sys.Fs } {
         },
     }
     std.sys.Fs.close_quiet(move fd)
-    let text = try { std.text.from_utf8(head)? } catch { std.Malformed { .. } => return "" }
-    // 截断（头 64KiB 里没有换行）→ 当作坏行
-    let at = try { text.find("\n")? } catch { NotFound {} => return "" }
-    let line = text[0u64..at]
+    // The 64 KiB limit can split a UTF-8 character in a later frame.
+    let at = std.bytes.find_byte(head.view_of(), 0u64, head.len(), 10u8)
+    if at == head.len() { return "" }
+    let line = try { std.text.from_utf8_slice(head.view_of()[0u64..at])? } catch { std.Malformed { .. } => return "" }
     let cur = std.json.Cursor.new(line)
     let kind = try { cur.field("kind")?.as_str()? } catch { std.json.Bad { .. } => return "" }
     if kind != "session_created" { return "" }
