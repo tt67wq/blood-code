@@ -1113,7 +1113,8 @@ test "engine: cancel from event hook aborts mid-stream, clean stop, no further r
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
         let port: u16 = 39887
         let replies = [
-            sse_reply([delta_chunk("第一段"), delta_chunk("第二段"), delta_chunk("第三段")], true),
+            sse_reply([delta_chunk("上轮"), tool_chunk("done", "{\"script\":\"text(1)\"}"), finish_chunk()], true),
+            sse_reply([reasoning_chunk("思考"), delta_chunk("第一段"), tool_chunk("pending", "参数"), delta_chunk("第二段"), delta_chunk("第三段")], true),
             sse_reply([delta_chunk("SENTINEL")], true),
         ]
         let td = std.r#test.TempDir.with_prefix("t22e2")?
@@ -1129,26 +1130,34 @@ test "engine: cancel from event hook aborts mid-stream, clean stop, no further r
             try {
                 let t = t0
                 let events = Vec.new<str>()
-                // 第一个 Delta 到达即模拟用户 Ctrl+C：取消 token，下一次 SSE pull 抛 Cancelled
+                // 工具轮结束后，在本轮第二段正文展示时中断，下一次 SSE pull 抛 Cancelled
                 let outcome: Option<TurnOutcome> = try run_turn(settings_for(port), mut t, mut base_messages(), 128_000, .Some(user_src.token()), { ev => {
                     events.push(event_line(ev))
-                    if ev is .Delta { .. } { user_src.cancel() }
+                    if ev is .Delta { text: "第二段" } { user_src.cancel() }
                 } })
                 src.cancel()
                 let poke: Option<std.os.Fd> = try { .Some(std.sys.Net.connect(.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f00_0001 }, port: port }, .None)?) } catch { std.sys.IoError { .. } => .None }
                 match poke { .Some(pfd) => std.sys.Net.close_quiet(move pfd), .None => () }
                 let served = server.join()?
                 let .Some(out) = outcome else { fail std.sys.IoError { path: "run_turn failed", kind: .Other { code: 1 } } }
-                // 恰 1 个请求：中断后绝不发第二轮（SENTINEL 不被消费）
-                assert served == 1
+                // 中断后不再发请求（SENTINEL 不被消费）
+                assert served == 2
                 assert out.cancelled
                 assert out.done
                 assert round_status(out.hit_limit, out.done) == 0
-                assert events[0] == "D:第一段"
+                assert events[events.len() - 3] == "D:第一段"
+                assert events[events.len() - 2] == "D:第二段"
                 assert events[events.len() - 1].contains("turn interrupted")
                 let frames = session.replay("${dir}/log.jsonl")?
-                assert frames.len() == 3
-                assert frames[2].item_type == "assistant"
+                assert frames.len() == 5
+                assert frames[4].item_type == "assistant"
+                assert out.final_text == "第一段第二段"
+                assert out.messages.len() == 5
+                assert out.messages[4].content == out.final_text
+                let hist = history_from(dir, frames.view_of())
+                assert hist.len() == 4
+                assert hist[3].content == out.final_text
+                assert hist[3].tool_calls_json.is_empty()
             } catch { e => { src.cancel(); fail e } }
         }
     }

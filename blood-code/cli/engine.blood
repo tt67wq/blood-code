@@ -71,6 +71,26 @@ fn token_pipe_bridge(cancel: Option<std.tasks.CancelToken>, stop: std.tasks.Canc
     }
 }
 
+/// Both request paths show thinking but only retain visible text for cancellation.
+fn forward_chunk(delta: str, thinking: str, mut partial: str, save: bool, on_event: TurnEvent -> ()) {
+    if !thinking.is_empty() { on_event(.Thinking { text: thinking.clone() }) }
+    if !delta.is_empty() {
+        if save { partial.push(delta) }
+        on_event(.Delta { text: delta.clone() })
+    }
+}
+
+fn stream_round(settings: config.Settings, messages: [gateway.ChatMessage], summary_failed: bool, cancel: Option<std.tasks.CancelToken>, mut partial: str, on_event: TurnEvent -> ()) -> gateway.Reply
+    needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.tasks.Tasks, std.sys.Fs, GatewayConsole }
+    fails { http.ClientError, std.Malformed, std.sys.IoError }
+{
+    let save = cancel.is_some()
+    if summary_failed {
+        return chat_prechecked(settings, messages, cancel, { delta, k => forward_chunk(delta, k, mut partial, save, on_event) })?
+    }
+    return gateway.chat_tools_effort(settings.base_url, settings.model, messages, TOOL_DESCRIPTION, settings.effort, cancel, { delta, k => forward_chunk(delta, k, mut partial, save, on_event) })?
+}
+
 /// T-53: 400 错误体是否明确上下文溢出（大小写不敏感关键词：context/token/
 /// length/overflow/too long）。无关键词 → false（普通坏请求，不声称溢出）。
 fn overflow_400(body: [u8]) -> bool {
@@ -207,22 +227,13 @@ pub fn run_turn(settings: config.Settings, mut t: Turn, mut messages: Vec<gatewa
         round = round + 1
         let c = maybe_compact(mut t, mut messages, settings, budget, on_event, false)?
         if c.summary_failed { summary_failed = true }
-        // T-18: effort rides Settings (no new parameter); thinking flows out as
-        // display-only events — never appended to messages, never logged.
-        let reply: Option<gateway.Reply> = try { .Some(if summary_failed {
-            // T-53: 摘要已失败 → 主请求先探 status，400 错误体读回归因（恰一次请求）
-            chat_prechecked(settings, messages.view_of(), cancel, { delta, k => {
-                if !k.is_empty() { on_event(.Thinking { text: k.clone() }) }
-                if !delta.is_empty() { on_event(.Delta { text: delta.clone() }) }
-            } })?
-        } else {
-            gateway.chat_tools_effort(settings.base_url, settings.model, messages.view_of(), TOOL_DESCRIPTION, settings.effort, cancel, { delta, k => {
-                if !k.is_empty() { on_event(.Thinking { text: k.clone() }) }
-                if !delta.is_empty() { on_event(.Delta { text: delta.clone() }) }
-            } })?
-        }) } catch {
+        let partial = ""
+        let reply: Option<gateway.Reply> = try {
+            .Some(stream_round(settings, messages.view_of(), summary_failed, cancel, mut partial, on_event)?)
+        } catch {
             // T-22: user interrupt aborts the stream mid-flight; clean stop, not a failure.
             http.ClientError.Request { kind: http.RequestError.Cancelled, .. } => {
+                final_text = partial
                 cancelled = true
                 .None
             },
