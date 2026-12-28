@@ -48,26 +48,10 @@ pub fn fork_session(root: str, id: str, new_id: str, turn: u64) -> u64
     needs { std.sys.Fs }
     fails { CopyError, BadLine, std.sys.IoError, std.Malformed, std.json.Bad }
 {
-    let (lines, frames) = copy_source(root, id, new_id)?
-    let (end, last) = fork_end(frames.view_of(), turn)?
-    let src = "${root}/${id}"
-    let tmp = "${root}/.fork-${new_id}"
-    std.sys.Fs.create_dir(tmp)?
-    errdefer { std.sys.Fs.remove_tree(tmp) ?? () }
-    let path = "${tmp}/log.jsonl"
-    let i = 0u64
-    for line in lines.view_of() {
-        if line.is_empty() { continue }
-        if i == 0 {
-            append_line(path, reissue(line, "id", std.json.encode(new_id))?)?
-        } else {
-            if frames[i].item_type == "user" { copy_images(src, tmp, line)? }
-            append_line(path, "${line}\n")?
-        }
-        i += 1
-        if i == end { break }
-    }
-    verify_copy(tmp, end, frames[0].workspace)?
-    std.sys.Fs.rename(tmp, "${root}/${new_id}")?
+    let copy = SessionCopy.begin(root, id, new_id)?
+    errdefer { copy.discard() }
+    let (end, last) = fork_end(copy.frames.view_of(), turn)?
+    for i in 1..end { copy.append(i)? }
+    copy.publish()?
     return last
 }

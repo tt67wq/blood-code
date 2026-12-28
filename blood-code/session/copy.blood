@@ -14,9 +14,23 @@ pub fn valid_id(id: str) -> bool {
     return true
 }
 
+/// Only a verified, renamed directory may appear in the session list.
+pub const COPY_PREFIX: str = ".copy-"
+
+/// A read-only source snapshot and a private output log. The two copy
+/// policies choose frame indices. Only this type writes and publishes them.
+struct SessionCopy {
+    source: str,
+    destination: str,
+    log: Log,
+    frames: Vec<Frame>,
+    lines: Vec<str>,
+    rows: Vec<u64>,
+}
+
 /// Verify the same snapshot we copy. Keep the raw lines for fields that
 /// replay does not expose, including timestamps and nested tool data.
-fn copy_source(root: str, id: str, new_id: str) -> (Vec<str>, Vec<Frame>)
+fn SessionCopy.begin(root: str, id: str, new_id: str) -> SessionCopy
     needs { std.sys.Fs }
     fails { CopyError, BadLine, std.sys.IoError, std.Malformed, std.json.Bad }
 {
@@ -30,8 +44,12 @@ fn copy_source(root: str, id: str, new_id: str) -> (Vec<str>, Vec<Frame>)
     let lines = std.text.lines(text)
     // Resume tolerates missing optional data. Publishing a new log also
     // requires every source line to be a complete, valid JSON object.
-    for line in lines.view_of() {
+    // Blank lines are ignored by replay but still count in error locations.
+    let rows = Vec.new<u64>()
+    for i in 0..lines.len() {
+        let line = lines[i]
         if line.is_empty() { continue }
+        rows.push(i)
         let json = std.json.Cursor.new(line)
         let keys = std.BTreeSet.new<str>()
         while json.next_field()? is .Some(field) {
@@ -44,7 +62,15 @@ fn copy_source(root: str, id: str, new_id: str) -> (Vec<str>, Vec<Frame>)
     for i in 1..frames.len() {
         if frames[i].seq != i + 1 || frames[i].kind != "item" { fail BadLine { line: i + 1 } }
     }
-    return (lines, frames)
+    let dir = "${root}/${COPY_PREFIX}${new_id}"
+    std.sys.Fs.create_dir(dir)?
+    errdefer { std.sys.Fs.remove_tree(dir) ?? () }
+    let header = reissue(lines[rows[0]], "id", std.json.encode(new_id))?
+    append_line("${dir}/log.jsonl", header)?
+    return SessionCopy {
+        source: src, destination: dst, log: Log { dir: dir, seq: 1 },
+        frames: frames, lines: lines, rows: rows,
+    }
 }
 
 /// Reissue one top-level value, preserving the timestamps and nested data
@@ -82,9 +108,24 @@ fn copy_images(src: str, dst: str, line: str) needs { std.sys.Fs } fails { std.s
     }
 }
 
-fn verify_copy(dir: str, count: u64, workspace: str) needs { std.sys.Fs } fails { CopyError, BadLine, std.sys.IoError, std.Malformed } {
-    let verified = replay("${dir}/log.jsonl")?
-    if verified.len() != count || verified[0].workspace != workspace {
+fn SessionCopy.append(mut c: SessionCopy, i: u64) needs { std.sys.Fs } fails { std.sys.IoError, std.json.Bad, CopyError } {
+    let line = c.lines[c.rows[i]]
+    if c.frames[i].item_type == "user" { copy_images(c.source, c.log.dir, line)? }
+    let next = c.log.seq + 1
+    // An intact prefix keeps the original sealed bytes.
+    let out = if c.frames[i].seq == next { "${line}\n" } else { reissue(line, "seq", "${next}")? }
+    append_line("${c.log.dir}/log.jsonl", out)?
+    c.log.seq = next
+}
+
+fn SessionCopy.discard(c: SessionCopy) needs { std.sys.Fs } {
+    std.sys.Fs.remove_tree(c.log.dir) ?? ()
+}
+
+fn SessionCopy.publish(c: SessionCopy) needs { std.sys.Fs } fails { CopyError, BadLine, std.sys.IoError, std.Malformed } {
+    let verified = replay("${c.log.dir}/log.jsonl")?
+    if verified.len() != c.log.seq_now() || verified[0].workspace != c.frames[0].workspace {
         fail CopyError { why: "could not verify the new session" }
     }
+    std.sys.Fs.rename(c.log.dir, c.destination)?
 }

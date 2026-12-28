@@ -5,7 +5,7 @@ pub struct BadArgs {
     pub why: str,
 }
 
-/// Parsed argv: mode is "ask" | "resume" | "list".
+/// Parsed command and its mode-specific arguments.
 pub struct Args {
     pub mode: str,
     pub id: str = "",
@@ -247,7 +247,7 @@ pub fn recent_sessions(home: str) -> Vec<SessionInfo> needs { std.sys.Fs } fails
     let out = Vec.new<SessionInfo>()
     if !std.sys.Fs.exists(root)? { return out }
     for e in std.sys.Fs.list(root)? {
-        if e.name.starts_with(".fork-") { continue }
+        if e.name.starts_with(session.COPY_PREFIX) { continue }
         match e.kind {
             .Dir => (),
             _ => continue,

@@ -93,7 +93,7 @@ test "fork: default keeps the whole log, including a trailing title and checkpoi
             std.sys.Stdio.Capture.stdout_text()?
         }
         // Another in-progress copy must stay out of the session list.
-        let _ = open_log(home, ".fork-staging", "/ws")?
+        let _ = open_log(home, "${session.COPY_PREFIX}staging", "/ws")?
         let entries = sessions_in_workspace(home, "/ws")?
         assert entries.len() == 2
         let id = if entries[0].id == "src" { entries[1].id } else { entries[0].id }
