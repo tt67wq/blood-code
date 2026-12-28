@@ -120,12 +120,12 @@ bug（closed）：ISSUE-2 resume 回放历史时 Markdown 渲染丢失（T-45 �
       参考 fx：`src/core/session/prompt_suggestion.zig`、`app_session_runtime.zig`（maybeStart/pollPromptSuggestion）、
       `input/editor_state.zig`（suggestionText）、`app_input_runtime.zig`（acceptPromptSuggestion）。
 
-VT 外观升级（外貌协会全量；T-56..T-60 串行施工）：
+VT 外观升级（外貌协会全量；T-56..T-60 全部完成）：
 - T-56 Markdown ✅（393 测试绿）
 - T-57 静态 chrome ✅（fec51fc）：256 色语义板、两行 dim header、状态行 `ctx ▰▰▱▱▱ 3.4k/128k (3%) · compact@128k`+阈值色、`📎 #N` 图片徽标、回合前空行+实时 `blood-code:` 前缀、`❯` 提示符+空输入 placeholder、`↻/⚠` 系统行、工具卡自适应宽 40..72+状态色；406 测试绿 + pyte PTY 复核
 - T-58 留白 ✅（a054243）：所有输出左右各 2 列 gutter + ANSI 感知软件折行（SGR 断行重开、OSC8 跨行、CJK 不劈半）；prompt/placeholder 几何按 usable=cols-4；418 测试绿 + pyte PTY 复核（长段 3 物理行全部缩进、右缘留白）
 - T-59 动态反馈 ✅（bbb0873）：`⋯ thinking` 标签 + 最多 3 行斜体预览 + `… 已折叠 N 行思考`；等待期 spinner（braille 帧 120ms + `0.4s` 计时，并入键盘泵，首输出前/回合尾原子停+清行）；425 测试绿 + pyte PTY 复核
-- T-60 NO_COLOR 纯文本 + OSC 11 主题探测（浅/深色板）
+- T-60 NO_COLOR + 主题探测 ✅（eb9122d）：`vt.Theme` dark/light/plain 贯穿 status/事件卡/prefill/markdown/prompt/thinking/spinner；优先级 NO_COLOR > BLOOD_CODE_THEME > COLORFGBG > 默认 dark；raw 首绘前 OSC 11 探测（150ms 上限，回复字节剥离回填键入）；433 测试绿 + pyte PTY 复核（dark / NO_COLOR 零 SGR / 模拟浅底回复切 light）
 - T-61 hotfix ✅（用户报 panic `18f55b2e256e77a8`）：markdown `highlight()` 非 ASCII 兜底按整 UTF-8 字符推进（CJK/emoji 围栏不再 utf8_boundary），396 测试绿
 
 活页（未做）：
