@@ -187,3 +187,27 @@ test "dispatch t24: run_command with quiet token runs to completion unchanged" {
         assert out.contains("\"exit_code\":0")
     }
 }
+
+test "read_file preserves a complete final UTF-8 character without a newline" {
+    provide { std.sim.SimDisk(), std.sys.SimFs } {
+        let args = std.json.decode<std.json.Value>("{\"path\":\"/sample\"}")?
+        for s in ["café", "中文", "ok🙂"] {
+            std.sys.write_text("/sample", s)?
+            assert field_str(result_json(read_file(args)?)?, "content")? == s
+        }
+    }
+}
+
+test "read_file drops only the code point crossing the byte limit" {
+    let bytes = std.bytes.of_str("a中🙂x")
+    assert utf8_prefix(bytes.view_of(), 2)? == "a"
+    assert utf8_prefix(bytes.view_of(), 4)? == "a中"
+    assert utf8_prefix(bytes.view_of(), 7)? == "a中"
+    assert utf8_prefix(bytes.view_of(), 8)? == "a中🙂"
+}
+
+test "read_file still rejects malformed UTF-8 at EOF" {
+    let broken = [97u8, 0xE4u8, 0xB8u8]
+    let text: Option<str> = try utf8_prefix(broken[..], broken.len())
+    assert text is .None
+}

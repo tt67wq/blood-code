@@ -102,17 +102,7 @@ fn read_file(args: std.json.Value) -> str needs { std.sys.Fs } fails { ToolError
 /// Decode xs[0..end] as UTF-8, dropping an incomplete trailing character
 /// (a mid-cut code point at the 1 MiB boundary).
 fn utf8_prefix(xs: [u8], end: u64) -> str fails { std.Malformed } {
-    let cut = end
-    while cut > 0u64 && (xs[cut - 1u64] & 0xC0u8) == 0x80u8 {
-        cut -= 1u64
-    }
-    if cut > 0u64 {
-        let lead = xs[cut - 1u64]
-        let need: u64 = if lead >= 0xF0u8 { 4u64 } else if lead >= 0xE0u8 { 3u64 } else if lead >= 0xC0u8 { 2u64 } else { 1u64 }
-        if end - (cut - 1u64) < need {
-            cut -= 1u64
-        }
-    }
+    let cut = if end < xs.len() { std.bytes.utf8_rewind_incomplete(xs, end) } else { end }
     return std.text.from_utf8_slice(xs[0u64..cut])?
 }
 
