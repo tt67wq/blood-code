@@ -1933,6 +1933,19 @@ test "vt t47 wiring: /rename sets title, calls rename executor and writes OSC 2"
         assert after.len() == before.len() + 1
         assert after[after.len() - 1].item_type == "title"
         assert after[after.len() - 1].text == "我的 会话"
+        // /new 清空 OSC 2，不再调用 rex。
+        t.home = td.join("home")?
+        let _ = dispatch_slash(slash_req("/new"), mut t, mut messages, 128_000, mut ctx)?
+        assert ctx.title.is_empty() && t.title.is_empty()
+        assert std.sys.Stdio.Capture.stdout_text()?.ends_with(vt.title_clear_seq())
+        cmds.clear()
+        let _ = std.sync.Channel.drain(spy_ch, mut cmds)
+        let after_new = std.sys.Stdio.Capture.stdout_text()?
+        std.sys.Stdio.Capture.set_tty(false)
+        ctx.title = "旧标题"
+        let _ = dispatch_slash(slash_req("/new"), mut t, mut messages, 128_000, mut ctx)?
+        assert std.sys.Stdio.Capture.stdout_text()? == after_new
+        for cmd in cmds.view_of() { assert cmd.program != "rex" }
     }
     }
 }
@@ -2587,6 +2600,7 @@ test "vt t49 slash: /resume <n> switches in-process; old log untouched, new log 
             let t = Turn { msg: "", settings: settings, home: home.clone(), id: "t49-cur", dir: cur_dir, log: cur_log }
             let messages = slash_messages()
             let ctx = VtContext { last_prompt_tokens: 999, last_reply: "旧回复", title: "旧标题" }
+            std.sys.Stdio.Capture.set_tty(true)
             ctx.pending_images.push("images/1.png")
             provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("PWD", "/work/dir"), ("HOME", home.clone())])?) } {
                 let out = dispatch_slash(slash_req("/resume 1"), mut t, mut messages, 128_000, mut ctx)?
@@ -2605,6 +2619,7 @@ test "vt t49 slash: /resume <n> switches in-process; old log untouched, new log 
                 assert ctx.last_prompt_tokens == 0
                 assert ctx.last_reply == ""
                 assert ctx.title == ""
+                assert std.sys.Stdio.Capture.stdout_text()? == vt.title_clear_seq()
                 assert ctx.pending_images.len() == 0
                 // 旧会话（切换目标）日志只读不动；原当前会话日志也不动
                 let old_after = session.replay("${old_dir}/log.jsonl")?
@@ -2635,11 +2650,13 @@ test "t65: /resume restores the target session's persisted title" {
             let t = Turn { msg: "", settings: settings, home: home.clone(), id: "t65-cur", dir: cur_dir, log: cur_log, title: "旧进程标题" }
             let messages = slash_messages()
             let ctx = VtContext { title: "旧进程标题" }
+            std.sys.Stdio.Capture.set_tty(true)
             provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("PWD", "/work/dir"), ("HOME", home.clone())])?) } {
                 let out = dispatch_slash(slash_req("/resume t65-old"), mut t, mut messages, 128_000, mut ctx)?
                 assert slash_text(out).contains("resumed t65-old")
                 assert t.title == "手动标题"
                 assert ctx.title == "手动标题"
+                assert std.sys.Stdio.Capture.stdout_text()? == vt.title_seq("手动标题")
             }
         }
     }

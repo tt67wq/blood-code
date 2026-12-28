@@ -1107,8 +1107,12 @@ fn resume_into(id: str, mut t: Turn, mut messages: Vec<gateway.ChatMessage>, mut
     ctx.last_prompt_tokens = 0
     ctx.last_reply = ""
     ctx.pending_images.clear()
-    ctx.title = ""
-    if !stored_title.is_empty() { set_session_title(stored_title, mut ctx) }
+    if stored_title.is_empty() {
+        if !ctx.title.is_empty() { title_clear() }
+        ctx.title = ""
+    } else {
+        set_session_title(stored_title, mut ctx)
+    }
     ctx.resume_pick = .None
     out.line("resumed ${id} (${messages.len()} messages)")
 }
@@ -1270,6 +1274,7 @@ pub fn dispatch_slash(s: Slash, mut t: Turn, mut messages: Vec<gateway.ChatMessa
             t.history.clear()
             // T-65: new session has no persisted title yet (auto-title next turn)
             t.title = ""
+            if !ctx.title.is_empty() { title_clear() }
             ctx.title = ""
             // T-38: 新会话无实测计数
             ctx.last_prompt_tokens = 0
