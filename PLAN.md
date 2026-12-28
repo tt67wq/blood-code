@@ -75,6 +75,7 @@ T-31..T-45（全绿，当前 278）：
 - T-40 退出打 `Continue session with: blood-code --resume <id>`；T-41 输入历史 Up/Down（raw）；T-43 Cmd+V/`/paste` 图片粘贴（multipart image_url + session images + resume 还原）；T-45（T-44+ISSUE-2）user cyan / assistant dim 前缀 + resume prefill 走 MarkdownStream
 - T-47 `/rename <title>` + 首条有效 user 回合自动命名（首行/≤8 词/≤240B UTF-8 截断）+ `$REX_BLOCK` 非空才 `rex session rename` + OSC 2 终端标题（退出清空），307 测试绿
 - T-46 rex 状态上报（OSC 7501：working/done/error/idle + 退出 clear，仅 tty；`vt/program_status.blood` Reporter 去重）；rex `program_status` 实测识别 app=blood-code
+- T-48 图片路径提升（提交时文本里的图片路径 token → 附件 + 文本替换 `[image #N]`；`/image <path>` / `/img`；已知 slash 命令优先）；rex Cmd+V 的 rex-clipboard-*.png 路径走此路径；320 测试绿
 收官门（未过）：双版本跑同一任务集，行为一致后 Blood 版转正。
 wave-2 候选（自用撞到再做）：blobs 外置、二进制回放缓存、JSONL 治理、
 fx 31% 比例压缩策略对齐、网关 /models 能力查询。
@@ -100,7 +101,6 @@ bug（closed）：ISSUE-2 resume 回放历史时 Markdown 渲染丢失（T-45 �
 - `rex window ls --json` 字段是 `label`；skill 发现只认 4 根（.claude/.agents skills）
 
 功能 plan（待排期）：
-- T-48 图片路径提升：提交时文本里的图片文件路径 token（.png/.jpg/.jpeg/.gif/.webp，可带 @ 前缀/引号/句尾标点）→ 抽成附件（拷贝/记入 images/<n>.png）并把文本原地替换成 `[image #N]` 占位；`/image <path>` 命令挂单图；无图/非图/不存在保持原文本；rex Cmd+V 的 rex-clipboard-*.png 路径走此路径
 
 活页（未做）：
 - [ ] 双版本同任务集对照 → 转正（M5 收官门）
