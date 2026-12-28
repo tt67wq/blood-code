@@ -120,6 +120,8 @@ bug（closed）：ISSUE-2 resume 回放历史时 Markdown 渲染丢失（T-45 �
       参考 fx：`src/core/session/prompt_suggestion.zig`、`app_session_runtime.zig`（maybeStart/pollPromptSuggestion）、
       `input/editor_state.zig`（suggestionText）、`app_input_runtime.zig`（acceptPromptSuggestion）。
 
+- [ ] T-64 用户消息一眼定位（排队，依赖 T-63；同 worker fx2）：① 用户消息每物理行左侧 cyan 色条 `▌` + 反色 ` you #N ` 徽标（多行/折行续行都有条）；③ 编号从 1 递增、resume 续号；② 首行发 OSC 133 A/B（BEL）让 Rex/Ghostty `client.prompt.next/previous` 在自己的消息间跳（不发 1337 SetMark）；plain 零 SGR 保留结构字符与 OSC 133
+
 VT 外观升级（外貌协会全量；T-56..T-60 全部完成）：
 - T-56 Markdown ✅（393 测试绿）
 - T-57 静态 chrome ✅（fec51fc）：256 色语义板、两行 dim header、状态行 `ctx ▰▰▱▱▱ 3.4k/128k (3%) · compact@128k`+阈值色、`📎 #N` 图片徽标、回合前空行+实时 `blood-code:` 前缀、`❯` 提示符+空输入 placeholder、`↻/⚠` 系统行、工具卡自适应宽 40..72+状态色；406 测试绿 + pyte PTY 复核
