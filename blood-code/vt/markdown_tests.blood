@@ -28,7 +28,7 @@ fn flush_text(mut s: MarkdownStream) -> str {
 }
 
 test "markdown: splits **bold** across chunks and commits only on newline" {
-    let s = MarkdownStream.new()
+    let s = MarkdownStream.new(move Theme.dark())
     assert feed_text(mut s, "**bo") == ""
     assert feed_text(mut s, "ld**") == ""
     let got = s.feed("\n")
@@ -39,7 +39,7 @@ test "markdown: splits **bold** across chunks and commits only on newline" {
 }
 
 test "markdown: heading tiers H1 underline blue, H2 blue, H3+ bold only" {
-    let s = MarkdownStream.new()
+    let s = MarkdownStream.new(move Theme.dark())
     assert feed_text(mut s, "# 一级标题\n") == "\u{1b}[1;4;38;5;75m一级标题\u{1b}[0m\n"
     assert feed_text(mut s, "## 二级\n") == "\u{1b}[1;38;5;75m二级\u{1b}[0m\n"
     assert feed_text(mut s, "### 三级\n") == "\u{1b}[1m三级\u{1b}[0m\n"
@@ -50,7 +50,7 @@ test "markdown: heading tiers H1 underline blue, H2 blue, H3+ bold only" {
 }
 
 test "markdown: inline code renders with background" {
-    let s = MarkdownStream.new()
+    let s = MarkdownStream.new(move Theme.dark())
     assert feed_text(mut s, "用 `codemode` 跑\n") == "用 \u{1b}[38;5;252;48;5;238mcodemode\u{1b}[0m 跑\n"
     // 未闭合反引号原样保留
     assert feed_text(mut s, "a `b\n") == "a `b\n"
@@ -59,7 +59,7 @@ test "markdown: inline code renders with background" {
 }
 
 test "markdown: links render as OSC 8 hyperlinks" {
-    let s = MarkdownStream.new()
+    let s = MarkdownStream.new(move Theme.dark())
     assert feed_text(mut s, "见 [文档](https://example.com/a) 完\n") == "见 \u{1b}]8;;https://example.com/a\u{1b}\\\u{1b}[4;38;5;75m文档\u{1b}[0m\u{1b}]8;;\u{1b}\\ 完\n"
     // 非链接方括号原样
     assert feed_text(mut s, "数组 [0] 不变\n") == "数组 [0] 不变\n"
@@ -68,7 +68,7 @@ test "markdown: links render as OSC 8 hyperlinks" {
 }
 
 test "markdown: italic single star and ** precedence" {
-    let s = MarkdownStream.new()
+    let s = MarkdownStream.new(move Theme.dark())
     assert feed_text(mut s, "这是 *斜体* 字\n") == "这是 \u{1b}[3m斜体\u{1b}[0m 字\n"
     assert feed_text(mut s, "**粗** 和 *斜*\n") == "\u{1b}[1m粗\u{1b}[0m 和 \u{1b}[3m斜\u{1b}[0m\n"
     // 落单星号原样
@@ -77,7 +77,7 @@ test "markdown: italic single star and ** precedence" {
 }
 
 test "markdown: unordered and ordered lists with indent preserved" {
-    let s = MarkdownStream.new()
+    let s = MarkdownStream.new(move Theme.dark())
     assert feed_text(mut s, "- 苹果\n") == "\u{1b}[38;5;75m•\u{1b}[0m 苹果\n"
     assert feed_text(mut s, "* 星号项\n") == "\u{1b}[38;5;75m•\u{1b}[0m 星号项\n"
     assert feed_text(mut s, "+ 加号项\n") == "\u{1b}[38;5;75m•\u{1b}[0m 加号项\n"
@@ -91,14 +91,14 @@ test "markdown: unordered and ordered lists with indent preserved" {
 }
 
 test "markdown: blockquote renders dim bar prefix" {
-    let s = MarkdownStream.new()
+    let s = MarkdownStream.new(move Theme.dark())
     assert feed_text(mut s, "> 引用 *斜*\n") == "\u{1b}[38;5;245m│\u{1b}[0m 引用 \u{1b}[3m斜\u{1b}[0m\n"
     // > 后无空格也认
     assert feed_text(mut s, ">紧跟\n") == "\u{1b}[38;5;245m│\u{1b}[0m 紧跟\n"
 }
 
 test "markdown: horizontal rule renders 24 dim dashes" {
-    let s = MarkdownStream.new()
+    let s = MarkdownStream.new(move Theme.dark())
     let hr = "\u{1b}[38;5;240m${std.text.repeat("─", 24)}\u{1b}[0m\n"
     assert feed_text(mut s, "---\n") == hr
     assert feed_text(mut s, " *** \n") == hr
@@ -109,7 +109,7 @@ test "markdown: horizontal rule renders 24 dim dashes" {
 }
 
 test "markdown: code fence renders card head, bars and foot" {
-    let s = MarkdownStream.new()
+    let s = MarkdownStream.new(move Theme.dark())
     // 围栏定界符被 chunk 切开：行未结束前不出任何输出
     assert feed_text(mut s, "``") == ""
     assert feed_text(mut s, "`lua\n") == "\u{1b}[38;5;245m╭─ lua ${std.text.repeat("─", 17)}\u{1b}[0m\n"
@@ -124,7 +124,7 @@ test "markdown: code fence renders card head, bars and foot" {
 }
 
 test "markdown: fence body highlights comments strings numbers keywords" {
-    let s = MarkdownStream.new()
+    let s = MarkdownStream.new(move Theme.dark())
     let bar = "\u{1b}[38;5;245m│\u{1b}[0m "
     assert feed_text(mut s, "```rust\n") == "\u{1b}[38;5;245m╭─ rust ${std.text.repeat("─", 16)}\u{1b}[0m\n"
     // 关键字 + 数字 + // 注释到行尾
@@ -139,7 +139,7 @@ test "markdown: fence body highlights comments strings numbers keywords" {
 }
 
 test "markdown: unclosed fence flush emits residual card line and resets fence" {
-    let s = MarkdownStream.new()
+    let s = MarkdownStream.new(move Theme.dark())
     assert feed_text(mut s, "```\n") == "\u{1b}[38;5;245m╭─ code ${std.text.repeat("─", 16)}\u{1b}[0m\n"
     assert feed_text(mut s, "line one\nline two") == "\u{1b}[38;5;245m│\u{1b}[0m line one\n"
     // 残余无换行行在 flush 时按围栏行提交（不补尾行）
@@ -151,21 +151,21 @@ test "markdown: unclosed fence flush emits residual card line and resets fence" 
 }
 
 test "markdown: non-markdown lines pass through verbatim" {
-    let s = MarkdownStream.new()
+    let s = MarkdownStream.new(move Theme.dark())
     assert feed_text(mut s, "普通行\n") == "普通行\n"
     assert feed_text(mut s, "\n") == "\n"
     assert feed_text(mut s, "  缩进正文\n") == "  缩进正文\n"
 }
 
 test "markdown: flush commits leftover line without trailing newline" {
-    let s = MarkdownStream.new()
+    let s = MarkdownStream.new(move Theme.dark())
     assert feed_text(mut s, "最终回答") == ""
     assert flush_text(mut s) == "最终回答\n"
     assert flush_text(mut s) == ""
 }
 
 test "markdown: accumulates partial lines across feeds and emits on newline" {
-    let s = MarkdownStream.new()
+    let s = MarkdownStream.new(move Theme.dark())
     assert feed_text(mut s, "你") == ""
     assert feed_text(mut s, "好\n世界") == "你好\n"
     assert feed_text(mut s, "\n") == "世界\n"
@@ -173,7 +173,7 @@ test "markdown: accumulates partial lines across feeds and emits on newline" {
 }
 
 test "markdown: table renders box drawing with CJK widths" {
-    let s = MarkdownStream.new()
+    let s = MarkdownStream.new(move Theme.dark())
     // 整表缓冲：表头/分隔/数据行都不立即输出
     assert feed_text(mut s, "| 名字 | n | x |\n") == ""
     assert feed_text(mut s, "| :-- | --: | :-: |\n") == ""
@@ -188,7 +188,7 @@ test "markdown: table renders box drawing with CJK widths" {
 }
 
 test "markdown: table alignment left right center" {
-    let s = MarkdownStream.new()
+    let s = MarkdownStream.new(move Theme.dark())
     assert feed_text(mut s, "| a | b | c |\n| :-- | --: | :-: |\n| 1 | 22 | 333 |\n") == ""
     let want = "┌─────┬─────┬─────┐\n"
     want.push("│ a   │   b │  c  │\n")
@@ -199,7 +199,7 @@ test "markdown: table alignment left right center" {
 }
 
 test "markdown: table flush emits; bad tables fall back to plain lines" {
-    let s = MarkdownStream.new()
+    let s = MarkdownStream.new(move Theme.dark())
     // 只有表头+分隔行：flush 出框（无数据行）
     assert feed_text(mut s, "| a | b |\n| --- | --- |\n") == ""
     let want = "┌─────┬─────┐\n│ a   │ b   │\n├─────┼─────┤\n└─────┴─────┘\n"
@@ -213,7 +213,7 @@ test "markdown: table flush emits; bad tables fall back to plain lines" {
 }
 
 test "markdown: full streamed document renders each construct in order" {
-    let s = MarkdownStream.new()
+    let s = MarkdownStream.new(move Theme.dark())
     let out = ""
     out.push(feed_text(mut s, "# 标题\n\n"))
     out.push(feed_text(mut s, "正文 **粗** 与 `c` 和 *斜* 与 [链接](http://x/y)\n"))
@@ -235,7 +235,7 @@ test "markdown: full streamed document renders each construct in order" {
 // ---- T-61: 围栏高亮非 ASCII 兜底不切 UTF-8 字符（utf8_boundary 回归） ----
 
 test "markdown: fence CJK lines highlight without utf8 trap" {
-    let s = MarkdownStream.new()
+    let s = MarkdownStream.new(move Theme.dark())
     let bar = "\u{1b}[38;5;245m│\u{1b}[0m "
     // 无语言名围栏
     assert feed_text(mut s, "```\n") == "\u{1b}[38;5;245m╭─ code ${std.text.repeat("─", 16)}\u{1b}[0m\n"
@@ -252,7 +252,7 @@ test "markdown: fence CJK lines highlight without utf8 trap" {
 }
 
 test "markdown: fence emoji and CJK adjacent to ASCII stay intact" {
-    let s = MarkdownStream.new()
+    let s = MarkdownStream.new(move Theme.dark())
     let bar = "\u{1b}[38;5;245m│\u{1b}[0m "
     assert feed_text(mut s, "```\n") == "\u{1b}[38;5;245m╭─ code ${std.text.repeat("─", 16)}\u{1b}[0m\n"
     // 4 字节 emoji 整字符原样
@@ -267,7 +267,7 @@ test "markdown: fence emoji and CJK adjacent to ASCII stay intact" {
 }
 
 test "markdown: non-fence CJK and emoji lines render without trap" {
-    let s = MarkdownStream.new()
+    let s = MarkdownStream.new(move Theme.dark())
     assert feed_text(mut s, "# 中文 🎉\n") == "\u{1b}[1;4;38;5;75m中文 🎉\u{1b}[0m\n"
     assert feed_text(mut s, "- 中文项\n") == "\u{1b}[38;5;75m•\u{1b}[0m 中文项\n"
     // CJK 表格（列宽按显示宽度）

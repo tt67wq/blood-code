@@ -4,21 +4,7 @@ namespace vt
 // 显示层状态机：按行缓冲、跨 chunk 保持围栏/表格状态；不触碰 session/messages
 // （喂模型的 final_text 原文不变）。所有输出行以 \n 结尾、err=false。
 
-/// ANSI 样式常量（256 色，值锁定便于断言）
-// RESET 复用 vt/main.blood 的 RESET 常量（同 namespace 共享）
-const MD_DIM: str = "\u{1b}[38;5;245m"
-const MD_BOLD: str = "\u{1b}[1m"
-const MD_ITALIC: str = "\u{1b}[3m"
-const H1_STYLE: str = "\u{1b}[1;4;38;5;75m"
-const H2_STYLE: str = "\u{1b}[1;38;5;75m"
-const ACCENT: str = "\u{1b}[38;5;75m"
-const HR_STYLE: str = "\u{1b}[38;5;240m"
-const CODE_STYLE: str = "\u{1b}[38;5;252;48;5;238m"
-const LINK_STYLE: str = "\u{1b}[4;38;5;75m"
-const HL_COMMENT: str = "\u{1b}[38;5;242m"
-const HL_STRING: str = "\u{1b}[38;5;179m"
-const HL_NUMBER: str = "\u{1b}[38;5;75m"
-const HL_KEYWORD: str = "\u{1b}[1;38;5;75m"
+/// T-60: 样式走 Theme（dark 构造锁定 T-56 原值；plain 全空）。
 /// 围栏头/分隔线可见宽（列）
 const MD_WIDTH: u64 = 24
 /// 常见关键字固定集合（空格分隔，整词匹配）
@@ -32,10 +18,12 @@ pub struct MarkdownStream {
     in_fence: bool,
     /// 表格缓冲（首行必为候选表头，第二行须为分隔行才成表）
     table_rows: Vec<str>,
+    /// T-60: 渲染主题
+    theme: Theme,
 }
 
-pub fn MarkdownStream.new() -> MarkdownStream {
-    return MarkdownStream { pending: "", in_fence: false, table_rows: Vec.new<str>() }
+pub fn MarkdownStream.new(move th: Theme) -> MarkdownStream {
+    return MarkdownStream { pending: "", in_fence: false, table_rows: Vec.new<str>(), theme: th }
 }
 
 /// 把 Delta 增量喂进状态机，返回可立即输出的行（只含已完整结束的行：
@@ -82,7 +70,7 @@ fn render_line(mut s: MarkdownStream, line: str, mut out: Vec<Line>) {
         if s.in_fence {
             // 闭围栏 → 卡片尾行
             s.in_fence = false
-            out.push(Line { text: "${MD_DIM}╰${std.text.repeat("─", MD_WIDTH - 1)}${RESET}\n", err: false })
+            out.push(Line { text: "${s.theme.dim}╰${std.text.repeat("─", MD_WIDTH - 1)}${s.theme.reset}\n", err: false })
         } else {
             // 开围栏 → 卡片头行（信息串 trim，空则 code；可见宽 MD_WIDTH 列）
             s.in_fence = true
@@ -90,13 +78,13 @@ fn render_line(mut s: MarkdownStream, line: str, mut out: Vec<Line>) {
             let lang = if info.is_empty() { "code" } else { info }
             let head = "╭─ ${lang} "
             let fill = MD_WIDTH - std.text.str_width(head)
-            out.push(Line { text: "${MD_DIM}${head}${std.text.repeat("─", fill)}${RESET}\n", err: false })
+            out.push(Line { text: "${s.theme.dim}${head}${std.text.repeat("─", fill)}${s.theme.reset}\n", err: false })
         }
         return
     }
     if s.in_fence {
         // 围栏内不做行内 markdown 解析，只做最简语法高亮
-        out.push(Line { text: "${MD_DIM}│${RESET} ${highlight(line)}\n", err: false })
+        out.push(Line { text: "${s.theme.dim}│${s.theme.reset} ${highlight(line, s.theme)}\n", err: false })
         return
     }
     if line.starts_with("|") {
@@ -105,7 +93,7 @@ fn render_line(mut s: MarkdownStream, line: str, mut out: Vec<Line>) {
         return
     }
     table_end(mut s, mut out)
-    let basic = render_basic(line)
+    let basic = render_basic(line, s.theme)
     match basic {
         .Some(text) => {
             out.push(Line { text: "${text}\n", err: false })
@@ -113,12 +101,12 @@ fn render_line(mut s: MarkdownStream, line: str, mut out: Vec<Line>) {
         },
         .None => (),
     }
-    let rendered = render_inline(line)
+    let rendered = render_inline(line, s.theme)
     out.push(Line { text: "${rendered}\n", err: false })
 }
 
 /// 块级构造：分隔线 / 标题分级 / 无序·有序列表 / 引用；非块级返回 .None。
-fn render_basic(line: str) -> Option<str> {
+fn render_basic(line: str, th: Theme) -> Option<str> {
     let t = line.trim()
     // 分隔线：3+ 同字符（- * _），行内只有它
     if t.len() >= 3 {
@@ -128,7 +116,7 @@ fn render_basic(line: str) -> Option<str> {
             for b in std.bytes.of_str(t).view_of() {
                 if b != c { all = false }
             }
-            if all { return .Some("${HR_STYLE}${std.text.repeat("─", MD_WIDTH)}${RESET}") }
+            if all { return .Some("${th.hr}${std.text.repeat("─", MD_WIDTH)}${th.reset}") }
         }
     }
     // 标题分级：# → H1，## → H2，3+ → 加粗；# 后必须有空格
@@ -138,8 +126,8 @@ fn render_basic(line: str) -> Option<str> {
         k += 1
     }
     if k > 0 && k < n && line.byte(k) == 32 {
-        let style = if k == 1 { H1_STYLE } else if k == 2 { H2_STYLE } else { MD_BOLD }
-        return .Some("${style}${line[k + 1 .. n]}${RESET}")
+        let style = if k == 1 { th.h1 } else if k == 2 { th.h2 } else { th.bold }
+        return .Some("${style}${line[k + 1 .. n]}${th.reset}")
     }
     // 前导空格缩进原样保留
     let j = 0
@@ -152,7 +140,7 @@ fn render_basic(line: str) -> Option<str> {
     if rest.len() >= 2 && rest.byte(1) == 32 {
         let b = rest.byte(0)
         if b == 45 || b == 42 || b == 43 {
-            return .Some("${indent}${ACCENT}•${RESET} ${render_inline(rest[2..rest.len()])}")
+            return .Some("${indent}${th.bullet}•${th.reset} ${render_inline(rest[2..rest.len()], th)}")
         }
     }
     // 有序列表：数字 + ". "，数字加粗
@@ -161,21 +149,21 @@ fn render_basic(line: str) -> Option<str> {
         d += 1
     }
     if d > 0 && d + 1 < rest.len() && rest.byte(d) == 46 && rest.byte(d + 1) == 32 {
-        return .Some("${indent}${MD_BOLD}${rest[0..d]}.${RESET} ${render_inline(rest[d + 2 .. rest.len()])}")
+        return .Some("${indent}${th.bold}${rest[0..d]}.${th.reset} ${render_inline(rest[d + 2 .. rest.len()], th)}")
     }
     // 引用块：> / > 后直接跟内容
     if rest.starts_with("> ") {
-        return .Some("${MD_DIM}│${RESET} ${render_inline(rest[2..rest.len()])}")
+        return .Some("${th.dim}│${th.reset} ${render_inline(rest[2..rest.len()], th)}")
     }
     if rest.starts_with(">") {
-        return .Some("${MD_DIM}│${RESET} ${render_inline(rest[1..rest.len()])}")
+        return .Some("${th.dim}│${th.reset} ${render_inline(rest[1..rest.len()], th)}")
     }
     return .None
 }
 
 /// 行内最小子集：**粗**、*斜体*、`code` 底色、[text](url) → OSC8 超链接。
 /// 只对完整行解析；未闭合标记原样保留。
-fn render_inline(line: str) -> str {
+fn render_inline(line: str, th: Theme) -> str {
     let out = ""
     let n = line.len()
     loop (i: u64 = 0, run: u64 = 0) {
@@ -190,9 +178,9 @@ fn render_inline(line: str) -> str {
             match close {
                 .Some(at) => {
                     if run < i { out.push(line[run..i]) }
-                    out.push(MD_BOLD)
+                    out.push(th.bold)
                     out.push(line[i + 2 .. at])
-                    out.push(RESET)
+                    out.push(th.reset)
                     continue(at + 2, at + 2)
                 },
                 .None => (),
@@ -203,9 +191,9 @@ fn render_inline(line: str) -> str {
             match close {
                 .Some(at) => {
                     if run < i { out.push(line[run..i]) }
-                    out.push(MD_ITALIC)
+                    out.push(th.italic)
                     out.push(line[i + 1 .. at])
-                    out.push(RESET)
+                    out.push(th.reset)
                     continue(at + 1, at + 1)
                 },
                 .None => (),
@@ -216,9 +204,9 @@ fn render_inline(line: str) -> str {
             match close {
                 .Some(at) => {
                     if run < i { out.push(line[run..i]) }
-                    out.push(CODE_STYLE)
+                    out.push(th.code)
                     out.push(line[i + 1 .. at])
-                    out.push(RESET)
+                    out.push(th.reset)
                     continue(at + 1, at + 1)
                 },
                 .None => (),
@@ -236,9 +224,9 @@ fn render_inline(line: str) -> str {
                                 out.push("\u{1b}]8;;")
                                 out.push(line[r + 2 .. p])
                                 out.push("\u{1b}\\")
-                                out.push(LINK_STYLE)
+                                out.push(th.link)
                                 out.push(line[i + 1 .. r])
-                                out.push(RESET)
+                                out.push(th.reset)
                                 out.push("\u{1b}]8;;\u{1b}\\")
                                 continue(p + 1, p + 1)
                             },
@@ -256,7 +244,7 @@ fn render_inline(line: str) -> str {
 
 /// 围栏内最简语法高亮：注释 / 字符串 / 数字 / 关键字整词；每 token 后 RESET，
 /// 其余字符原样（不吞字符）。
-fn highlight(line: str) -> str {
+fn highlight(line: str, th: Theme) -> str {
     let out = ""
     let n = line.len()
     loop (i: u64 = 0) {
@@ -264,7 +252,7 @@ fn highlight(line: str) -> str {
         let b = line.byte(i)
         // // 注释到行尾
         if b == 47 && i + 1 < n && line.byte(i + 1) == 47 {
-            out.push("${HL_COMMENT}${line[i..n]}${RESET}")
+            out.push("${th.hl_comment}${line[i..n]}${th.reset}")
             break
         }
         // 行首空白后的 # 注释到行尾
@@ -276,7 +264,7 @@ fn highlight(line: str) -> str {
                 k += 1
             }
             if ws {
-                out.push("${HL_COMMENT}${line[i..n]}${RESET}")
+                out.push("${th.hl_comment}${line[i..n]}${th.reset}")
                 break
             }
         }
@@ -285,7 +273,7 @@ fn highlight(line: str) -> str {
             let close = find_byte(line, i + 1, b)
             match close {
                 .Some(at) => {
-                    out.push("${HL_STRING}${line[i..at + 1]}${RESET}")
+                    out.push("${th.hl_string}${line[i..at + 1]}${th.reset}")
                     continue(at + 1)
                 },
                 .None => (),
@@ -297,7 +285,7 @@ fn highlight(line: str) -> str {
             while j < n && line.byte(j) >= 48 && line.byte(j) <= 57 {
                 j += 1
             }
-            out.push("${HL_NUMBER}${line[i..j]}${RESET}")
+            out.push("${th.hl_number}${line[i..j]}${th.reset}")
             continue(j)
         }
         // 标识符整词：命中关键字集合才染色
@@ -308,7 +296,7 @@ fn highlight(line: str) -> str {
             }
             let word = line[i..j]
             if is_keyword(word) {
-                out.push("${HL_KEYWORD}${word}${RESET}")
+                out.push("${th.accent}${word}${th.reset}")
             } else {
                 out.push(word)
             }
@@ -343,7 +331,7 @@ fn table_end(mut s: MarkdownStream, mut out: Vec<Line>) {
     if rows.len() < 2 || !is_table_sep(rows[1]) {
         for r in rows.view_of() {
             // 回退按普通行渲染（不走 render_line，避免 | 行再次入表格缓冲）
-            out.push(Line { text: "${render_inline(r)}\n", err: false })
+            out.push(Line { text: "${render_inline(r, s.theme)}\n", err: false })
         }
         return
     }
@@ -358,7 +346,7 @@ fn table_end(mut s: MarkdownStream, mut out: Vec<Line>) {
     if bad {
         for r in rows.view_of() {
             // 回退按普通行渲染（不走 render_line，避免 | 行再次入表格缓冲）
-            out.push(Line { text: "${render_inline(r)}\n", err: false })
+            out.push(Line { text: "${render_inline(r, s.theme)}\n", err: false })
         }
         return
     }

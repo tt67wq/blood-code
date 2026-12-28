@@ -57,7 +57,7 @@ test "vt wiring: cooked loop submits, ignores blanks, quits on q and EOF" {
         std.sys.Stdio.Capture.set_tty(true)
         std.sys.Stdio.Capture.feed_text("第一句\n\n  \nq\n")
         let got = Vec.new<str>()
-        let quit = cooked_loop({ text => got.push(text.clone()) })?
+        let quit = cooked_loop({ text => got.push(text.clone()) }, vt.Theme.dark())?
         assert quit == 0
         assert got.len() == 1
         assert got[0] == "第一句"
@@ -68,7 +68,7 @@ test "vt wiring: cooked loop submits, ignores blanks, quits on q and EOF" {
         std.sys.Stdio.Capture.set_tty(true)
         std.sys.Stdio.Capture.feed_text("句子\n")
         let got = Vec.new<str>()
-        let quit = cooked_loop({ text => got.push(text.clone()) })?
+        let quit = cooked_loop({ text => got.push(text.clone()) }, vt.Theme.dark())?
         assert quit == 0
         assert got.len() == 1
         assert got[0] == "句子"
@@ -80,7 +80,7 @@ test "vt wiring: cooked loop prints status line via on_turn callback face" {
         std.sys.Stdio.Capture.set_tty(true)
         std.sys.Stdio.Capture.feed_text("q\n")
         let got = Vec.new<str>()
-        let _ = cooked_loop({ text => got.push(text.clone()) })?
+        let _ = cooked_loop({ text => got.push(text.clone()) }, vt.Theme.dark())?
         assert got.is_empty()
     }
 }
@@ -174,7 +174,7 @@ test "vt t17 wiring: raw_loop hanzi backspace redraw leaves no space residue" {
         // 你好 + 1x\x7f + Enter → 提交「你」；再 q 退出
         std.sys.Stdio.Capture.feed_text("你好\x7f\rq\r")
         let got = Vec.new<str>()
-        let code = raw_loop({ text => got.push(text.clone()) }, 1_000_000)?
+        let code = raw_loop({ text => got.push(text.clone()) }, 1_000_000, vt.Theme.dark())?
         assert code == 0
         assert got.len() == 1
         assert got[0] == "你"
@@ -197,14 +197,14 @@ test "vt t17 wiring: raw_loop Ctrl+C idle quits, Ctrl+D empty quits, q classifie
         std.sys.Stdio.Capture.set_tty(true)
         std.sys.Stdio.Capture.feed_text("abc\x03")
         let got = Vec.new<str>()
-        assert raw_loop({ text => got.push(text.clone()) }, 1_000_000)? == 0
+        assert raw_loop({ text => got.push(text.clone()) }, 1_000_000, vt.Theme.dark())? == 0
         assert got.is_empty()
     }
     provide { std.sys.Stdio.Capture, std.os.Libc } {
         std.sys.Stdio.Capture.set_tty(true)
         std.sys.Stdio.Capture.feed_text("\x04")
         let got = Vec.new<str>()
-        assert raw_loop({ text => got.push(text.clone()) }, 1_000_000)? == 0
+        assert raw_loop({ text => got.push(text.clone()) }, 1_000_000, vt.Theme.dark())? == 0
         assert got.is_empty()
     }
 }
@@ -216,7 +216,7 @@ test "vt t17 wiring: raw_loop paste inserts, lone Esc clears on expiry" {
         // 注入时钟每读推进 30ms，下一次（空）读兑现 25ms 消歧 → Clear
         std.sys.Stdio.Capture.feed_text("\u{1b}[200~甲\n乙\u{1b}[201~\x1b")
         let got = Vec.new<str>()
-        assert raw_loop({ text => got.push(text.clone()) }, 1_000_000)? == 0
+        assert raw_loop({ text => got.push(text.clone()) }, 1_000_000, vt.Theme.dark())? == 0
         assert got.is_empty()
         let out = std.sys.Stdio.Capture.stdout_text()?
         assert out.contains("\r  \u{1b}[1;38;5;75m❯\u{1b}[0m 甲\u{1b}[K\n\r    乙\u{1b}[K")
@@ -232,7 +232,7 @@ test "vt t17 wiring: raw_loop arrows+backspace mid-caret submits surviving hanzi
         // 你好 → 左移一簇 → 退格删「你」→ Enter 提交「好」→ q 退出
         std.sys.Stdio.Capture.feed_text("你好\x1b[D\x7f\rq\r")
         let got = Vec.new<str>()
-        assert raw_loop({ text => got.push(text.clone()) }, 1_000_000)? == 0
+        assert raw_loop({ text => got.push(text.clone()) }, 1_000_000, vt.Theme.dark())? == 0
         assert got.len() == 1
         assert got[0] == "好"
         let out = std.sys.Stdio.Capture.stdout_text()?
@@ -1362,7 +1362,7 @@ test "vt t41 wiring: raw_loop Up refills last submit, Down walks back to empty" 
         // 末尾补 \n：Capture 单次 read 吞整段，q 的 Quit 在下一轮空读 EOF 前兑现。
         std.sys.Stdio.Capture.feed_text("one\rtwo\r\x1b[A\x1b[A\x1b[B\r\x1b[A\x1b[A\r\x1b[B\x1b[B\rq\r\n")
         let got = Vec.new<str>()
-        assert raw_loop({ text => got.push(text.clone()) }, 1_000_000)? == 0
+        assert raw_loop({ text => got.push(text.clone()) }, 1_000_000, vt.Theme.dark())? == 0
         assert got.len() == 4
         assert got[0] == "one" && got[1] == "two"
         assert got[2] == "two" // Up→two Up→one Down→two：前进回最新后提交
@@ -1376,14 +1376,14 @@ test "vt t41 wiring: raw_loop records slash submits verbatim" {
         std.sys.Stdio.Capture.set_tty(true)
         std.sys.Stdio.Capture.feed_text("/status\r\x1b[A\rq\r")
         let got = Vec.new<str>()
-        assert raw_loop({ text => got.push(text.clone()) }, 1_000_000)? == 0
+        assert raw_loop({ text => got.push(text.clone()) }, 1_000_000, vt.Theme.dark())? == 0
         assert got.len() == 2
         assert got[0] == "/status" && got[1] == "/status"
     }
 }
 
 test "vt t41 wiring: Editor bytes — adjacent dedup, draft restore, edit exits browse" {
-    let ed = vt.Editor.new(80)
+    let ed = vt.Editor.new(80, move vt.Theme.dark())
     let _ = vt.Editor.feed_bytes(mut ed, b"dup\rdup\r", 1_000_000)
     let _ = vt.Editor.take_edits(mut ed)
     assert ed.line.history.len() == 1 // 相邻去重
@@ -2859,7 +2859,7 @@ test "vt t51 wiring: raw_loop Shift+Enter/Ctrl+J builds multiline, Enter submits
         std.sys.Stdio.Capture.set_tty(true)
         std.sys.Stdio.Capture.feed_text("abc\x1b[13;2udef\rq\r")
         let got = Vec.new<str>()
-        assert raw_loop({ text => got.push(text.clone()) }, 1_000_000)? == 0
+        assert raw_loop({ text => got.push(text.clone()) }, 1_000_000, vt.Theme.dark())? == 0
         assert got.len() == 1
         assert got[0] == "abc\ndef"
     }
@@ -2867,7 +2867,7 @@ test "vt t51 wiring: raw_loop Shift+Enter/Ctrl+J builds multiline, Enter submits
         std.sys.Stdio.Capture.set_tty(true)
         std.sys.Stdio.Capture.feed_text("abc\ndef\rq\r")
         let got = Vec.new<str>()
-        assert raw_loop({ text => got.push(text.clone()) }, 1_000_000)? == 0
+        assert raw_loop({ text => got.push(text.clone()) }, 1_000_000, vt.Theme.dark())? == 0
         assert got.len() == 1
         assert got[0] == "abc\ndef"
         let out = std.sys.Stdio.Capture.stdout_text()?
@@ -2888,7 +2888,7 @@ test "vt t51 wiring: raw_loop paste multiline submits with real newlines, histor
         assert raw_loop({ text =>
             got.push(text.clone())
             if got.len() == 1 { std.sys.Stdio.Capture.feed_text("\x1b[A") }
-        }, 1_000_000)? == 0
+        }, 1_000_000, vt.Theme.dark())? == 0
         // 粘贴换行原样提交；Up 回填整条后 EOF 残行原样重发
         assert got.len() == 2
         assert got[0] == "甲\n乙"
@@ -2939,7 +2939,7 @@ test "vt t51 wiring: multiline submit persists user frame verbatim and clears th
         let messages = slash_messages()
         let src = std.tasks.CancelSource.new()
         defer src.close()
-        let ed = vt.Editor.new(80)
+        let ed = vt.Editor.new(80, move vt.Theme.dark())
         let _ = vt.Editor.feed_bytes(mut ed, b"abc\ndef", 1_000_000)
         // 屏幕先落两行提示符块；Enter 提交后走提交点同款清块（T-54 几何状态）
         std.sys.Stdio.write_out(vt.Editor.redraw(mut ed).view_of())?
@@ -3179,7 +3179,7 @@ test "vt t52 raw loop step: /editor prefill fills multiline buffer, next Enter s
         let t = Turn { msg: "", settings: settings_for(port), home: t0.home, id: t0.id, dir: t0.dir, log: t0.log }
         let messages = slash_messages()
         let ctx = VtContext {}
-        let ed = vt.Editor.new(80)
+        let ed = vt.Editor.new(80, move vt.Theme.dark())
         // 第一步：/editor 提交（vt_run_raw .Submit 分支同款调用链）
         let _ = vt.Editor.feed_bytes(mut ed, b"/editor\r", 1_000_000)
         let edits = vt.Editor.take_edits(mut ed)
@@ -3237,7 +3237,7 @@ test "vt t52 raw loop step: empty editor file keeps current input untouched" {
         let t = slash_turn_for(dir, "sid-t52e2", "fake-model")?
         let messages = slash_messages()
         let ctx = VtContext {}
-        let ed = vt.Editor.new(80)
+        let ed = vt.Editor.new(80, move vt.Theme.dark())
         // 已有输入 "keep"，/editor 后空文件 → 输入保持
         let _ = vt.Editor.feed_bytes(mut ed, b"keep", 1_000_000)
         let next = submit_slash_or_text("/editor", mut t, mut messages, 128_000, true, mut ctx)?
@@ -3253,7 +3253,7 @@ test "vt t52 raw loop step: empty editor file keeps current input untouched" {
 // 中断批丢弃该批及其后（T-26 语义），返回残留中断。
 
 test "vt t53: consume_ahead feeds every busy layer into the editor buffer" {
-    let ed = vt.Editor.new(80)
+    let ed = vt.Editor.new(80, move vt.Theme.dark())
     let l1 = std.bytes.Bytes.new()
     l1.push_str("ab")
     let l2 = std.bytes.Bytes.new()
@@ -3267,7 +3267,7 @@ test "vt t53: consume_ahead feeds every busy layer into the editor buffer" {
 }
 
 test "vt t53: consume_ahead interrupt layer discards that layer and the rest" {
-    let ed = vt.Editor.new(80)
+    let ed = vt.Editor.new(80, move vt.Theme.dark())
     let l1 = std.bytes.Bytes.new()
     l1.push_str("ab")
     let l2 = std.bytes.Bytes.new()
@@ -3285,14 +3285,14 @@ test "vt t53: consume_ahead interrupt layer discards that layer and the rest" {
 
 test "vt t53: consume_ahead single layer and empty layers keep T-26 semantics" {
     // 单轮 type-ahead：字节进缓冲，不产生 Submit（busy 中 Enter 不排队）
-    let ed = vt.Editor.new(80)
+    let ed = vt.Editor.new(80, move vt.Theme.dark())
     let l1 = std.bytes.Bytes.new()
     l1.push_bytes(b"hi\r")
     let layers = [l1]
     assert !consume_ahead(mut ed, layers)
     assert vt.Editor.text(ed) == "hi"
     // 空批列表：无操作
-    let e2 = vt.Editor.new(80)
+    let e2 = vt.Editor.new(80, move vt.Theme.dark())
     assert !consume_ahead(mut e2, [])
     assert vt.Editor.text(e2) == ""
 }
@@ -3304,7 +3304,7 @@ test "vt t54 wiring: raw_loop enter_seq restores autowrap (?7h), never disables 
     provide { std.sys.Stdio.Capture, std.os.Libc } {
         std.sys.Stdio.Capture.set_tty(true)
         std.sys.Stdio.Capture.feed_text("q\r")
-        assert raw_loop({ _text => () }, 1_000_000)? == 0
+        assert raw_loop({ _text => () }, 1_000_000, vt.Theme.dark())? == 0
         let out = std.sys.Stdio.Capture.stdout_text()?
         // A 需求：长输出行靠终端 DECAWM 折行，enter 不再关自动换行
         assert !out.contains("\u{1b}[?7l")
@@ -3315,7 +3315,7 @@ test "vt t54 wiring: raw_loop enter_seq restores autowrap (?7h), never disables 
 
 
 test "vt t54 wiring: redraw_prompt with image placeholder widens geometry (wrapped first row)" {
-    let ed = vt.Editor.new(20)
+    let ed = vt.Editor.new(20, move vt.Theme.dark())
     // T-58: unit=18（gutter2+usable16）；gutter2+❯2+占位11+汉4*2=8 → 23 列 → 2 物理行
     let _ = vt.Editor.feed_bytes(mut ed, std.bytes.of_str("汉汉汉汉").view_of(), 1_000_000)
     let seq = redraw_prompt(mut ed, ["images/1.png"]).to_str()?
@@ -3335,7 +3335,7 @@ test "vt t54 wiring: raw_loop multiline block — redraw geometry drives EOF sub
         // 也对，但 caret 在中间时旧路径会漏；此处锁 raw 循环走几何状态）
         std.sys.Stdio.Capture.feed_text("a\x1b[13;2ub")
         let got = Vec.new<str>()
-        assert raw_loop({ text => got.push(text.clone()) }, 1_000_000)? == 0
+        assert raw_loop({ text => got.push(text.clone()) }, 1_000_000, vt.Theme.dark())? == 0
         assert got.len() == 1
         assert got[0] == "a\nb"
         let out = std.sys.Stdio.Capture.stdout_text()?
@@ -3358,7 +3358,7 @@ test "vt t54 wiring: raw_loop second multiline redraw returns from caret to bloc
             got.push(text.clone())
             if got.len() == 1 { std.sys.Stdio.Capture.feed_text("\x1b[A\rz\x1b[13;2uw") }
             if got.len() == 2 { std.sys.Stdio.Capture.feed_text("v") }
-        }, 1_000_000)? == 0
+        }, 1_000_000, vt.Theme.dark())? == 0
         assert got.len() == 3
         assert got[0] == "a\nb"
         assert got[1] == "a\nb"
@@ -3450,7 +3450,7 @@ test "vt t57 wiring: raw_loop idle placeholder shows, disappears on input, submi
         // 首批只喂 x：首绘 placeholder → 输入后重绘无 placeholder
         std.sys.Stdio.Capture.feed_text("x")
         let got = Vec.new<str>()
-        assert raw_loop({ text => got.push(text.clone()) }, 1_000_000)? == 0
+        assert raw_loop({ text => got.push(text.clone()) }, 1_000_000, vt.Theme.dark())? == 0
         let out = std.sys.Stdio.Capture.stdout_text()?
         assert out.contains("输入消息，/help 查看命令")
         // 输入 x 后的重绘不含 placeholder（❯ 后直接 x）
@@ -3490,7 +3490,7 @@ test "vt t58 wiring: emit_lines adds gutter to stdout and stderr, wraps long lin
             vt.Line { text: "\n", err: false },
             vt.Line { text: "残行", err: false },
             vt.Line { text: "警告行\n", err: true },
-        ])?
+        ], vt.Theme.dark())?
         let out = std.sys.Stdio.Capture.stdout_text()?
         assert out == "  短行\n\n残行"
         let err = std.sys.Stdio.Capture.stderr_text()?
@@ -3500,7 +3500,7 @@ test "vt t58 wiring: emit_lines adds gutter to stdout and stderr, wraps long lin
 
 test "vt t58 wiring: raw emit converts wrapped lines to CRLF with gutter" {
     provide { std.sys.Stdio.Capture, std.os.Libc } {
-        emit_lines_raw([vt.Line { text: "甲\n乙\n", err: false }], true)?
+        emit_lines_raw([vt.Line { text: "甲\n乙\n", err: false }], true, vt.Theme.dark())?
         let out = std.sys.Stdio.Capture.stdout_text()?
         assert out == "  甲\r\n  乙\r\n"
     }
