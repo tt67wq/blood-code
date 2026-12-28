@@ -242,6 +242,27 @@ test "history uses only the newest checkpoint when several exist" {
     }
 }
 
+test "compact_messages keeps retained images and a complete tool round" {
+    let messages = Vec.new<gateway.ChatMessage>()
+    messages.push(gateway.ChatMessage { role: "system", content: "sys" })
+    messages.push(gateway.ChatMessage { role: "user", content: "summarized prefix" })
+    messages.push(gateway.ChatMessage { role: "assistant", content: "", tool_calls_json: "[{\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"codemode\",\"arguments\":\"{}\"}}]" })
+    messages.push(gateway.ChatMessage { role: "tool", content: "tool result", tool_call_id: "call_1" })
+    let images = Vec.new<str>()
+    images.push("/session/images/1.png")
+    messages.push(gateway.ChatMessage { role: "user", content: "image tail", images: images })
+    let p = compactor.Plan { keep_from: 2, summarize_through: 2 }
+
+    let compacted = cli.compact_messages(messages.view_of(), p, "prefix summary")
+    assert compacted.len() == 5
+    assert compacted[2].tool_calls_json == messages[2].tool_calls_json
+    assert compacted[3].tool_call_id == "call_1"
+    assert compacted[3].content == "tool result"
+    assert compacted[4].images.len() == 1
+    assert compacted[4].images[0] == "/session/images/1.png"
+    assert !compacted[1].content.contains("/session/images/1.png")
+}
+
 test "compact_messages keeps system first, summary second, tail verbatim" {
     let messages = Vec.new<gateway.ChatMessage>()
     messages.push(gateway.ChatMessage { role: "system", content: "sys" })
