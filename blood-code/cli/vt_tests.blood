@@ -579,11 +579,16 @@ test "vt t27b slash: /reset keeps only the system message and preserves the sess
 test "vt t27b slash: /new opens a new session log; /resume lists current-path sessions" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
         provide { std.sys.Stdio.Capture } {
+          provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("PWD", "/work/dir")])?) } {
             let td = std.r#test.TempDir.with_prefix("t27bn")?
             defer td.close()?
             let home = td.join("home")?
-            let old_dir = td.join("old")?
-            let t0 = slash_turn_for(old_dir, "old-session", "fake-model")?
+            // T-49: 旧会话放 home 的 v2 根下、workspace=当前 cwd，才会被 /resume 列出
+            let old_dir = "${sessions_dir(home)}/old-session"
+            std.sys.Fs.make_dir_all(old_dir)?
+            let old_log = session.Log.create(old_dir, "old-session", "/work/dir")?
+            let settings0 = config.Settings { provider: "magpie", base_url: "http://127.0.0.1:1/v1", model: "fake-model" }
+            let t0 = Turn { msg: "", settings: settings0, home: home.clone(), id: "old-session", dir: old_dir.clone(), log: old_log }
             let before = session.replay("${old_dir}/log.jsonl")?
             let settings = config.Settings { provider: "magpie", base_url: "http://127.0.0.1:1/v1", model: "fake-model" }
             let t = Turn { msg: "", settings: settings, home: home.clone(), id: t0.id, dir: t0.dir, log: t0.log }
@@ -604,16 +609,15 @@ test "vt t27b slash: /new opens a new session log; /resume lists current-path se
             let old_after = session.replay("${old_dir}/log.jsonl")?
             assert old_after.len() == before.len()
             // T-49: /new 记录启动 cwd；无参 /resume 列当前路径会话（排除当前）
-            provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("PWD", "/work/dir"), ("HOME", home.clone())])?) } {
-                assert fresh[0].workspace == "/work/dir"
-                let ctx = VtContext {}
-                let out2 = dispatch_slash(slash_req("/resume"), mut t, mut messages, 128_000, mut ctx)?
-                let txt2 = slash_text(out2)
-                assert txt2.contains("old-session")
-                assert !txt2.contains(t.id)
-                assert txt2.contains("enter a number or id to resume (blank to cancel)")
-                assert ctx.resume_pick is .Some(_)
-            }
+            assert fresh[0].workspace == "/work/dir"
+            let ctx = VtContext {}
+            let out2 = dispatch_slash(slash_req("/resume"), mut t, mut messages, 128_000, mut ctx)?
+            let txt2 = slash_text(out2)
+            assert txt2.contains("old-session")
+            assert !txt2.contains(t.id)
+            assert txt2.contains("enter a number or id to resume (blank to cancel)")
+            assert ctx.resume_pick is .Some(_)
+          }
         }
     }
 }
@@ -2615,7 +2619,7 @@ test "vt t49 submit: pending pick number switches; other text clears pick and go
             let cur_dir = t49_make_session(home.clone(), "t49-cur", "/work/dir", "当前问题", "当前答复")?
             let cur_log = session.Log.open_existing(cur_dir)?
             let settings = config.Settings { provider: "magpie", base_url: "http://127.0.0.1:1/v1", model: "fake-model" }
-            let t = Turn { msg: "", settings: settings, home: home.clone(), id: "t49-cur", dir: cur_dir, log: cur_log }
+            let t = Turn { msg: "", settings: settings.clone(), home: home.clone(), id: "t49-cur", dir: cur_dir.clone(), log: cur_log }
             let messages = slash_messages()
             let ctx = VtContext {}
             provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("PWD", "/work/dir"), ("HOME", home.clone())])?) } {
@@ -2656,8 +2660,10 @@ test "vt t49 slash: /resume with a corrupt target log prints one error and keeps
             defer td.close()?
             let home = td.join("home")?
             let old_dir = t49_make_session(home.clone(), "t49-old", "/work/dir", "旧问题甲", "旧答复甲")?
-            // 目标日志被截坏：crc 校验失败
-            std.sys.write_text("${old_dir}/log.jsonl", "corrupt line without crc\n")?
+            // 首帧 workspace 完好（会话仍被列出），第二行截坏：crc 校验失败
+            let raw = std.sys.Fs.read_text("${old_dir}/log.jsonl")?
+            let first = std.text.lines(raw)[0]
+            std.sys.write_text("${old_dir}/log.jsonl", "${first}\ncorrupt line without crc\n")?
             let cur_dir = t49_make_session(home.clone(), "t49-cur", "/work/dir", "当前问题", "当前答复")?
             let cur_log = session.Log.open_existing(cur_dir)?
             let settings = config.Settings { provider: "magpie", base_url: "http://127.0.0.1:1/v1", model: "fake-model" }

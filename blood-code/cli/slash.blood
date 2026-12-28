@@ -62,13 +62,20 @@ pub fn parse_slash(line: str) -> Option<Slash> {
     return .Some(Slash { name: name, payload: payload })
 }
 
-/// /help 输出行的命令列宽：最宽条目 "/effort [level]" 为 15 字节，
+/// /help 输出行的命令列宽：最宽条目 "/resume [number|id]" 为 19 字符，
 /// 之后跟两个空格再接 description（对齐 fx 的 usage_width + 2 列布局）。
-const HELP_CMD_WIDTH: u64 = 15
+/// 按字符数补齐（decode_char 步进），不按字节——将来 CJK 命令名不炸列。
+const HELP_CMD_WIDTH: u64 = 19
+
+fn char_count(s: str) -> u64 {
+    let n: u64 = 0
+    for _ in s.chars() { n += 1 }
+    return n
+}
 
 fn help_line(cmd: str, desc: str) -> str {
     let line = cmd.clone()
-    while line.len() < HELP_CMD_WIDTH {
+    while char_count(line) < HELP_CMD_WIDTH {
         line.push(" ")
     }
     line.push("  ")
@@ -83,7 +90,7 @@ pub fn help_lines() -> Vec<str> {
     out.push(help_line("/clear", "start a fresh conversation while keeping managed processes"))
     out.push(help_line("/new", "start a fresh session"))
     out.push(help_line("/reset", "reset the current session context"))
-    out.push(help_line("/resume", "resume a saved session"))
+    out.push(help_line("/resume [number|id]", "resume a saved session"))
     out.push(help_line("/status", "show runtime configuration and the session ID"))
     out.push(help_line("/effort [level]", "choose the reasoning effort for the current model"))
     out.push(help_line("/skills", "list available skills"))
@@ -173,7 +180,7 @@ pub fn completable_commands() -> Vec<(str, bool)> {
     out.push(("clear", false))
     out.push(("reset", false))
     out.push(("new", false))
-    out.push(("resume", false))
+    out.push(("resume", true))
     out.push(("rename", true))
     out.push(("quit", false))
     out.push(("exit", false))

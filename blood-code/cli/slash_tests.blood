@@ -130,9 +130,9 @@ test "slash help_lines lists fx commands in fx order with padded columns" {
     for i in 0..lines.len() {
         let line = lines[i]
         assert line.starts_with(cmds[i])
-        // "<cmd padded>  <description>"：命令列宽 15 + 两空格 = 描述从第 17 字节起
-        assert line.len() == 17 + descs[i].len()
-        assert line[17..].clone() == descs[i]
+        // "<cmd padded>  <description>"：命令列宽 19 + 两空格 = 描述从第 21 字符起
+        assert line.len() == 21 + descs[i].len()
+        assert line[21..].clone() == descs[i]
     }
 }
 
@@ -272,7 +272,7 @@ test "slash help_lines includes copy with the fx description" {
         if l.starts_with("/copy") {
             hit = true
             // 命令列宽 15 + 两空格 = 描述从第 17 字节起
-            assert l[17..].clone() == "copy the last assistant response"
+            assert l[21..].clone() == "copy the last assistant response"
         }
     }
     assert hit
@@ -304,7 +304,7 @@ test "slash help_lines includes paste with its description" {
     for l in lines.view_of() {
         if l.starts_with("/paste") {
             hit = true
-            assert l[17..].clone() == "attach a clipboard image to the next message"
+            assert l[21..].clone() == "attach a clipboard image to the next message"
         }
     }
     assert hit
@@ -337,8 +337,8 @@ test "slash help_lines includes rename with the fx entry and description" {
     for l in lines.view_of() {
         if l.starts_with("/rename <title>") {
             hit = true
-            // 命令列宽 15 + 两空格 = 描述从第 17 字节起
-            assert l[17..].clone() == "rename session"
+            // 命令列宽 19 + 两空格 = 描述从第 21 字符起
+            assert l[21..].clone() == "rename session"
         }
     }
     assert hit
@@ -378,8 +378,8 @@ test "slash help_lines includes image with the fx description" {
     for l in lines.view_of() {
         if l.starts_with("/image <path>") {
             hit = true
-            // 命令列宽 15 + 两空格 = 描述从第 17 字节起
-            assert l[17..].clone() == "attach an image by path"
+            // 命令列宽 19 + 两空格 = 描述从第 21 字符起
+            assert l[21..].clone() == "attach an image by path"
         }
     }
     assert hit

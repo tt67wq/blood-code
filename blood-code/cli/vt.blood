@@ -154,6 +154,9 @@ pub struct VtContext {
     pub status: vt.Reporter = vt.Reporter.new(),
     /// T-47: 会话标题（"" = 还没有；首条有效 user 回合推导后冻结，/rename 手动改）。
     pub title: str = "",
+    /// T-49: /resume 无参列表后的待选 id（mtime 倒序、排除当前，最多 20）。
+    /// 下一次提交纯数字按 1 基序号、id 精确匹配 → 切换；其他文本清待选照常走。
+    pub resume_pick: Option<Vec<str>> = .None,
 }
 
 /// 从 type-ahead 中剥掉退出字节（3=Ctrl+C、4=Ctrl+D），返回是否要求退出。
@@ -340,9 +343,11 @@ pub fn vt_session(id: str) -> u8
     let fresh = id.is_empty()
     let sid = if fresh { new_id() } else { id.clone() }
     let dir = "${sessions_dir(home)}/${sid}"
+    // T-49: workspace 记录启动 cwd（$PWD 非空用之，否则空串），不再一律 HOME
+    let cwd = std.sys.Env.var("PWD") ?? ""
     let t = if fresh {
         std.sys.Fs.make_dir_all(dir)?
-        let log = session.Log.create(dir, sid, home)?
+        let log = session.Log.create(dir, sid, cwd)?
         Turn { msg: "", settings: settings, home: home, id: sid.clone(), dir: dir.clone(), log: log }
     } else {
         if !std.sys.Fs.exists("${dir}/log.jsonl")? {
@@ -928,6 +933,76 @@ pub fn strip_super_v(bs: [u8]) -> std.bytes.Bytes {
     return out
 }
 
+/// T-49: 待选命中：纯数字当 1 基序号（越界 → None），否则 id 精确匹配。
+/// 解析失败（非数字/溢出）按 id 处理；序号与 id 由此区分。
+fn pick_hit(arg: str, ids: [str]) -> Option<str> {
+    let k = try { std.num.parse_u64(arg)? } catch {
+        std.Malformed { .. } => 0u64,
+        std.Overflow { .. } => 0u64,
+    }
+    if k >= 1 && k <= ids.len() { return .Some(ids[k - 1].clone()) }
+    // 纯数字但越界：不当 id 再试（id 是 16 位 hex 时间戳，不会是短数字）
+    if k > 0 { return .None }
+    for id in ids {
+        if id == arg { return .Some(id.clone()) }
+    }
+    return .None
+}
+
+/// T-49: 进程内切换到会话 id（等价启动 --resume：crc 校验 replay、messages
+/// 重建、t.log seq 续号、t.turn 续号）。坏日志一行报错不切换；旧日志只读，
+/// 切换后 Log.from_frames 保证后续 append 的 seq 连续。
+fn resume_into(id: str, mut t: Turn, mut messages: Vec<gateway.ChatMessage>, mut ctx: VtContext, mut out: SlashOutcome)
+    needs { std.sys.Fs }
+    fails { std.sys.IoError }
+{
+    let dir = resume_dir(t.home, id)
+    let frames = try { session.replay("${dir}/log.jsonl")? } catch {
+        std.sys.IoError { .. } => {
+            out.line("cannot resume ${id}: log unreadable")
+            return
+        },
+        std.Malformed { .. } => {
+            out.line("cannot resume ${id}: corrupt log")
+            return
+        },
+        session.BadLine { line } => {
+            out.line("cannot resume ${id}: corrupt log line ${line}")
+            return
+        },
+    }
+    let hist = history_from(dir, frames.view_of())
+    let log = session.Log.from_frames(dir, frames.view_of())
+    let last_turn = 0u64
+    for f in frames.view_of() {
+        if f.turn > last_turn { last_turn = f.turn }
+    }
+    // messages 重建：保留现有 system content（没有则重新 system_prompt 由
+    // 调用方保证——messages[0] 恒为 system），再逐条 push 历史（images 已由
+    // history_from 按 dir 还原成绝对路径）。
+    let sys_content = if messages.len() > 0 && messages[0].role == "system" {
+        messages[0].content.clone()
+    } else { "" }
+    messages.clear()
+    messages.push(gateway.ChatMessage { role: "system", content: sys_content })
+    for m in hist.view_of() {
+        messages.push(gateway.ChatMessage { role: m.role.clone(), content: m.content.clone(), tool_calls_json: m.tool_calls_json.clone(), tool_call_id: m.tool_call_id.clone(), images: m.images.clone() })
+    }
+    t.id = id.clone()
+    t.dir = dir
+    t.log = log
+    t.turn = last_turn + 1
+    t.msg = ""
+    t.history = hist
+    // 会话级状态重置（status 报告器去重状态可留，不清）
+    ctx.last_prompt_tokens = 0
+    ctx.last_reply = ""
+    ctx.pending_images.clear()
+    ctx.title = ""
+    ctx.resume_pick = .None
+    out.line("resumed ${id} (${messages.len()} messages)")
+}
+
 pub fn dispatch_slash(s: Slash, mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, mut ctx: VtContext) -> SlashOutcome
     needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, std.tasks.Tasks  }
     fails { std.sys.IoError, std.Malformed }
@@ -982,8 +1057,38 @@ pub fn dispatch_slash(s: Slash, mut t: Turn, mut messages: Vec<gateway.ChatMessa
                 return out
             }
             if s.name == "resume" {
-                out.line("session: ${t.id}")
-                out.line("resume with: blood-code --resume ${t.id}")
+                // T-49: 列当前路径会话供选择；/resume <n|id> 直切。
+                let cwd = std.sys.Env.var("PWD") ?? ""
+                let cands = Vec.new<SessionInfo>()
+                for e in sessions_in_workspace(t.home, cwd)?.view_of() {
+                    if e.id == t.id { continue }
+                    cands.push(e.clone())
+                }
+                let n = std.num.min(cands.len(), 20u64)
+                let arg = s.payload.trim()
+                if !arg.is_empty() {
+                    let ids = Vec.new<str>()
+                    for i in 0..n { ids.push(cands[i].id.clone()) }
+                    let .Some(id) = pick_hit(arg, ids.view_of()) else {
+                        out.line("no such session: ${arg}")
+                        return out
+                    }
+                    resume_into(id, mut t, mut messages, mut ctx, mut out)?
+                    return out
+                }
+                if n == 0 {
+                    ctx.resume_pick = .None
+                    out.line("no sessions in this path")
+                    return out
+                }
+                let pick = Vec.new<str>()
+                for i in 0..n {
+                    let e = cands[i]
+                    out.line("  ${i + 1}  ${pad_right(e.id, 18u64)}  ${pad_right(mtime_text(e.mtime_ns), 20u64)}  ${e.preview}")
+                    pick.push(e.id.clone())
+                }
+                out.line("enter a number or id to resume (blank to cancel)")
+                ctx.resume_pick = .Some(pick)
                 return out
             }
             if s.name == "skills" {
@@ -1044,7 +1149,9 @@ pub fn dispatch_slash(s: Slash, mut t: Turn, mut messages: Vec<gateway.ChatMessa
             let nid = new_id()
             let dir = "${sessions_dir(t.home)}/${nid}"
             std.sys.Fs.make_dir_all(dir)?
-            let log = session.Log.create(dir, nid, t.home)?
+            // T-49: 新会话 workspace 同样记录启动 cwd
+            let cwd = std.sys.Env.var("PWD") ?? ""
+            let log = session.Log.create(dir, nid, cwd)?
             t.id = nid.clone()
             t.dir = dir
             t.log = log
@@ -1057,6 +1164,8 @@ pub fn dispatch_slash(s: Slash, mut t: Turn, mut messages: Vec<gateway.ChatMessa
             ctx.last_reply = ""
             // T-43: 待发图不跨会话
             ctx.pending_images.clear()
+            // T-49: 旧待选不再有效
+            ctx.resume_pick = .None
             messages.clear()
             messages.push(gateway.ChatMessage { role: "system", content: system_prompt() })
             out.line("new session ${nid}")
@@ -1122,6 +1231,22 @@ pub fn submit_slash_or_text(text: str, mut t: Turn, mut messages: Vec<gateway.Ch
     needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, std.tasks.Tasks  }
     fails { std.sys.IoError, std.Malformed }
 {
+    // T-49: /resume 待选期——下一次提交先当选择：命中序号/id 切换并清待选；
+    // 其他文本清待选后照常走（slash/普通文本语义不变）。
+    if ctx.resume_pick is .Some(_) {
+        let pick = std.mem.replace(mut ctx.resume_pick, .None)
+        let .Some(ids) = pick else { return .Engine { text: text.clone() } }
+        let want = text.trim()
+        if !want.is_empty() {
+            if pick_hit(want, ids.view_of()) is .Some(id) {
+                let out = SlashOutcome.new()
+                resume_into(id, mut t, mut messages, mut ctx, mut out)?
+                emit_lines_raw(out.lines.view_of(), raw)?
+                return .Handled
+            }
+        }
+        // 未命中：待选已清，按普通提交继续
+    }
     // T-48: 图片路径提升。已知 slash 命令优先——`/image <path>` 的命令名是
     // 已知命令，不能被路径提升抢走；只有非命令文本（含 rex 剪贴板那种以 /
     // 开头的整行绝对路径）才按图片路径提升，否则走 parse_slash。

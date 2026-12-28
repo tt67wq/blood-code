@@ -68,7 +68,9 @@ pub fn prepare_turn(args: [str]) -> Turn
     let settings = config.load()?
     let home = std.sys.Env.var_non_empty("HOME") ?? ""
     let id = new_id()
-    let log = open_log(home, id, home)?
+    // T-49: workspace 记录启动 cwd（$PWD 非空用之，否则空串），不再一律 HOME
+    let cwd = std.sys.Env.var("PWD") ?? ""
+    let log = open_log(home, id, cwd)?
     log.append_user(1u64, msg)?
     return Turn { msg: msg, settings: settings, home: home, id: id, dir: "${sessions_dir(home)}/${id}", log: log }
 }
