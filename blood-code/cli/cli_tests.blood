@@ -199,6 +199,36 @@ test "argv parsing routes --resume and --list" {
     assert v.mode == "vt"
     assert v.id == "abc"
 }
+
+test "argv parsing rejects extra words in a fresh message" {
+    let why = try { let _ = cli.parse_args(["review", "only"])?
+        ""
+    } catch { cli.BadArgs { why } => why }
+    assert why.contains("quote")
+}
+
+test "argv parsing rejects extra words after --resume" {
+    let why = try { let _ = cli.parse_args(["--resume", "abc", "alpha", "beta"])?
+        ""
+    } catch { cli.BadArgs { why } => why }
+    assert why.contains("quote")
+}
+
+test "argv parsing rejects extra arguments after --list" {
+    let why = try { let _ = cli.parse_args(["--list", "extra"])?
+        ""
+    } catch { cli.BadArgs { why } => why }
+    assert why.contains("--list")
+}
+
+test "argv parsing preserves a single message with --effort before or after it" {
+    let msg = "  review  only\n保留空格  "
+    let a = cli.parse_args(["--effort", "high", msg.clone()])?
+    assert a.mode == "ask" && a.message == msg && a.effort == "high"
+    let r = cli.parse_args(["--resume", "abc", msg.clone(), "--effort", "high"])?
+    assert r.mode == "resume" && r.id == "abc" && r.message == msg && r.effort == "high"
+}
+
 test "history rebuilds through the latest checkpoint plus tail" {
     provide { std.sim.SimDisk(), std.sys.SimFs, std.sim.SimClockStore(), std.sim.SimClock } {
         let dir = cli.resume_dir("/home", "cp9")
