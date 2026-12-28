@@ -448,7 +448,7 @@ fn covered_seq(frames: [session.Frame], messages: [gateway.ChatMessage], through
 /// 规则：
 /// 1. 取「前缀末条参与摘要的消息」= messages[through-1]，在 frames 里按**从后
 ///    往前**找它（重复内容取最后一处匹配，绝不把 covers 锚到旧帧）。
-///    该帧之前（不含）最后一个安全帧 = covers。该消息若是固定首条 user 或摘要
+///    该帧（安全时含自身）之前最后一个安全帧 = covers。该消息若是固定首条 user 或摘要
 ///    顶替消息，同文本出现在 frames 里也能匹配到它对应的帧。
 /// 2. 找不到 → 退回到最后一个 checkpoint 之前的安全帧。
 /// 3. 再没有 → 0（宁可不压缩也不吞帧）。
@@ -456,7 +456,12 @@ fn covered_seq_full(frames: [session.Frame], messages: [gateway.ChatMessage], th
     if through == 0 || through > messages.len() { return (0u64, false) }
     let m = messages[through - 1u64]
     let idx = find_frame_last(frames, m)
-    if idx < frames.len() { return (cover_seq_before_frame(frames, idx + 1u64), true) }
+    if idx < frames.len() {
+        // 锚帧本身是「前缀末条消息」的落盘帧：它若是安全帧就必须被 covers 包含
+        //（cover_seq_before_frame 不含 at，所以传 idx+1 才含 idx）。
+        if covers_ok(frames, idx) { return (frames[idx].seq, true) }
+        return (cover_seq_before_frame(frames, idx), true)
+    }
     let cp_at = last_checkpoint_at(frames)
     if cp_at < frames.len() { return (cover_seq_before_frame(frames, cp_at), true) }
     return (0u64, false)

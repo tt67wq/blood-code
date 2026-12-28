@@ -243,8 +243,25 @@ test "engine: covered_seq never regresses below the previous checkpoint when mes
     messages.push(gateway.ChatMessage { role: "assistant", content: x1.clone() })
     messages.push(gateway.ChatMessage { role: "user", content: "q" })
     let c = covered_seq(f.view_of(), messages.view_of(), 4u64)
-    assert c >= 3u64
     assert c == 5u64
+}
+
+test "engine: covered_seq includes the anchor frame itself when it is safe" {
+    // 复审 off-by-one：锚帧是安全帧（user）时必须被 covers 包含，不能少盖一帧。
+    let x1 = std.text.repeat("历史长内容一，", 40)
+    let f = Vec.new<session.Frame>()
+    f.push(session.Frame { kind: "session_created", seq: 1u64, turn: 0u64, item_type: "", text: "" })
+    f.push(session.Frame { kind: "item", seq: 2u64, turn: 1u64, item_type: "user", text: x1.clone() })
+    f.push(session.Frame { kind: "item", seq: 3u64, turn: 1u64, item_type: "user", text: "q" })
+    f.push(session.Frame { kind: "item", seq: 4u64, turn: 1u64, item_type: "assistant", text: "tail" })
+    // 前缀末条消息 = messages[2]（user q），锚帧 = seq3 的 user；安全 → covers 含它。
+    let messages = Vec.new<gateway.ChatMessage>()
+    messages.push(gateway.ChatMessage { role: "system", content: "sys" })
+    messages.push(gateway.ChatMessage { role: "user", content: x1.clone() })
+    messages.push(gateway.ChatMessage { role: "user", content: "q" })
+    messages.push(gateway.ChatMessage { role: "assistant", content: "tail" })
+    let c = covered_seq(f.view_of(), messages.view_of(), 3u64)
+    assert c == 3u64
 }
 
 test "engine: summary prompt excludes the fixed first user message" {
