@@ -103,7 +103,7 @@ blood-code --effort <level> ...     # 任意模式可加；level 须在模型 re
 | `/new` | 新建会话 |
 | `/reset` | 清空当前会话上下文（messages 只留 system；日志不删） |
 | `/resume [number\|id]` | 列当前路径的会话编号列表，输编号/id 进程内切换；带参直切 |
-| `/status` | 显示运行配置与会话 ID |
+| `/status` | 显示运行配置、会话 ID、最近一次实测的输入 token 数（如有）及当前上下文分项估算 |
 | `/effort [level]` | 查看/切换当前模型的推理力度 |
 | `/skills [name]` | 列出 skills；带名启用注入 |
 | `/copy` | 复制最后一条 assistant 回复到系统剪贴板（pbcopy/xclip） |

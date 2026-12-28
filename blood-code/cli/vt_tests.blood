@@ -464,11 +464,34 @@ test "vt t27b slash: /status reports session id, model, provider, effort and con
             assert out.contains("dewu/status-model")
             assert out.contains("magpie")
             assert out.contains("effort: high")
-            assert out.contains("context:")
-            assert out.contains("1 used")
+            assert out.contains("context: 1 used (estimate, no usage)")
+            assert out.contains("current estimate (tokens): 1")
+            assert out.contains("system 0 / summary 0 / history 1 / tools 0 / images 0")
             assert out.contains("1000000")
             assert out.contains("128000")
         }
+    }
+}
+
+test "vt slash: /status separates last measured prompt from compacted context estimates" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+        let td = std.r#test.TempDir.with_prefix("status")?
+        defer td.close()?
+        let t = slash_turn_for(td.join("s1")?, "sid-status", "fake-model")?
+        let before = slash_messages()
+        before.push(gateway.ChatMessage { role: "user", content: "old history" })
+        let messages = compact_messages(before.view_of(), compactor.Plan { keep_from: 2, summarize_through: 2 }, "ok")
+        let imgs = Vec.new<str>()
+        imgs.push("images/1.png")
+        messages.push(gateway.ChatMessage { role: "user", content: "tail", images: imgs })
+        messages.push(gateway.ChatMessage { role: "assistant", content: "", tool_calls_json: "[{}]" })
+        messages.push(gateway.ChatMessage { role: "tool", content: "12345678", tool_call_id: "c1" })
+        let ctx = VtContext { last_prompt_tokens: 307 }
+        let out = dispatch_slash(slash_req("/status"), mut t, mut messages, 128_000, mut ctx)?
+        let text = slash_text(out)
+        assert text.contains("context: 307 used (last measured prompt)")
+        assert text.contains("current estimate (tokens): 1011")
+        assert text.contains("system 0 / summary 7 / history 1 / tools 3 / images 1000")
     }
 }
 

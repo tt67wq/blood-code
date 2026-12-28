@@ -103,7 +103,7 @@ During a turn, ESC / Ctrl+C only interrupt that turn and return to the prompt; t
 | `/new` | Start a new session |
 | `/reset` | Clear the current conversation context (only the system message remains; the log is kept) |
 | `/resume [number\|id]` | List sessions for the current directory numbered, switch in-process by number/id; switch directly with an argument |
-| `/status` | Show current configuration and session ID |
+| `/status` | Show configuration, session ID, last measured prompt tokens (if available), and current context estimates by category |
 | `/effort [level]` | Show or switch the reasoning effort for the current model |
 | `/skills [name]` | List skills; pass a name to activate and inject it |
 | `/copy` | Copy the last assistant reply to the system clipboard (pbcopy/xclip) |

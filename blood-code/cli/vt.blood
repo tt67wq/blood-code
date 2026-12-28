@@ -1128,15 +1128,19 @@ pub fn dispatch_slash(s: Slash, mut t: Turn, mut messages: Vec<gateway.ChatMessa
                 return out
             }
             if s.name == "status" {
-                // T-38: 实测优先（>0），否则回退 chars/4 估算（现行为）。
-                let used = if ctx.last_prompt_tokens > 0 { ctx.last_prompt_tokens } else { compactor.estimate_tokens(messages.view_of()) }
+                let parts = compactor.estimate_context(messages.view_of())
+                let estimated = parts.total()
+                let used = if ctx.last_prompt_tokens > 0 { ctx.last_prompt_tokens } else { estimated }
+                let source = if ctx.last_prompt_tokens > 0 { "last measured prompt" } else { "estimate, no usage" }
                 let window = if t.settings.context_window == 0 { budget } else { t.settings.context_window }
                 let effort = if t.settings.effort.is_empty() { "(unset)" } else { t.settings.effort.clone() }
                 out.line("session: ${t.id}")
                 out.line("model: ${t.settings.model}")
                 out.line("provider: ${t.settings.provider}")
                 out.line("effort: ${effort}")
-                out.line("context: ${used} used / ${window} window / ${budget} budget tokens")
+                out.line("context: ${used} used (${source}) / ${window} window / ${budget} budget tokens")
+                out.line("current estimate (tokens): ${estimated}")
+                out.line("  system ${parts.system} / summary ${parts.summary} / history ${parts.history} / tools ${parts.tools} / images ${parts.images}")
                 return out
             }
             if s.name == "effort" {

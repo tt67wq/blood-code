@@ -39,6 +39,21 @@ test "estimate counts content and tool_calls_json chars divided by 4" {
     assert estimate_tokens(empty[..]) == 0
 }
 
+test "context estimate carries remainders and only recognizes a summary at the head" {
+    let messages = [
+        msg("system", "1234567"),
+        msg("user", "x"),
+        assistant_calls("[{}]"),
+        tool_result("c1", "abc"),
+        // A later user quoting the marker is still ordinary history.
+        msg("user", "[conversation summary]\nx"),
+    ]
+    let parts = estimate_context(messages[..])
+    assert parts.system == 1 && parts.summary == 0
+    assert parts.history == 7 && parts.tools == 1 && parts.images == 0
+    assert parts.total() == estimate_tokens(messages[..])
+}
+
 test "should_compact fires strictly above 80 percent of the budget" {
     assert DEFAULT_BUDGET == 128_000
     // budget 100 -> threshold 80 tokens -> 320 chars

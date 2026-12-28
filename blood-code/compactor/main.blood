@@ -53,13 +53,46 @@ priv const IMAGE_TOKENS: u64 = 1000
 // contract wrote `view [T]`; toolchain 0.0.23 lowers view slices to invalid_bir,
 // so the borrow form `[T]` carries the same read-only semantics (T-10 note).
 pub fn estimate_tokens(messages: [gateway.ChatMessage]) -> u64 {
-    let chars: u64 = 0
-    let imgs: u64 = 0
-    for m in messages {
-        chars += message_chars(m)
-        imgs += m.images.len()
+    estimate_context(messages).total()
+}
+
+/// Current message estimates for /status, independent of gateway usage.
+@derive(Copy)
+pub struct ContextEstimate {
+    pub system: u64 = 0,
+    pub summary: u64 = 0,
+    pub history: u64 = 0,
+    pub tools: u64 = 0,
+    pub images: u64 = 0,
+}
+
+pub fn ContextEstimate.total(e: ContextEstimate) -> u64 {
+    e.system + e.summary + e.history + e.tools + e.images
+}
+
+pub fn estimate_context(messages: [gateway.ChatMessage]) -> ContextEstimate {
+    let parts = ContextEstimate {}
+    let carry = 0u64
+    for i in 0..messages.len() {
+        let m = messages[i]
+        // Carry fractional tokens between messages, rounding only the total down.
+        let content = (carry + m.content.len()) / 4
+        let chars = carry + message_chars(m)
+        // The remaining tokens come from tool_calls_json, even on assistant messages.
+        parts.tools += chars / 4 - content
+        carry = chars % 4
+        if m.role == "system" {
+            parts.system += content
+        } else if i == 1 && m.role == "user" && m.content.starts_with(SUMMARY_PREFIX) {
+            parts.summary += content
+        } else if m.role == "tool" {
+            parts.tools += content
+        } else {
+            parts.history += content
+        }
+        parts.images += m.images.len() * IMAGE_TOKENS
     }
-    return chars / 4 + imgs * IMAGE_TOKENS
+    return parts
 }
 
 /// Compaction starts once the estimate passes 80% of the budget.
@@ -104,9 +137,11 @@ pub fn plan(messages: [gateway.ChatMessage], budget: u64) -> Plan {
     }
 }
 
+priv const SUMMARY_PREFIX: str = "[conversation summary]\n"
+
 /// The summary stands in for the compacted prefix as one user message.
 pub fn summary_message(summary: str) -> gateway.ChatMessage {
-    gateway.ChatMessage { role: "user", content: "[conversation summary]\n${summary}" }
+    gateway.ChatMessage { role: "user", content: "${SUMMARY_PREFIX}${summary}" }
 }
 
 /// Request text asking the model to compress the given messages (Chinese).
