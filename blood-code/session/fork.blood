@@ -3,6 +3,9 @@ namespace session
 /// A tool call is an intermediate assistant frame. Only the plain assistant
 /// after all results closes a turn. Skills may add user frames to that turn.
 fn fork_end(frames: [Frame], turn: u64) -> (u64, u64) fails { CopyError, BadLine, std.json.Bad } {
+    // A compacted copy may start with the answer to a summarized user message.
+    // Only the first retained turn can start this way. Tool IDs still have to pair.
+    let summarized = frames.len() > 1 && frames[1].item_type == "context_checkpoint" && frames[1].covers_through_seq == 0
     let active = 0u64
     let last = 0u64
     let pending = std.BTreeSet.new<str>()
@@ -15,7 +18,8 @@ fn fork_end(frames: [Frame], turn: u64) -> (u64, u64) fails { CopyError, BadLine
             }
             continue
         }
-        if f.item_type == "user" && active == 0 && f.turn > last { active = f.turn }
+        let first_answer = summarized && last == 0 && f.item_type == "assistant"
+        if active == 0 && f.turn > last && (f.item_type == "user" || first_answer) { active = f.turn }
         if active == 0 || f.turn != active { fail BadLine { line: f.seq } }
         if f.item_type == "tool_result" {
             if !pending.remove(f.tool_call_id) { fail BadLine { line: f.seq } }

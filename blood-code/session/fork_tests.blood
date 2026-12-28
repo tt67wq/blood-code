@@ -70,3 +70,32 @@ test "fork: rejects corrupt frames and unsafe or missing images without touching
         assert std.sys.Fs.list(root)?.len() == 1
     }
 }
+
+test "fork: a compacted prefix can leave an assistant answer as the first retained frame" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sim.SimClockStore(), std.sim.SimClock } {
+        std.sys.Fs.make_dir_all("/logs/src")?
+        let log = Log.create("/logs/src", "src", "/ws")?
+        log.append_checkpoint(0, "previous user input")?
+        log.append_title("continued")?
+        log.append_assistant(3, "retained answer")?
+        log.append_user(4, "next")?
+        log.append_assistant(4, "done")?
+        assert fork_session("/logs", "src", "all", 0)? == 4
+        assert fork_session("/logs", "src", "cut", 3)? == 3
+        let kept = replay("/logs/cut/log.jsonl")?
+        assert kept.len() == 4 && kept[3].text == "retained answer"
+        assert kept[1].summary == "previous user input"
+
+        // The exception only covers the start of a summarized prefix.
+        log.append_assistant(5, "orphan")?
+        let stray: Option<u64> = try fork_session("/logs", "src", "stray", 0)
+        assert stray is .None
+        std.sys.Fs.make_dir_all("/logs/bad")?
+        let bad = Log.create("/logs/bad", "bad", "/ws")?
+        bad.append_checkpoint(0, "history")?
+        bad.append_tool_result(3, "missing", "unpaired")?
+        bad.append_assistant(3, "done")?
+        let unmatched: Option<u64> = try fork_session("/logs", "bad", "unmatched", 0)
+        assert unmatched is .None
+    }
+}
