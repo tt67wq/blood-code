@@ -100,6 +100,7 @@ bug（closed）：ISSUE-2 resume 回放历史时 Markdown 渲染丢失（T-45 �
 - `rex window ls --json` 字段是 `label`；skill 发现只认 4 根（.claude/.agents skills）
 
 功能 plan（待排期）：
+- T-48 图片路径提升：提交时文本里的图片文件路径 token（.png/.jpg/.jpeg/.gif/.webp，可带 @ 前缀/引号/句尾标点）→ 抽成附件（拷贝/记入 images/<n>.png）并把文本原地替换成 `[image #N]` 占位；`/image <path>` 命令挂单图；无图/非图/不存在保持原文本；rex Cmd+V 的 rex-clipboard-*.png 路径走此路径
 
 活页（未做）：
 - [ ] 双版本同任务集对照 → 转正（M5 收官门）
