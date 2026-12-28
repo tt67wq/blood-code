@@ -1,0 +1,74 @@
+namespace cli
+
+test "session contract: resume sends the compacted tool turn and attached follow-up intact" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sim.SimClockStore(), std.sim.SimClock, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home")])?), std.sys.Process.Test, std.sys.Stdio.Capture } {
+        std.sys.Fs.make_dir_all("/home/.blood-code")?
+        std.sys.write_text("/home/.blood-code/settings.json", r#"{"provider":"p","providers":{"p":{"base_url":"https://example.invalid"}},"models":{"p":"m"}}"#)?
+        let first = prepare_turn(["检查构建"])?
+        let path = "${first.dir}/log.jsonl"
+        first.log.append_title("检查构建")?
+        first.log.append_assistant(1, "需要构建日志")?
+        first.log.append_checkpoint(session.replay(path)?.len(), "等待日志")?
+        first.log.append_user(2, "分析日志")?
+        first.log.append_assistant(2, std.text.repeat("缺少配置\n", 200))?
+        let prefix_end = session.replay(path)?.len()
+
+        // 续问和工具轮先落盘，工作消息直接取自本轮输入。
+        let t = prepare_resume(first.id, ["检查配置"])?
+        let calls = tool_calls_array([gateway.ToolCall { id: "call_cfg", name: "codemode", arguments: r#"{"script":"text(42)"}"# }])
+        t.log.append_assistant_tools(t.turn, calls)?
+        t.log.append_tool_result(t.turn, "call_cfg", "42")?
+        let before = slash_messages()
+        for m in t.history.view_of() { before.push(m.clone()) }
+        before.push(gateway.ChatMessage { role: "user", content: t.msg.clone() })
+        before.push(gateway.ChatMessage { role: "assistant", content: "", tool_calls_json: calls })
+        before.push(gateway.ChatMessage { role: "tool", content: "42", tool_call_id: "call_cfg" })
+
+        // 新 checkpoint 只覆盖到长回复，工具轮和最终回答分处它的两侧。
+        let frames = session.replay(path)?
+        let plan = compactor.plan(before.view_of(), 256)
+        let summary = "构建缺少配置"
+        let working = compact_messages(before.view_of(), plan, summary)
+        let covers = covered_seq(frames.view_of(), before.view_of(), plan.summarize_through)
+        t.log.append_checkpoint(covers, summary)?
+        t.log.append_assistant(t.turn, "值为 42")?
+        working.push(gateway.ChatMessage { role: "assistant", content: "值为 42" })
+
+        std.sys.Fs.write("/home/shot.png", t48_png())?
+        let ctx = VtContext {}
+        let _ = attach_image_path("/home/shot.png", mut t, mut ctx)
+        t.log.append_user_images(4, "核对截图", ctx.pending_images.view_of())?
+        let image_seq = session.replay(path)?.len()
+        t.log.append_assistant(4, "一致")?
+        t.log.append_title("构建配置")?
+        working.push(gateway.ChatMessage { role: "user", content: "核对截图", images: ["${t.dir}/images/1.png"] })
+        working.push(gateway.ChatMessage { role: "assistant", content: "一致" })
+
+        let restored = slash_messages()
+        resume_into(first.id, mut t, mut restored, mut ctx, mut SlashOutcome.new())?
+        let body = gateway.request_body("m", restored.view_of())?
+        assert body == gateway.request_body("m", working.view_of())?
+        assert t.turn == 5 && ctx.title == "构建配置"
+        let wire = std.json.decode<std.json.Value>(body)?.get("messages")?
+        assert wire.len() == 8
+        assert (wire.at(1)?.get("content")?.as_str() ?? "") == compactor.summary_message(summary).content
+        assert wire.at(3)?.get("content")?.is_null()
+        assert (wire.at(3)?.get("tool_calls")?.at(0)?.get("id")?.as_str() ?? "") == "call_cfg"
+        assert (wire.at(4)?.get("tool_call_id")?.as_str() ?? "") == "call_cfg"
+        let parts = wire.at(6)?.get("content")?
+        assert (parts.at(0)?.get("text")?.as_str() ?? "") == "核对截图"
+        assert (parts.at(1)?.get("image_url")?.get("url")?.as_str() ?? "") == "data:image/png;base64,iVBORw0KGgo="
+
+        let previous = session.replay(path)?.len()
+        let next = prepare_resume(first.id, ["继续"])?
+        assert next.turn == t.turn && next.title == ctx.title
+        assert gateway.request_body("m", next.history.view_of())? == gateway.request_body("m", working.view_of()[1..working.len()])?
+        assert next.history[5].images[0] == "${t.dir}/images/1.png"
+        let saved = session.replay(path)?
+        assert saved[frames.len()].covers_through_seq == prefix_end
+        assert saved[image_seq - 1].images[0] == "images/1.png"
+        assert saved.len() == previous + 1
+        let last = saved[saved.len() - 1]
+        assert last.seq == previous + 1 && last.turn == next.turn && last.text == "继续"
+    }
+}
