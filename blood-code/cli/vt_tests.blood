@@ -139,9 +139,14 @@ test "vt wiring: real engine turn streams append-only lines + status into Stdio"
                 // Warning 面为空（正常回合无警告）
                 let err = std.sys.Stdio.Capture.stderr_text()?
                 assert err.is_empty()
-                // 帧落盘齐全
+                // 帧落盘齐全（T-65: 首回合自动标题也落一条 title 帧）
                 let frames = session.replay("${dir}/log.jsonl")?
-                assert frames.len() == 6
+                assert frames.len() == 7
+                let has_title = false
+                for f in frames.view_of() {
+                    if f.item_type == "title" && f.text == "跑个工具" { has_title = true }
+                }
+                assert has_title
             } catch { e => { src.cancel(); fail e } }
         }
     }
@@ -1923,9 +1928,11 @@ test "vt t47 wiring: /rename sets title, calls rename executor and writes OSC 2"
         // OSC 2 直接落 stdout（不进 scrollback 行）
         let stdout = std.sys.Stdio.Capture.stdout_text()?
         assert stdout.contains("\u{1b}]2;我的 会话\u{7}")
-        // slash 本地执行：session 日志帧数不变
+        // T-65: manual rename persists one title frame (crc-valid) for resume
         let after = session.replay("${t.dir}/log.jsonl")?
-        assert after.len() == before.len()
+        assert after.len() == before.len() + 1
+        assert after[after.len() - 1].item_type == "title"
+        assert after[after.len() - 1].text == "我的 会话"
     }
     }
 }
@@ -2608,6 +2615,31 @@ test "vt t49 slash: /resume <n> switches in-process; old log untouched, new log 
                 assert grown.len() == old_before.len() + 1
                 assert grown[grown.len() - 1].seq == old_before[old_before.len() - 1].seq + 1
                 assert grown[grown.len() - 1].text == "续问"
+            }
+        }
+    }
+}
+
+test "t65: /resume restores the target session's persisted title" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+        provide { std.sys.Stdio.Capture } {
+            let td = std.r#test.TempDir.with_prefix("t65r")?
+            defer td.close()?
+            let home = td.join("home")?
+            let old_dir = t49_make_session(home.clone(), "t65-old", "/work/dir", "旧问题", "旧答复")?
+            let old_log = session.Log.open_existing(old_dir.clone())?
+            old_log.append_title("手动标题")?
+            let cur_dir = t49_make_session(home.clone(), "t65-cur", "/work/dir", "当前问题", "当前答复")?
+            let cur_log = session.Log.open_existing(cur_dir.clone())?
+            let settings = config.Settings { provider: "magpie", base_url: "http://127.0.0.1:1/v1", model: "fake-model" }
+            let t = Turn { msg: "", settings: settings, home: home.clone(), id: "t65-cur", dir: cur_dir, log: cur_log, title: "旧进程标题" }
+            let messages = slash_messages()
+            let ctx = VtContext { title: "旧进程标题" }
+            provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("PWD", "/work/dir"), ("HOME", home.clone())])?) } {
+                let out = dispatch_slash(slash_req("/resume t65-old"), mut t, mut messages, 128_000, mut ctx)?
+                assert slash_text(out).contains("resumed t65-old")
+                assert t.title == "手动标题"
+                assert ctx.title == "手动标题"
             }
         }
     }

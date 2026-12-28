@@ -168,7 +168,7 @@ pub fn prepare_resume(id: str, args: [str]) -> Turn
     }
     let turn = last_turn + 1u64
     log.append_user(turn, msg)?
-    return Turn { msg: msg, settings: settings, home: home, id: id.clone(), dir: dir, log: log, turn: turn, history: hist }
+    return Turn { msg: msg, settings: settings, home: home, id: id.clone(), dir: dir, log: log, turn: turn, history: hist, title: session.title_of(frames.view_of()) }
 }
 
 /// One row of --list: session id, log mtime (ns), first user text preview.

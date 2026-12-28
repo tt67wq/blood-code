@@ -223,3 +223,23 @@ test "t49: replay reads session_created workspace; missing or bad shape yields e
         assert f2[1].workspace == ""
     }
 }
+
+test "t65: title frames round-trip and newest non-empty title wins" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sim.SimClockStore(), std.sim.SimClock } {
+        std.sys.Fs.make_dir_all("/s/v2/title1")?
+        let log = session.Log.create("/s/v2/title1", "title1", "/ws")?
+        log.append_user(1, "q")?
+        log.append_title("第一个标题")?
+        log.append_title("第二个标题")?
+        let frames = session.replay("/s/v2/title1/log.jsonl")?
+        assert frames.len() == 4
+        assert frames[0].item_type == ""
+        assert frames[2].item_type == "title" && frames[2].text == "第一个标题"
+        assert frames[3].item_type == "title" && frames[3].text == "第二个标题"
+        assert session.title_of(frames.view_of()) == "第二个标题"
+        // title is metadata only: history rebuild never turns it into a message
+        let hist = cli.history_from("", frames.view_of())
+        assert hist.len() == 1
+        assert hist[0].role == "user" && hist[0].content == "q"
+    }
+}

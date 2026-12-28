@@ -58,6 +58,8 @@ pub struct Turn {
     pub turn: u64 = 1,
     /// Prior chat messages on resume (empty for a fresh session).
     pub history: Vec<gateway.ChatMessage> = Vec.new(),
+    /// T-65: persisted title loaded on resume ("" = none/fresh).
+    pub title: str = "",
 }
 
 pub fn prepare_turn(args: [str]) -> Turn
