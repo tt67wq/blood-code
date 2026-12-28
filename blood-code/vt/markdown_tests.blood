@@ -123,6 +123,22 @@ test "markdown: code fence renders card head, bars and foot" {
     assert feed_text(mut s, "```\n") == "\u{1b}[38;5;245m╰${std.text.repeat("─", 23)}\u{1b}[0m\n"
 }
 
+test "markdown: fence keeps long info across chunks" {
+    let s = MarkdownStream.new(move Theme.dark())
+    assert feed_text(mut s, "```typescript file=") == ""
+    assert feed_text(mut s, "app.ts\n") == "\u{1b}[38;5;245m╭─ typescript file=app.ts \u{1b}[0m\n"
+}
+
+test "markdown: fence pads by display width in prefill" {
+    let hist = [
+        HistMsg { role: "assistant", content: "```示例\n```\n```这是一个很长的代码标题" },
+    ]
+    let rows = prefill_lines(hist, Theme.plain())
+    assert rows.len() == 3
+    assert rows[0].text == "blood-code: ╭─ 示例 ${std.text.repeat("─", 16)}\n"
+    assert rows[2].text == "╭─ 这是一个很长的代码标题 \n"
+}
+
 test "markdown: fence body highlights comments strings numbers keywords" {
     let s = MarkdownStream.new(move Theme.dark())
     let bar = "\u{1b}[38;5;245m│\u{1b}[0m "

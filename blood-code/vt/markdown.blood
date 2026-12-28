@@ -79,12 +79,13 @@ fn render_line(mut s: MarkdownStream, line: str, mut out: Vec<Line>) {
             s.in_fence = false
             out.push(Line { text: "${s.theme.dim}╰${std.text.repeat("─", MD_WIDTH - 1)}${s.theme.reset}\n", err: false })
         } else {
-            // 开围栏 → 卡片头行（信息串 trim，空则 code；可见宽 MD_WIDTH 列）
+            // 开围栏 → 卡片头行（信息串 trim，空则 code；不足 MD_WIDTH 列时补齐）
             s.in_fence = true
             let info = line[3..line.len()].trim()
             let lang = if info.is_empty() { "code" } else { info }
             let head = "╭─ ${lang} "
-            let fill = MD_WIDTH - std.text.str_width(head)
+            let width = std.text.str_width(head)
+            let fill = if width < MD_WIDTH { MD_WIDTH - width } else { 0 }
             out.push(Line { text: "${s.theme.dim}${head}${std.text.repeat("─", fill)}${s.theme.reset}\n", err: false })
         }
         return
