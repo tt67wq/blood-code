@@ -109,7 +109,7 @@ test "slash classify_action unknown command yields one guidance line" {
 
 test "slash help_lines lists fx commands in fx order with padded columns" {
     let lines = cli.help_lines()
-    let cmds = ["/help", "/clear", "/new", "/reset", "/resume", "/status", "/effort [level]", "/skills", "/copy", "/paste", "/image <path>", "/compact", "/rename <title>", "/quit"]
+    let cmds = ["/help", "/clear", "/new", "/reset", "/resume [number|id]", "/status", "/effort [level]", "/skills", "/copy", "/paste", "/image <path>", "/compact", "/rename <title>", "/quit"]
     let descs = [
         "show available slash commands",
         "start a fresh conversation while keeping managed processes",
@@ -408,4 +408,22 @@ test "slash completable_commands lists image as has_args; /im completes, /img no
     // /i 只命中 image
     assert cli.complete_count("/i") == 1
     assert cli.complete_command("/i", 0) == "/image "
+}
+
+// ---- T-49: /resume [number|id] 帮助行与补全 ----
+
+test "slash completable_commands lists resume as has_args; /resu completes with trailing space" {
+    let found = false
+    for (cmd, has_args) in cli.completable_commands().view_of() {
+        if cmd == "resume" {
+            found = true
+            assert has_args
+        }
+    }
+    assert found
+    assert cli.complete_count("/resu") == 1
+    assert cli.complete_command("/resu", 0) == "/resume "
+    // /re 三命中、/res 两命中不变（清单顺序 reset/resume/rename）
+    assert cli.complete_count("/re") == 3
+    assert cli.complete_count("/res") == 2
 }
