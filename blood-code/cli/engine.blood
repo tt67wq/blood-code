@@ -71,9 +71,67 @@ fn token_pipe_bridge(cancel: Option<std.tasks.CancelToken>, stop: std.tasks.Canc
     }
 }
 
-/// T-53 红阶段 stub：400 错误体是否上下文溢出（绿阶段按关键词判）。
+/// T-53: 400 错误体是否明确上下文溢出（大小写不敏感关键词：context/token/
+/// length/overflow/too long）。无关键词 → false（普通坏请求，不声称溢出）。
 fn overflow_400(body: [u8]) -> bool {
-    return true
+    let text = std.text.from_utf8_slice(body) ?? ""
+    let lower = std.text.lower(text)
+    return lower.contains("context") || lower.contains("token") || lower.contains("length") || lower.contains("overflow") || lower.contains("too long")
+}
+
+/// T-53: 摘要失败后 400 硬路径 Warning 文案（单点）：错误体有内容且无溢出
+/// 关键词 → 普通坏请求，不声称 context overflow；有溢出关键词 / 空体
+/// （vendored SSE 错误路径不带 body，无据可判）→ 保守超集文案保持。
+fn hard_400_warning(body: [u8]) -> str {
+    let plain = body.len() > 0u64 && !overflow_400(body)
+    let cause = if plain { "" } else { " (context overflow)" }
+    return "warning: gateway rejected the request with HTTP 400${cause} after compaction summary failed; aborting this turn without retry"
+}
+
+/// T-53: 摘要失败后的主请求先探 status：400 时把非 SSE JSON 错误体完整读回
+/// （read_all_bytes 无 SSE 行长限制），拼进 ClientError.Response.body——硬路径
+/// Warning 才有归因依据（普通坏请求 vs 溢出关键词）。恰一次请求：非 400 的流
+/// 就地按 gateway.chat_tools_effort 同款 SSE 消费（acc_* 公共面），字节形态不变。
+fn chat_prechecked(settings: config.Settings, messages: [gateway.ChatMessage], cancel: Option<std.tasks.CancelToken>, on_stream: (str, str) -> ()) -> gateway.Reply
+    needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.tasks.Tasks, std.sys.Fs }
+    fails { http.ClientError, std.Malformed }
+{
+    let body = gateway.request_body_tools_effort(settings.model, messages, TOOL_DESCRIPTION, settings.effort)?
+    let req = http.ClientRequest.post("${settings.base_url}/chat/completions").with_json_body(body)
+    let config = http.StreamConfig { allow_http: true, allow_private_ips: true }
+    let s = http.HttpStream.open(req, config)?
+    if http.HttpStream.status(s) == 400u16 {
+        let method = http.HttpStream.method(s)
+        let url = http.HttpStream.url(s)
+        let headers = http.HttpStream.headers(s)
+        // 读体失败（IO/超限/解码）→ 空体（无据可判，保守超集文案兜底）
+        let err_body = try { http.HttpStream.read_all_bytes(mut s)? } catch {
+            http.ClientError.Request { .. } => Vec.new<u8>(),
+            http.ClientError.Response { .. } => Vec.new<u8>(),
+        }
+        http.HttpStream.close(move s)
+        fail http.ClientError.Response { method: method, url: url, status: 400u16, headers: headers, body: err_body, kind: http.ResponseError.Status }
+    }
+    defer http.HttpStream.close(move s)
+    let parser = http.SseParser.new()
+    let acc = gateway.acc_new()
+    let events: u64 = 0
+    let done = false
+    loop {
+        let ev_opt = match cancel {
+            .Some(tok) => s.next_sse_with_cancel(mut parser, tok)?,
+            .None => s.next_sse(mut parser)?,
+        }
+        let .Some(ev) = ev_opt else { break () }
+        events += 1
+        if ev.data == "[DONE]" {
+            done = true
+            break ()
+        }
+        let (d, k) = gateway.acc_apply_stream(mut acc, ev.data)
+        on_stream(d, k)
+    }
+    return gateway.Reply { text: acc.text, events: events, done: done, tool_calls: gateway.acc_calls(acc), prompt_tokens: acc.prompt_tokens }
 }
 
 /// maybe_compact 的收尾形态（T-14）：summary_failed 表示本轮触发过压缩但摘要失败
@@ -151,18 +209,26 @@ pub fn run_turn(settings: config.Settings, mut t: Turn, mut messages: Vec<gatewa
         if c.summary_failed { summary_failed = true }
         // T-18: effort rides Settings (no new parameter); thinking flows out as
         // display-only events — never appended to messages, never logged.
-        let reply: Option<gateway.Reply> = try { .Some(gateway.chat_tools_effort(settings.base_url, settings.model, messages.view_of(), TOOL_DESCRIPTION, settings.effort, cancel, { delta, k => {
-            if !k.is_empty() { on_event(.Thinking { text: k.clone() }) }
-            if !delta.is_empty() { on_event(.Delta { text: delta.clone() }) }
-        } })?) } catch {
+        let reply: Option<gateway.Reply> = try { .Some(if summary_failed {
+            // T-53: 摘要已失败 → 主请求先探 status，400 错误体读回归因（恰一次请求）
+            chat_prechecked(settings, messages.view_of(), cancel, { delta, k => {
+                if !k.is_empty() { on_event(.Thinking { text: k.clone() }) }
+                if !delta.is_empty() { on_event(.Delta { text: delta.clone() }) }
+            } })?
+        } else {
+            gateway.chat_tools_effort(settings.base_url, settings.model, messages.view_of(), TOOL_DESCRIPTION, settings.effort, cancel, { delta, k => {
+                if !k.is_empty() { on_event(.Thinking { text: k.clone() }) }
+                if !delta.is_empty() { on_event(.Delta { text: delta.clone() }) }
+            } })?
+        }) } catch {
             // T-22: user interrupt aborts the stream mid-flight; clean stop, not a failure.
             http.ClientError.Request { kind: http.RequestError.Cancelled, .. } => {
                 cancelled = true
                 .None
             },
             // 第一层（警告继续）之后网关仍真溢出：清晰错误收尾，本轮失败，不许重试
-            http.ClientError.Response { status, .. } if summary_failed && status == 400u16 => {
-                on_event(.Warning { text: "warning: gateway rejected the request with HTTP 400 (context overflow) after compaction summary failed; aborting this turn without retry" })
+            http.ClientError.Response { status, body, .. } if summary_failed && status == 400u16 => {
+                on_event(.Warning { text: hard_400_warning(body.view_of()) })
                 .None
             },
             e => fail e,
@@ -179,7 +245,8 @@ pub fn run_turn(settings: config.Settings, mut t: Turn, mut messages: Vec<gatewa
         if r.tool_calls.len() == 0u64 {
             if summary_failed && !r.done && r.events == 0u64 && r.text.is_empty() {
                 // 真网关的 400 上下文超限是非 SSE JSON 错误体：SSE 读取零事件收场。
-                // 摘要已失败 + 零事件空回复 = 真溢出，硬失败收尾，不许重试。
+                // 摘要已失败 + 零事件空回复 = 现有溢出判据，硬失败收尾，不许重试。
+                // T-53: 此路无错误体可判（SSE 层已丢弃 JSON），保持保守超集文案。
                 on_event(.Warning { text: "warning: gateway returned an empty non-stream reply (context overflow) after compaction summary failed; aborting this turn without retry" })
                 done = false
                 hit_limit = false

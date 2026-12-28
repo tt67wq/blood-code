@@ -1392,13 +1392,13 @@ test "engine t53: overflow_400 recognizes overflow keywords, rejects plain bad r
     assert !overflow_400(std.bytes.of_str("").view_of())
 }
 
-test "engine t53: 400 with no error body keeps conservative overflow wording (nothing to attribute)" {
+test "engine t53: oversized 400 body is read back in full — plain body drops overflow claim" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
         let port: u16 = 39829
         let long = std.text.repeat("这是一段很长的历史消息内容用来把预算撑爆，", 40)
         let err_body = "{\"error\":{\"message\":\"invalid model name\",\"type\":\"invalid_request_error\",\"code\":\"bad_request\"}}"
-        // 超长单行（>SSE_LINE_MAX）走 http.ClientError.Response{status:400}；
-        // vendored SSE 错误路径 body 恒空——无据可判保持保守超集（T-14-review 备注）
+        // 超长单行（>SSE_LINE_MAX）旧 SSE 路径会 BadReply；T-53 预探 status
+        // 后 read_all_bytes 无行长限制，错误体完整读回 → 普通坏请求归因
         let big = "${err_body} ${std.text.repeat("x", 1_100_000u64)}"
         let replies = [
             http_400_reply(err_body),
@@ -1428,7 +1428,7 @@ test "engine t53: 400 with no error body keeps conservative overflow wording (no
                 assert round_status(out.hit_limit, out.done) == 1
                 assert events.len() == 2
                 assert events[0] == "W:warning: compaction summary was empty; continuing with full history"
-                assert events[1] == "W:warning: gateway rejected the request with HTTP 400 (context overflow) after compaction summary failed; aborting this turn without retry"
+                assert events[1] == "W:warning: gateway rejected the request with HTTP 400 after compaction summary failed; aborting this turn without retry"
                 let frames = session.replay("${dir}/log.jsonl")?
                 assert frames.len() == 3
             } catch { e => { src.cancel(); fail e } }
@@ -1478,18 +1478,19 @@ test "engine t53: overflow 400 after summary failure keeps the (context overflow
                 assert served == 2
                 assert round_status(out.hit_limit, out.done) == 1
                 assert events.len() == 2
-                // 溢出体（vendored SSE 路径 body 空 → 保守超集）：文案保持
+                // 溢出体完整读回（关键词命中）：保持 "(context overflow)"
                 assert events[1] == "W:warning: gateway rejected the request with HTTP 400 (context overflow) after compaction summary failed; aborting this turn without retry"
             } catch { e => { src.cancel(); fail e } }
         }
     }
 }
 
-test "engine t53: empty non-stream reply keeps conservative overflow wording (no error body to attribute)" {
+test "engine t53: non-SSE JSON 400 no longer lands in the empty-reply branch — attributed as plain" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
         let port: u16 = 39831
         let long = std.text.repeat("这是一段很长的历史消息内容用来把预算撑爆，", 40)
-        // 普通尺寸非 SSE JSON 400：SSE 读取零事件收场（无错误体可判 → 保守超集保持溢出文案）
+        // 普通尺寸非 SSE JSON 400：旧路径 SSE 零事件收场；T-53 预探 status 读回
+        // 错误体 → 普通坏请求归因（不再声称溢出）
         let err_body = "{\"error\":{\"message\":\"invalid model name\",\"code\":\"bad_request\"}}"
         let replies = [
             http_400_reply(err_body),
@@ -1516,8 +1517,8 @@ test "engine t53: empty non-stream reply keeps conservative overflow wording (no
                 assert served == 2
                 assert round_status(out.hit_limit, out.done) == 1
                 assert events.len() == 2
-                // 现有溢出判据（摘要失败 + 零事件空回复）：文案保持
-                assert events[1] == "W:warning: gateway returned an empty non-stream reply (context overflow) after compaction summary failed; aborting this turn without retry"
+                // T-53: 错误体可判 → 普通坏请求，不声称 context overflow
+                assert events[1] == "W:warning: gateway rejected the request with HTTP 400 after compaction summary failed; aborting this turn without retry"
             } catch { e => { src.cancel(); fail e } }
         }
     }
