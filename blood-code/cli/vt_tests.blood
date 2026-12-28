@@ -1761,7 +1761,7 @@ test "vt t47 wiring: auto-name fires once on first valid turn, not on the second
         let t = Turn { msg: "", settings: settings_for(port), home: t0.home, id: t0.id, dir: t0.dir, log: t0.log }
         let messages = Vec.new<gateway.ChatMessage>()
         messages.push(gateway.ChatMessage { role: "system", content: "sys" })
-        let ctx = VtContext {}
+        let ctx = VtContext { rex_tab: true }
         let src = std.tasks.CancelSource.new()
         defer src.close()
         scope {
@@ -1788,6 +1788,43 @@ test "vt t47 wiring: auto-name fires once on first valid turn, not on the second
     }
 }
 
+test "vt t47 fix: default VtContext never spawns rex (library/tests can't rename the rex tab)" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+    let spy_ch = std.sync.Channel.unbounded<std.sys.Command>()
+    let spy_tx = spy_ch.sink()
+    defer spy_ch_release(move spy_ch)
+    provide { std.sys.Stdio.Capture, ProcessSpy(move spy_tx), std.sys.Env.Fixed(std.sys.EnvMap.from([("REX_BLOCK", "block:t47")])?) } {
+        std.sys.Stdio.Capture.set_tty(true)
+        let port: u16 = 39989
+        let replies = [sse_reply([delta_chunk("答")], true)]
+        let td = std.r#test.TempDir.with_prefix("t47g1")?
+        defer td.close()?
+        let dir = td.join("g1")?
+        let t0 = turn_with_log(dir, "g1")?
+        let t = Turn { msg: "", settings: settings_for(port), home: t0.home, id: t0.id, dir: t0.dir, log: t0.log }
+        let messages = Vec.new<gateway.ChatMessage>()
+        messages.push(gateway.ChatMessage { role: "system", content: "sys" })
+        let ctx = VtContext {}
+        let src = std.tasks.CancelSource.new()
+        defer src.close()
+        scope {
+            let server = fork { fake_gateway(port, replies, src.token())? }
+            try {
+                vt_turn(mut t, mut messages, 128_000, "渲染我", mut BusyKeys.cooked(), mut ctx)
+                src.cancel()
+                let served = server.join()?
+                assert served == 1
+                let cmds = Vec.new<std.sys.Command>()
+                let _ = std.sync.Channel.drain(spy_ch, mut cmds)
+                // 默认 ctx（测试/库调用）：即便继承 REX_BLOCK 也不得 spawn rex
+                assert cmds.len() == 0
+                assert ctx.title == "渲染我"
+            } catch { e => { src.cancel(); fail e } }
+        }
+    }
+    }
+}
+
 test "vt t47 wiring: no REX_BLOCK skips rex rename but keeps title and OSC 2" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
     let spy_ch = std.sync.Channel.unbounded<std.sys.Command>()
@@ -1804,7 +1841,7 @@ test "vt t47 wiring: no REX_BLOCK skips rex rename but keeps title and OSC 2" {
         let t = Turn { msg: "", settings: settings_for(port), home: t0.home, id: t0.id, dir: t0.dir, log: t0.log }
         let messages = Vec.new<gateway.ChatMessage>()
         messages.push(gateway.ChatMessage { role: "system", content: "sys" })
-        let ctx = VtContext {}
+        let ctx = VtContext { rex_tab: true }
         let src = std.tasks.CancelSource.new()
         defer src.close()
         scope {
@@ -1872,7 +1909,7 @@ test "vt t47 wiring: /rename sets title, calls rename executor and writes OSC 2"
         let dir = td.join("r1")?
         let t = slash_turn_for(dir, "sid-t47", "fake-model")?
         let messages = slash_messages()
-        let ctx = VtContext {}
+        let ctx = VtContext { rex_tab: true }
         let before = session.replay("${t.dir}/log.jsonl")?
         let out = dispatch_slash(slash_req("/rename 我的 会话"), mut t, mut messages, 128_000, mut ctx)?
         assert slash_text(out).contains("renamed to \"我的 会话\"")
@@ -1933,7 +1970,7 @@ test "vt t47 wiring: manual rename freezes auto-name for later turns" {
         let t = Turn { msg: "", settings: settings_for(port), home: t0.home, id: t0.id, dir: t0.dir, log: t0.log }
         let messages = Vec.new<gateway.ChatMessage>()
         messages.push(gateway.ChatMessage { role: "system", content: "sys" })
-        let ctx = VtContext {}
+        let ctx = VtContext { rex_tab: true }
         let _ = dispatch_slash(slash_req("/rename manual"), mut t, mut messages, 128_000, mut ctx)?
         let src = std.tasks.CancelSource.new()
         defer src.close()

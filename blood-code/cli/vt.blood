@@ -70,7 +70,7 @@ fn title_clear() needs { std.sys.Stdio } {
 /// 可注入：测试提供间谍层记录 argv，不真调 rex）；OSC 2 与 rex 无关照写。
 fn set_session_title(title: str, mut ctx: VtContext) needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
     ctx.title = title.clone()
-    let _ = rex_rename(title)
+    if ctx.rex_tab { let _ = rex_rename(title) }
     title_write(title)
 }
 
@@ -159,6 +159,9 @@ pub struct VtContext {
     /// T-49: /resume 无参列表后的待选 id（mtime 倒序、排除当前，最多 20）。
     /// 下一次提交纯数字按 1 基序号、id 精确匹配 → 切换；其他文本清待选照常走。
     pub resume_pick: Option<Vec<str>> = .None,
+    /// T-47 fix: 仅真实 vt_run 会话置 true 才允许 spawn rex 改当前 tab 标签；
+    /// 默认 false——测试/库调用即使继承 REX_BLOCK 也不会误改所在 rex tab。
+    pub rex_tab: bool = false,
 }
 
 /// 从 type-ahead 中剥掉退出字节（3=Ctrl+C、4=Ctrl+D），返回是否要求退出。
@@ -1357,7 +1360,8 @@ fn vt_run(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64) -> u
 {
     let entered = std.os.term_exit_enter_raw(0, 1) == 0
     // T-38: 显示口径上下文贯穿整个交互会话（slash 与回合共享）。
-    let ctx = VtContext {}
+    // T-47 fix: 唯一真实运行入口，允许改当前 rex tab 标签。
+    let ctx = VtContext { rex_tab: true }
     if input_mode(entered) == "raw" {
         let code = vt_run_raw(mut t, mut messages, budget, mut ctx)?
         let _ = std.os.term_exit_finish_for(1, 1)
