@@ -179,13 +179,15 @@ test "vt t45: prefill renders assistant markdown (heading/bold/inline code/fence
         HistMsg { role: "assistant", content: "# 标题\n**粗** 和 `code`\n```json\n{\"a\": 1}\n```\n尾行" },
     ]
     let rows = prefill_lines(hist)
-    // 首行 = dim 前缀 + 渲染后首行（标题加粗）；围栏开/关行自身不输出
-    assert rows.len() == 4
-    assert rows[0].text == "\u{1b}[2mblood-code:\u{1b}[0m \u{1b}[1m标题\u{1b}[0m\n"
+    // T-56: 首行 = dim 前缀 + H1（粗+下划线+蓝）；围栏卡片化出 头/│/尾 三行
+    assert rows.len() == 6
+    assert rows[0].text == "\u{1b}[2mblood-code:\u{1b}[0m \u{1b}[1;4;38;5;75m标题\u{1b}[0m\n"
     // 后续渲染行不再加前缀（择一：只首行加前缀，测试锁定）
-    assert rows[1].text == "\u{1b}[1m粗\u{1b}[0m 和 \u{1b}[36mcode\u{1b}[0m\n"
-    assert rows[2].text == "\u{1b}[2m{\"a\": 1}\u{1b}[0m\n"
-    assert rows[3].text == "尾行\n"
+    assert rows[1].text == "\u{1b}[1m粗\u{1b}[0m 和 \u{1b}[38;5;252;48;5;238mcode\u{1b}[0m\n"
+    assert rows[2].text == "\u{1b}[38;5;245m╭─ json ${std.text.repeat("─", 16)}\u{1b}[0m\n"
+    assert rows[3].text == "\u{1b}[38;5;245m│\u{1b}[0m {\u{1b}[38;5;179m\"a\"\u{1b}[0m: \u{1b}[38;5;75m1\u{1b}[0m}\n"
+    assert rows[4].text == "\u{1b}[38;5;245m╰${std.text.repeat("─", 23)}\u{1b}[0m\n"
+    assert rows[5].text == "尾行\n"
     for r in rows.view_of() { assert !r.err }
 }
 
