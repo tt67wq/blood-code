@@ -106,5 +106,11 @@ pub fn load() -> Settings needs { std.sys.Fs, std.sys.Env } fails { MissingSetti
         std.json.Bad { .. } => 0,
     }
     let auto_compact_percent = if percent_raw >= 10 && percent_raw <= 80 { percent_raw } else { 0 }
-    return Settings { provider: provider, base_url: base_url, model: model, efforts: efforts, effort: effort, context_window: context_window, auto_compact_tokens: auto_compact_tokens, auto_compact_percent: auto_compact_percent }
+    // T-63: 顶层 prompt_suggestions.model。字符串 trim 非空才采用；
+    // 缺失/空/类型不对/非对象 → ""（关闭不报错，同 context_window 宽松口径）。
+    let suggest_raw = try { cur.field("prompt_suggestions")?.field("model")?.as_str()? } catch {
+        std.json.Bad { .. } => "",
+    }
+    let prompt_suggestion_model = suggest_raw.trim()
+    return Settings { provider: provider, base_url: base_url, model: model, efforts: efforts, effort: effort, context_window: context_window, auto_compact_tokens: auto_compact_tokens, auto_compact_percent: auto_compact_percent, prompt_suggestion_model: prompt_suggestion_model }
 }

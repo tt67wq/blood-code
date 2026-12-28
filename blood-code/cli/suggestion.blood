@@ -28,14 +28,46 @@ pub fn should_generate(g: Gate) -> bool {
     return g.model_configured && g.turn_completed && g.editor_empty && g.interactive_tui && !g.task_running
 }
 
-/// 回复 → 素材尾部（红阶段 stub：原样返回）。
+/// 回复 → 素材尾部：trim 后 ≤8000B；超限取尾部，起点落在 UTF-8 边界
+/// （fx sourceTail：向后跳过续字节）。空/坏 UTF-8 → None。
 pub fn source_tail(reply: str) -> Option<str> {
-    return .Some(reply.clone())
+    let trimmed = reply.trim_matches(" \t\r\n")
+    if trimmed.is_empty() { return .None }
+    let valid = try { std.bytes.validate_utf8(std.bytes.of_str(trimmed).view_of())?
+        true
+    } catch { std.Malformed { .. } => false }
+    if !valid { return .None }
+    if trimmed.len() <= MAX_SOURCE_TAIL_BYTES { return .Some(trimmed) }
+    let start = trimmed.len() - MAX_SOURCE_TAIL_BYTES
+    while start < trimmed.len() && !trimmed.is_char_boundary(start) {
+        start += 1
+    }
+    return .Some(trimmed[start..trimmed.len()].clone())
 }
 
-/// 模型输出 → 建议文本（红阶段 stub：原样返回）。
+/// 模型输出 → 建议文本（fx sanitizeSuggestion）：首行、trim 空白/引号/反引号、
+/// NONE 忽略大小写 → None、≤200B UTF-8 截断、去控制字符、再 trim；空/坏 UTF-8 → None。
 pub fn sanitize(raw: str) -> Option<str> {
-    return .Some(raw.clone())
+    let nl = try { raw.find("\n")? } catch { NotFound { .. } => raw.len() }
+    let first = raw[0..nl].clone()
+    let trimmed = first.trim_matches(" \t\r\"'`")
+    if trimmed.is_empty() { return .None }
+    if trimmed.lower() == "none" { return .None }
+    // 先截断再剥控制字符（fx：截断在剥字节前，输出有界）
+    let end = trimmed.floor_char_boundary(std.num.min(trimmed.len(), MAX_SUGGESTION_BYTES))
+    let bounded = trimmed[0..end]
+    let out = std.bytes.Bytes.new()
+    for b in std.bytes.of_str(bounded).view_of() {
+        if b >= 0x20 && b != 0x7f { out.push_byte(b) }
+    }
+    let text = try { out.to_str()? } catch { std.Malformed { .. } => return .None }
+    let cleaned = text.trim_matches(" \t\"'`")
+    if cleaned.is_empty() { return .None }
+    let valid = try { std.bytes.validate_utf8(std.bytes.of_str(cleaned).view_of())?
+        true
+    } catch { std.Malformed { .. } => false }
+    if !valid { return .None }
+    return .Some(cleaned)
 }
 
 /// 一次建议请求：system instructions + user source_tail（不带工具/历史）。
@@ -49,7 +81,10 @@ pub fn request(base_url: str, model: str, tail: str, cancel: std.tasks.CancelTok
         gateway.ChatMessage { role: "user", content: tail.clone() },
     ]
     let reply = try { gateway.chat(base_url, model, msgs, { _delta => () }, .Some(cancel))? } catch {
-        _ => return .None,
+        http.ClientError.Request { .. } => return .None,
+        http.ClientError.Response { .. } => return .None,
+        std.sys.IoError { .. } => return .None,
+        std.Malformed { .. } => return .None,
     }
     if cancel.is_cancelled() { return .None }
     return sanitize(reply.text)

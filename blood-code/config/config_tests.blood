@@ -188,7 +188,7 @@ test "config t37: percent boundary values 10 and 80 are valid" {
 
 /// 基础 settings + 追加顶层字段（extra 为空 = 原样）。
 fn settings_json_extra(extra: str) -> str {
-    let base = "{\"provider\":\"magpie\",\"providers\":{\"magpie\":{\"base_url\":\"http://x/v1\"}},\"models\":{\"magpie\":\"m\"}"
+    let base = "{\"provider\":\"magpie\",\"providers\":{\"magpie\":{\"base_url\":\"http://x/v1\"}},\"models\":{\"magpie\":\"m\"}}"
     if extra.is_empty() { return base }
     return "${base[0..base.len() - 1]},${extra}}"
 }
@@ -253,3 +253,4 @@ test "config t63: non-object prompt_suggestions keeps the feature off without er
         assert config.load()?.prompt_suggestion_model == ""
     }
 }
+
