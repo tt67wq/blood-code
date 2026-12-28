@@ -207,7 +207,9 @@ test "t49: workspace survives a partial UTF-8 character in the next frame" {
 test "t49: workspace still requires a complete first line within 64 KiB" {
     provide { std.sim.SimDisk(), std.sys.SimFs } {
         let first = "{\"kind\":\"session_created\",\"workspace\":\"/ws\"}"
-        std.sys.write_text("/log.jsonl", "${first}${std.text.repeat(" ", 65_536)}\n")?
-        assert first_line_workspace("/log.jsonl") == ""
+        let dir = resume_dir("/home", "long")
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.write_text("${dir}/log.jsonl", "${first}${std.text.repeat(" ", 65_536)}\n")?
+        assert sessions_in_workspace("/home", "/ws")?.is_empty()
     }
 }
