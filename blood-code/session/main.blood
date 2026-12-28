@@ -7,7 +7,7 @@ pub fn payload_crc(payload: str) -> u32 {
 
 /// Seal one payload into a log line: payload + ,"crc":"<8 hex>"} + newline.
 /// Contract: payload is an unterminated JSON object prefix (no top-level
-/// closing brace); Log.emit and slim copies supply the same format.
+/// closing brace); Log.emit and session copies supply the same format.
 /// seal computes crc over the payload as given and supplies the one closing
 /// brace, so the whole line is valid JSON. Nested object braces are untouched.
 pub fn seal(payload: str) -> str {

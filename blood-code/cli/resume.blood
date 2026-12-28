@@ -324,7 +324,7 @@ fn slim_session(id: str) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, s
     }
     let copy = new_id()
     let stats = try { session.slim(sessions_dir(home), id, copy)? } catch {
-        session.SlimError { why } => {
+        session.CopyError { why } => {
             std.sys.Stdio.eprintln("cannot slim session: ${why}")
             return 1
         },
