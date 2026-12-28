@@ -122,6 +122,13 @@ bug（closed）：ISSUE-2 resume 回放历史时 Markdown 渲染丢失（T-45 �
 
 - [ ] T-64 用户消息一眼定位（排队，依赖 T-63；同 worker fx2）：① 用户消息每物理行左侧 cyan 色条 `▌` + 反色 ` you #N ` 徽标（多行/折行续行都有条）；③ 编号从 1 递增、resume 续号；② 首行发 OSC 133 A/B（BEL）让 Rex/Ghostty `client.prompt.next/previous` 在自己的消息间跳（不发 1337 SetMark）；plain 零 SGR 保留结构字符与 OSC 133
 
+上下文压缩升级（借鉴 billion-context 机制；待排期，未派发；不改 80% 触发与 40% 保留口径 ≈ 51K ≈ 其 ~50K 工作区）：
+- [ ] A（P0，小）摘要质量：`summarize_prompt` 结构化模板（任务目标/已定决策/关键事实与路径/未完成事项/关键错误与修复；保留精确标识符与路径）+ 摘要长度上限（参考其摘要中位数 185 token）；首条 user 消息固定保留不压进摘要。落点 `compactor/main.blood:73,115`、`cli/engine.blood:368`
+- [ ] B（P0，中）大工具结果外置（CCR 思路）：单个 tool 结果 > 12–16KB → 全文写会话 blob 文件，tool 消息只留头部预览 + 文件路径；模型需要细节用已有 `read_file`/`run_command` 读回。日志原始帧保留全文供审计；发请求与 resume 重建走同一截断替换，避免 resume 后重新变大
+- [ ] C（P0，中）摘要块化 + 多代折叠：session checkpoint 扩成摘要块列表（或新增块帧；保留 `covered_seq` 语义，兼容旧会话；`session/main.blood:114`、`cli/engine.blood:380-430`）；每次只折叠新增区间，旧块不重写；system+旧块构成稳定前缀（prompt cache 更友好）；块过多/过大时把最旧几块折成高层块
+- [ ] D（P1，小到中）可恢复 + 可观测：块头带 `id + 覆盖 seq 区间`；`/expand <块id|关键词>` 从 `~/.blood-code/sessions/v2/<id>/log.jsonl` 取原始帧、按 token 上限截断后重注入（单次上限 + 块数上限防膨胀）；`/context`（或并入 `/status`）显示 system / 各摘要块 / 最近原文 / 工具结果占用；模型可直接 codemode `grep_files`/`run_command` 搜日志，不加新工具协议
+- 不搬（记录）：MITM 代理与 20+ 客户端适配、SQLite/MySQL 会话仓储、四个顶层工具（破坏 codemode 唯一工具）、模型主动 nudge 压缩（先不做）、多代 LSM 全量实现（先块化后按需高层折叠）；MIT 代码若照抄需评估署名条款
+
 VT 外观升级（外貌协会全量；T-56..T-60 全部完成）：
 - T-56 Markdown ✅（393 测试绿）
 - T-57 静态 chrome ✅（fec51fc）：256 色语义板、两行 dim header、状态行 `ctx ▰▰▱▱▱ 3.4k/128k (3%) · compact@128k`+阈值色、`📎 #N` 图片徽标、回合前空行+实时 `blood-code:` 前缀、`❯` 提示符+空输入 placeholder、`↻/⚠` 系统行、工具卡自适应宽 40..72+状态色；406 测试绿 + pyte PTY 复核
