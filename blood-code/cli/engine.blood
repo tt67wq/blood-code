@@ -88,50 +88,12 @@ fn hard_400_warning(body: [u8]) -> str {
     return "warning: gateway rejected the request with HTTP 400${cause} after compaction summary failed; aborting this turn without retry"
 }
 
-/// T-53: 摘要失败后的主请求先探 status：400 时把非 SSE JSON 错误体完整读回
-/// （read_all_bytes 无 SSE 行长限制），拼进 ClientError.Response.body——硬路径
-/// Warning 才有归因依据（普通坏请求 vs 溢出关键词）。恰一次请求：非 400 的流
-/// 就地按 gateway.chat_tools_effort 同款 SSE 消费（acc_* 公共面），字节形态不变。
+/// T-53: 摘要失败后的主请求保留 HTTP 400 响应体，供硬路径区分溢出和普通坏请求。
 fn chat_prechecked(settings: config.Settings, messages: [gateway.ChatMessage], cancel: Option<std.tasks.CancelToken>, on_stream: (str, str) -> ()) -> gateway.Reply
-    needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.tasks.Tasks, std.sys.Fs }
-    fails { http.ClientError, std.Malformed }
+    needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.tasks.Tasks, std.sys.Fs, GatewayConsole }
+    fails { http.ClientError, std.Malformed, std.sys.IoError }
 {
-    let body = gateway.request_body_tools_effort(settings.model, messages, TOOL_DESCRIPTION, settings.effort)?
-    let req = http.ClientRequest.post("${settings.base_url}/chat/completions").with_json_body(body)
-    let config = http.StreamConfig { allow_http: true, allow_private_ips: true }
-    let s = http.HttpStream.open(req, config)?
-    if http.HttpStream.status(s) == 400u16 {
-        let method = http.HttpStream.method(s)
-        let url = http.HttpStream.url(s)
-        let headers = http.HttpStream.headers(s)
-        // 读体失败（IO/超限/解码）→ 空体（无据可判，保守超集文案兜底）
-        let err_body = try { http.HttpStream.read_all_bytes(mut s)? } catch {
-            http.ClientError.Request { .. } => Vec.new<u8>(),
-            http.ClientError.Response { .. } => Vec.new<u8>(),
-        }
-        http.HttpStream.close(move s)
-        fail http.ClientError.Response { method: method, url: url, status: 400u16, headers: headers, body: err_body, kind: http.ResponseError.Status }
-    }
-    defer http.HttpStream.close(move s)
-    let parser = http.SseParser.new()
-    let acc = gateway.acc_new()
-    let events: u64 = 0
-    let done = false
-    loop {
-        let ev_opt = match cancel {
-            .Some(tok) => s.next_sse_with_cancel(mut parser, tok)?,
-            .None => s.next_sse(mut parser)?,
-        }
-        let .Some(ev) = ev_opt else { break () }
-        events += 1
-        if ev.data == "[DONE]" {
-            done = true
-            break ()
-        }
-        let (d, k) = gateway.acc_apply_stream(mut acc, ev.data)
-        on_stream(d, k)
-    }
-    return gateway.acc_reply(move acc, events, done)
+    return gateway.chat_tools_effort(settings.base_url, settings.model, messages, TOOL_DESCRIPTION, settings.effort, cancel, on_stream, true)?
 }
 
 /// maybe_compact 的收尾形态（T-14）：summary_failed 表示本轮触发过压缩但摘要失败
