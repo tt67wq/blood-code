@@ -4,6 +4,9 @@
 
 A personal coding agent CLI written in [Blood](https://github.com/anomalyco/blood). The design is inspired by fx (a Zig-based coding agent). Interaction is a plain-terminal VT interface (no full-screen TUI).
 
+
+[![demo](assets/demo.gif)](assets/demo.gif)
+
 ## Features
 
 - **codemode**: the only model-facing tool. A Lua sandbox (vendored via FFI) calls 7 built-in tools through the `tools.*` bridge: `read_file`, `write_file`, `edit_file`, `glob_files`, `grep_files`, `run_command`, `web_fetch`. At the protocol level there is only one kind of tool call.
@@ -112,7 +115,7 @@ During a turn, ESC / Ctrl+C only interrupt that turn and return to the prompt; t
 
 ```
 blood-code/
-  README.md  README.zh-CN.md  PLAN.md  Makefile  fixtures/  bin/(gitignored)
+  README.md  README.zh-CN.md  PLAN.md  Makefile  fixtures/  assets/(demo.gif)  bin/(gitignored)
   blood-code/            # Blood workspace (workspace.blood pins toolchain + grants)
     cli/                 # entry main / engine / VT interaction vt / resume / prompt / slash / skills
     config/              # settings loading

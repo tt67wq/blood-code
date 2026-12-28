@@ -4,6 +4,9 @@
 
 用 [Blood](https://github.com/anomalyco/blood) 语言编写的个人 coding agent CLI，设计上借鉴了 fx（Zig 版 coding agent）。交互是 VT 纯终端形态（非全屏 TUI）。
 
+
+[![演示](assets/demo.gif)](assets/demo.gif)
+
 ## 特性
 
 - **codemode**：唯一模型工具。Lua 沙箱（vendor Lua FFI）内通过 `tools.*` 桥调用 7 个内置工具：`read_file`、`write_file`、`edit_file`、`glob_files`、`grep_files`、`run_command`、`web_fetch`；协议层只有一种 tool_call。
@@ -112,7 +115,7 @@ blood-code --effort <level> ...     # 任意模式可加；level 须在模型 re
 
 ```
 blood-code/
-  README.md  README.zh-CN.md  PLAN.md  Makefile  fixtures/  bin/(gitignore)
+  README.md  README.zh-CN.md  PLAN.md  Makefile  fixtures/  assets/(demo.gif)  bin/(gitignore)
   blood-code/            # Blood workspace（workspace.blood 锁 toolchain + grants）
     cli/                 # 入口 main / 引擎 engine / VT 交互 vt / resume / prompt / slash / skills
     config/              # settings 读取
