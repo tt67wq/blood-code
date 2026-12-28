@@ -128,6 +128,51 @@ test "text output truncates at 1MiB with marker" {
     }
 }
 
+test "text output drops only the partial UTF-8 character" {
+    provide { LuaC, std.Unsafe, std.mem.Arena } {
+        let r = run("assert(not text(string.rep('中', 349526)))", Bridge { call: fake_bridge })
+        assert r.ok
+        let marker = "\n[output truncated at 1MiB]"
+        assert r.text_output.len() == 1048575 + marker.len()
+        assert r.text_output.ends_with("中${marker}")
+    }
+}
+
+test "text output stops after an exact fit and marks truncation once" {
+    provide { LuaC, std.Unsafe, std.mem.Arena } {
+        let r = run(r#"
+local line = string.rep('a', 1048576)
+assert(text(line))
+assert(not text(line))
+assert(not print(''))
+"#, Bridge { call: fake_bridge })
+        assert r.ok
+        let marker = "\n[output truncated at 1MiB]"
+        assert r.text_output.len() == 1048576 + marker.len()
+        assert r.text_output.ends_with("a${marker}")
+    }
+}
+
+test "text output counts the empty first line and keeps a whole UTF-8 character at the cut" {
+    provide { LuaC, std.Unsafe, std.mem.Arena } {
+        let r = run("assert(text('')) assert(not print(string.rep('中', 349526)))", Bridge { call: fake_bridge })
+        assert r.ok
+        let marker = "\n[output truncated at 1MiB]"
+        assert r.text_output.len() == 1048576 + marker.len()
+        assert r.text_output.starts_with("\n中")
+        assert r.text_output.ends_with("中${marker}")
+    }
+}
+
+test "text output accepts an empty last line when only the newline fits" {
+    provide { LuaC, std.Unsafe, std.mem.Arena } {
+        let r = run("assert(text(string.rep('a', 1048575))) assert(print(''))", Bridge { call: fake_bridge })
+        assert r.ok
+        assert r.text_output.len() == 1048576
+        assert r.text_output.ends_with("a\n")
+    }
+}
+
 test "string args pass through as raw json" {
     provide { LuaC, std.Unsafe, std.mem.Arena } {
         let r = run(r#"

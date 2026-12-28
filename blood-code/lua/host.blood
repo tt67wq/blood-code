@@ -179,16 +179,17 @@ end
 function text(v)
   if H.dropped then return false end
   local s = render(v)
-  local room = 1048576 - H.size
-  local complete = true
+  local sep = #H.lines > 0 and 1 or 0
+  local room = 1048576 - H.size - sep
   if #s > room then
-    s = s:sub(1, room)
     H.dropped = true
-    complete = false
+    if room < 0 then return false end
+    -- Cut before the character containing the first byte that won't fit.
+    s = s:sub(1, utf8.offset(s, 0, room + 1) - 1)
   end
   H.lines[#H.lines + 1] = s
-  H.size = H.size + #s + 1
-  return complete
+  H.size = H.size + sep + #s
+  return not H.dropped
 end
 print = text
 function store(k, v)
