@@ -2011,4 +2011,404 @@ test "vt t47 wiring: rex_rename failure is silent and never fails the turn" {
         assert !rex_rename("a title")
     }
 }
+// ---- T-48: 提交时图片路径提升 + /image <path>（红阶段先行）----
+// extract_image_paths 纯函数（Fs 真文件 TempDir）；提交接线走 fake_gateway；
+// /image 走 dispatch_slash（挂 pending 不发消息）。空文本兜底 " " 由 gateway
+// request_body 的 multipart 条件（content 非空）决定，测试锁定。
 
+/// PNG 头 8 字节（魔数最小合法样本）。
+fn t48_png() -> Vec<u8> {
+    return [137, 80, 78, 71, 13, 10, 26, 10]
+}
+
+test "vt t48 extract: single path, mid-sentence spacing, trailing punctuation stays" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("t48e1")?
+        defer td.close()?
+        let p = td.join("x.png")?
+        std.sys.Fs.write(p, t48_png())?
+        // 整行单路径 → 全替换
+        let one = extract_image_paths(p)?
+        assert one.paths.len() == 1
+        assert one.paths[0] == p
+        assert one.text == "[image #1]"
+        // 句中夹路径：前后空格保留
+        let mid = extract_image_paths("看图 ${p} 谢谢")?
+        assert mid.paths.len() == 1
+        assert mid.text == "看图 [image #1] 谢谢"
+        // 中文冒号紧贴路径（rex 粘贴常见形态）：前缀留在文本里
+        let glued = extract_image_paths("看图：${p}")?
+        assert glued.paths.len() == 1
+        assert glued.paths[0] == p
+        assert glued.text == "看图：[image #1]"
+        // 句尾标点留在文本里，不算路径
+        for punct in [",", ".", "!", "?", ";", ":"] {
+            let r = extract_image_paths("看 ${p}${punct} 后面")?
+            assert r.paths.len() == 1
+            assert r.paths[0] == p
+            assert r.text == "看 [image #1]${punct} 后面"
+        }
+        // 两处路径：编号递增
+        let two = extract_image_paths("${p} 和 ${p}")?
+        assert two.paths.len() == 2
+        assert two.text == "[image #1] 和 [image #2]"
+    }
+}
+
+test "vt t48 extract: @ prefix, quotes, escaped spaces, uppercase extension" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("t48e2")?
+        defer td.close()?
+        let p = td.join("x.png")?
+        std.sys.Fs.write(p, t48_png())?
+        // 可选 @ 前缀
+        let at = extract_image_paths("@${p}")?
+        assert at.paths.len() == 1
+        assert at.paths[0] == p
+        assert at.text == "[image #1]"
+        // 带空格文件名：双引号 / 单引号 / 反斜杠转义
+        let sp = td.join("a b.png")?
+        std.sys.Fs.write(sp, t48_png())?
+        let dq = extract_image_paths("\"${sp}\"")?
+        assert dq.paths.len() == 1
+        assert dq.paths[0] == sp
+        assert dq.text == "[image #1]"
+        let sq = extract_image_paths("'${sp}'")?
+        assert sq.paths.len() == 1
+        assert sq.paths[0] == sp
+        let esc_dir = td.path()
+        let esc = extract_image_paths("${esc_dir}/a\\ b.png")?
+        assert esc.paths.len() == 1
+        assert esc.paths[0] == sp
+        assert esc.text == "[image #1]"
+        // 引号 + 句尾逗号：逗号留在文本
+        let qp = extract_image_paths("\"${sp}\", ok")?
+        assert qp.paths.len() == 1
+        assert qp.text == "[image #1], ok"
+        // 扩展名大小写不敏感
+        let up = td.join("y.JPG")?
+        std.sys.Fs.write(up, [255, 216, 255, 224, 0, 16, 74, 70])?
+        let u = extract_image_paths(up)?
+        assert u.paths.len() == 1
+        assert u.paths[0] == up
+    }
+}
+
+test "vt t48 extract: non-image extension, missing file, bad magic, tiny file stay untouched" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("t48e3")?
+        defer td.close()?
+        // 非图片扩展名：文本原样
+        let txt = td.join("note.txt")?
+        std.sys.Fs.write(txt, t48_png())?
+        let r1 = extract_image_paths("读 ${txt}")?
+        assert r1.paths.len() == 0
+        assert r1.text == "读 ${txt}"
+        // 不存在的文件：原样不报错
+        let missing = td.join("nope.png")?
+        let r2 = extract_image_paths(missing)?
+        assert r2.paths.len() == 0
+        assert r2.text == missing
+        // 魔数不符：原样
+        let fake = td.join("fake.png")?
+        std.sys.Fs.write(fake, std.bytes.of_str("this is not a png at all"))?
+        let r3 = extract_image_paths(fake)?
+        assert r3.paths.len() == 0
+        assert r3.text == fake
+        // 太小（< 8 字节）：原样
+        let tiny = td.join("tiny.png")?
+        std.sys.Fs.write(tiny, [137, 80, 78])?
+        let r4 = extract_image_paths(tiny)?
+        assert r4.paths.len() == 0
+        assert r4.text == tiny
+        // 目录不是普通文件：原样
+        let d = td.join("dir.png")?
+        std.sys.Fs.make_dir_all(d)?
+        let r5 = extract_image_paths(d)?
+        assert r5.paths.len() == 0
+        assert r5.text == d
+        // 无扩展名普通词：原样
+        let r6 = extract_image_paths("hello world")?
+        assert r6.paths.len() == 0
+        assert r6.text == "hello world"
+    }
+}
+
+test "vt t48 extract: gif and webp magic recognized" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("t48e4")?
+        defer td.close()?
+        let g = td.join("g.gif")?
+        std.sys.Fs.write(g, std.bytes.of_str("GIF89a.."))?
+        let rg = extract_image_paths(g)?
+        assert rg.paths.len() == 1
+        let w = td.join("w.webp")?
+        std.sys.Fs.write(w, std.bytes.of_str("RIFF....WEBPVP8 "))?
+        let rw = extract_image_paths(w)?
+        assert rw.paths.len() == 1
+    }
+}
+
+/// T-48 假网关：读完整请求体后经 channel 送回（断言发出去的 ChatMessage），
+/// 再回放一段 SSE。结构与 fake_gateway 同款（Content-Length 读满）。
+fn t48_capture_gateway(port: u16, reply: str, tx: std.sync.Sink<str>, tok: std.tasks.CancelToken) -> u64 needs { std.sys.Net, std.tasks.Tasks } fails { std.sys.IoError } {
+    let listener = std.sys.Net.listen(.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f00_0001 }, port: port }, std.sys.ListenOptions {})?
+    defer std.sys.Net.close_quiet(move listener)
+    let conn = loop {
+        if tok.is_cancelled() { return 0 }
+        let c: Option<std.os.Fd> = try { .Some(std.sys.Net.accept_nonblocking(listener)?) } catch { std.sys.IoError { .. } => .None }
+        let .Some(fd) = c else {
+            let _ = try { std.tasks.sleep(std.time.millis(2))? } catch { std.tasks.Cancelled { .. } => () }
+            continue ()
+        }
+        break fd
+    }
+    defer std.sys.Net.close_quiet(move conn)
+    std.sys.Net.set_nonblocking(conn, false)?
+    let buf = std.bytes.Bytes.new()
+    loop {
+        if tok.is_cancelled() { return 0 }
+        let n = std.sys.Net.recv_upto(conn, mut buf, 65536)?
+        if n == 0 { break () }
+        let s = buf.to_str() ?? ""
+        let .Some(at) = try { .Some(s.find("\r\n\r\n")?) } catch { NotFound {} => .None } else { continue () }
+        let want = content_length(s)
+        if buf.len() >= at + 4 + want { break () }
+    }
+    match tx.try_send(buf.to_str() ?? "") { .Ok(_) => (), .Err(_) => () }
+    std.sys.Net.send(conn, std.bytes.of_str(reply).view_of())?
+    std.sys.Net.shutdown_write(conn)?
+    return 1
+}
+
+fn t48_sink_drop_str(move tx: std.sync.Sink<str>) {
+    tx.release()
+}
+
+fn t48_ch_release_str(move ch: std.sync.Channel<str>) {
+    ch.release()
+}
+
+test "vt t48 submit: text path becomes attachment, wire content carries [image #1], file copied" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+    provide { std.sys.Stdio.Capture } {
+        let port: u16 = 39971
+        let td = std.r#test.TempDir.with_prefix("t48s1")?
+        defer td.close()?
+        let src_img = td.join("x.png")?
+        std.sys.Fs.write(src_img, t48_png())?
+        let dir = td.join("s1")?
+        let t0 = turn_with_log(dir, "sid-t48-s1")?
+        let t = Turn { msg: "", settings: settings_for(port), home: t0.home, id: t0.id, dir: t0.dir, log: t0.log }
+        let messages = slash_messages()
+        let ctx = VtContext {}
+        let next = submit_slash_or_text("看图：${src_img}", mut t, mut messages, 128_000, false, mut ctx)?
+        let .Engine { text } = next else {
+            assert false
+            return
+        }
+        assert text == "看图：[image #1]"
+        assert ctx.pending_images.len() == 1
+        assert ctx.pending_images[0] == "images/1.png"
+        // 拷贝落盘（不是引用原路径）
+        let copied = std.sys.Fs.read("${dir}/images/1.png")?
+        assert copied.len() == 8
+        assert copied[0] == 137
+        // 假网关收帧：multipart 1 图 + content 替换后文本
+        let cap_ch = std.sync.Channel.unbounded<str>()
+        let cap_tx = cap_ch.sink()
+        defer t48_ch_release_str(move cap_ch)
+        let src = std.tasks.CancelSource.new()
+        defer src.close()
+        scope {
+            let server = fork { t48_capture_gateway(port, sse_reply([delta_chunk("好")], true), cap_tx, src.token())? }
+            try {
+                vt_turn(mut t, mut messages, 128_000, text, mut BusyKeys.cooked(), mut ctx)
+                src.cancel()
+                let served = server.join()?
+                assert served == 1
+                assert ctx.pending_images.len() == 0
+                let bodies = cap_ch.into_vec()
+                assert bodies.len() == 1
+                assert bodies[0].contains("看图：[image #1]")
+                assert bodies[0].contains("image_url")
+                assert bodies[0].contains("data:image/png;base64,")
+                // user 帧存相对名 + 替换后文本
+                let frames = session.replay("${dir}/log.jsonl")?
+                let user = frames[1]
+                assert user.item_type == "user"
+                assert user.text == "看图：[image #1]"
+                assert user.images.len() == 1
+                assert user.images[0] == "images/1.png"
+            } catch { e => { src.cancel(); fail e } }
+        }
+    }
+    }
+}
+
+test "vt t48 submit: whole-line rex clipboard path is an image, not an unknown command" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+    provide { std.sys.Stdio.Capture } {
+        let port: u16 = 39972
+        let td = std.r#test.TempDir.with_prefix("t48s2")?
+        defer td.close()?
+        // rex 剪贴板形态：绝对路径、以 / 开头、临时目录
+        let rex_dir = td.join("T")?
+        std.sys.Fs.make_dir_all(rex_dir)?
+        let src_img = "${rex_dir}/rex-clipboard-0A1B2C3D.png"
+        std.sys.Fs.write(src_img, t48_png())?
+        let dir = td.join("s2")?
+        let t0 = turn_with_log(dir, "sid-t48-s2")?
+        let t = Turn { msg: "", settings: settings_for(port), home: t0.home, id: t0.id, dir: t0.dir, log: t0.log }
+        let messages = slash_messages()
+        let ctx = VtContext {}
+        let next = submit_slash_or_text(src_img, mut t, mut messages, 128_000, false, mut ctx)?
+        let .Engine { text } = next else {
+            assert false
+            return
+        }
+        // 不报 unknown command；空文本兜底锁定为 " "（gateway multipart 要求非空 content）
+        let out0 = std.sys.Stdio.Capture.stdout_text()?
+        assert !out0.contains("unknown command")
+        assert text == " "
+        assert ctx.pending_images.len() == 1
+        let cap_ch = std.sync.Channel.unbounded<str>()
+        let cap_tx = cap_ch.sink()
+        defer t48_ch_release_str(move cap_ch)
+        let src = std.tasks.CancelSource.new()
+        defer src.close()
+        scope {
+            let server = fork { t48_capture_gateway(port, sse_reply([delta_chunk("好")], true), cap_tx, src.token())? }
+            try {
+                vt_turn(mut t, mut messages, 128_000, text, mut BusyKeys.cooked(), mut ctx)
+                src.cancel()
+                let served = server.join()?
+                assert served == 1
+                let bodies = cap_ch.into_vec()
+                assert bodies.len() == 1
+                // 空文本兜底 " " 保住 multipart：图真的发出去了
+                assert bodies[0].contains("image_url")
+                assert bodies[0].contains("\"type\":\"text\",\"text\":\" \"")
+            } catch { e => { src.cancel(); fail e } }
+        }
+    }
+    }
+}
+
+test "vt t48 submit: path-only line with trailing punctuation still submits; pending appended after paste" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+    provide { std.sys.Stdio.Capture, std.sys.Process.Test } {
+        let td = std.r#test.TempDir.with_prefix("t48s3")?
+        defer td.close()?
+        let src_img = td.join("x.png")?
+        std.sys.Fs.write(src_img, t48_png())?
+        let dir = td.join("s3")?
+        let t = slash_turn_for(dir, "sid-t48-s3", "fake-model")?
+        let messages = slash_messages()
+        let ctx = VtContext {}
+        // 已有待发图（/paste 语义）：路径提升的编号接在其后
+        std.sys.Fs.make_dir_all("${dir}/images")?
+        std.sys.Fs.write("${dir}/images/1.png", t48_png())?
+        ctx.pending_images.push("images/1.png")
+        let next = submit_slash_or_text("${src_img}.", mut t, mut messages, 128_000, false, mut ctx)?
+        let .Engine { text } = next else {
+            assert false
+            return
+        }
+        // 句尾句点留在文本里 → 不是空文本，无需兜底
+        assert text == "[image #1]."
+        assert ctx.pending_images.len() == 2
+        assert ctx.pending_images[1] == "images/2.png"
+        assert std.sys.Fs.exists("${dir}/images/2.png")?
+        // 已存在 images/3.png（上一会话遗留）→ 用下一个空位 4
+        std.sys.Fs.write("${dir}/images/3.png", t48_png())?
+        let next2 = submit_slash_or_text(src_img, mut t, mut messages, 128_000, false, mut ctx)?
+        let .Engine { text: text2 } = next2 else {
+            assert false
+            return
+        }
+        assert text2 == " "
+        assert ctx.pending_images.len() == 3
+        assert ctx.pending_images[2] == "images/4.png"
+        // 不识别的路径原样进引擎（不报错）
+        let missing = "${td.path()}/nope.png"
+        let next3 = submit_slash_or_text(missing, mut t, mut messages, 128_000, false, mut ctx)?
+        let .Engine { text: text3 } = next3 else {
+            assert false
+            return
+        }
+        assert text3 == missing
+        assert ctx.pending_images.len() == 3
+    }
+    }
+}
+
+test "vt t48 /image: attaches pending without sending, prints attached line" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+    provide { std.sys.Stdio.Capture, std.sys.Process.Test } {
+        let td = std.r#test.TempDir.with_prefix("t48i1")?
+        defer td.close()?
+        let src_img = td.join("shot.png")?
+        std.sys.Fs.write(src_img, t48_png())?
+        let dir = td.join("i1")?
+        let t = slash_turn_for(dir, "sid-t48-i1", "fake-model")?
+        let messages = slash_messages()
+        let ctx = VtContext {}
+        let before = session.replay("${t.dir}/log.jsonl")?
+        let out = dispatch_slash(slash_req("/image ${src_img}"), mut t, mut messages, 128_000, mut ctx)?
+        assert slash_text(out) == "attached image: shot.png\n"
+        assert ctx.pending_images.len() == 1
+        assert ctx.pending_images[0] == "images/1.png"
+        assert std.sys.Fs.exists("${dir}/images/1.png")?
+        // 不立即发消息、不写日志帧
+        assert messages.len() == 1
+        let after = session.replay("${t.dir}/log.jsonl")?
+        assert after.len() == before.len()
+        // 提示符占位显示 [image #1]
+        assert image_placeholder(ctx.pending_images.view_of()) == "[image #1] "
+        // /img 别名同语义，编号顺延
+        let out2 = dispatch_slash(slash_req("/img ${src_img}"), mut t, mut messages, 128_000, mut ctx)?
+        assert slash_text(out2) == "attached image: shot.png\n"
+        assert ctx.pending_images.len() == 2
+        assert ctx.pending_images[1] == "images/2.png"
+        // 引号路径也认
+        let sp = td.join("a b.png")?
+        std.sys.Fs.write(sp, t48_png())?
+        let out3 = dispatch_slash(slash_req("/image \"${sp}\""), mut t, mut messages, 128_000, mut ctx)?
+        assert slash_text(out3) == "attached image: a b.png\n"
+        assert ctx.pending_images.len() == 3
+    }
+    }
+}
+
+test "vt t48 /image: empty usage, missing file, non-image leave pending unchanged" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+    provide { std.sys.Stdio.Capture, std.sys.Process.Test } {
+        let td = std.r#test.TempDir.with_prefix("t48i2")?
+        defer td.close()?
+        let dir = td.join("i2")?
+        let t = slash_turn_for(dir, "sid-t48-i2", "fake-model")?
+        let messages = slash_messages()
+        let ctx = VtContext {}
+        let out = dispatch_slash(slash_req("/image"), mut t, mut messages, 128_000, mut ctx)?
+        assert slash_text(out) == "usage: /image <path>\n"
+        assert ctx.pending_images.len() == 0
+        let missing = "${td.path()}/nope.png"
+        let out2 = dispatch_slash(slash_req("/image ${missing}"), mut t, mut messages, 128_000, mut ctx)?
+        assert slash_text(out2) == "image file not found\n"
+        assert ctx.pending_images.len() == 0
+        let txt = td.join("note.txt")?
+        std.sys.Fs.write(txt, t48_png())?
+        let out3 = dispatch_slash(slash_req("/image ${txt}"), mut t, mut messages, 128_000, mut ctx)?
+        assert slash_text(out3) == "unsupported image type\n"
+        assert ctx.pending_images.len() == 0
+        let fake = td.join("fake.png")?
+        std.sys.Fs.write(fake, std.bytes.of_str("this is not a png at all"))?
+        let out4 = dispatch_slash(slash_req("/img ${fake}"), mut t, mut messages, 128_000, mut ctx)?
+        assert slash_text(out4) == "unsupported image type\n"
+        assert ctx.pending_images.len() == 0
+        // 失败不落任何图文件
+        assert !std.sys.Fs.exists("${dir}/images/1.png")?
+    }
+    }
+}
