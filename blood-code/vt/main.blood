@@ -14,8 +14,8 @@ namespace vt
 //   keyboard 协议反而会把 cooked 输入变成 CSI 序列。
 // 依赖方向：vt 不 import cli/gateway（cli 依赖 vt）；事件/历史经 Ev/HistMsg 镜像。
 
-/// 数字千分位（状态行 169,420 形态）。
-pub fn thousands(n: u64) -> str {
+/// 数字千分位（T-57 起状态行走 k 缩写，此面仅测试锁定，priv 不出包）。
+priv fn thousands(n: u64) -> str {
     let digits = "${n}"
     let out = ""
     let len = digits.len()
@@ -28,19 +28,32 @@ pub fn thousands(n: u64) -> str {
     return out
 }
 
-/// 回合收尾状态行（Zig orchestrator.zig:6715 格式，前缀 [blood-code]）。
-/// used = compactor.estimate_tokens(messages)；budget = compact 预算（真实触发点）；
-/// window = 模型真实 context window（0=未知）。
-/// T-19：window 已知 → 分母=window、pct=used/window（超窗封顶 100）、compact at=budget；
-/// window 0 → 现状原样（分母=budget、pct=used/budget，不封顶）。
+/// 回合收尾状态行（T-57 瘦身：ctx 进度条 + k 缩写 + 阈值色整行）。
+/// T-19 语义保持：window 已知 → 分母=window、pct=used/window 封顶 100；
+/// window 0 → 分母=budget、pct 不封顶；compact@ 恒为 budget。
+/// 进度条 5 格 floor(pct*5/100) clamp 0..5；pct>=90 RED、>=70 YELLOW、否则 DIM。
 pub fn status_line(used: u64, budget: u64, window: u64) -> str {
-    if window == 0 {
-        let pct = if budget == 0 { 0 } else { (used * 100 + budget / 2) / budget }
-        return "[blood-code] context ${thousands(used)} / ${thousands(budget)} tokens (${pct}%), compact at ${thousands(budget)}"
+    let den = if window == 0 { budget } else { window }
+    let raw_pct = if den == 0 { 0 } else { (used * 100 + den / 2) / den }
+    let pct = if window == 0 { raw_pct } else { std.num.min(raw_pct, 100) }
+    let filled = std.num.min(pct * 5 / 100, 5)
+    let bar = "${std.text.repeat("▰", filled)}${std.text.repeat("▱", 5 - filled)}"
+    let color = if pct >= 90 { RED } else if pct >= 70 { YELLOW } else { DIM }
+    return "${color}ctx ${bar} ${abbr_k(used)}/${abbr_k(den)} (${pct}%) · compact@${abbr_k(budget)}${RESET}"
+}
+
+/// 数字缩写：<1000 原样；>=1000 用 k（<100k 一位小数，>=100k 取整）。
+fn abbr_k(n: u64) -> str {
+    if n < 1000 { return "${n}" }
+    let k = n / 1000
+    if k < 100 {
+        // 一位小数四舍五入；进位到 100k 走取整形态
+        let tenths = ((n % 1000) + 50) / 100
+        if tenths == 0 { return "${k}k" }
+        if tenths == 10 { return "${k + 1}k" }
+        return "${k}.${tenths}k"
     }
-    let capped = std.num.min(used, window)
-    let pct = (capped * 100 + window / 2) / window
-    return "[blood-code] context ${thousands(used)} / ${thousands(window)} tokens (${pct}%), compact at ${thousands(budget)}"
+    return "${k}k"
 }
 
 /// 一行输入的去向。
@@ -253,7 +266,8 @@ pub fn LineState.feed(mut s: LineState, ev: view terminal.Event, busy: bool) -> 
 priv fn redraw_seq(text: str, caret_cells: u64, cols: u64) -> std.bytes.Bytes {
     let out = std.bytes.Bytes.new()
     if !text.contains("\n") {
-        out.push_str("\r> ")
+        out.push_str("\r")
+        out.push_str(PROMPT)
         out.push_str(text)
         out.push_str("\u{1b}[K")
         let total = std.text.str_width(text)
@@ -291,7 +305,7 @@ priv fn redraw_seq(text: str, caret_cells: u64, cols: u64) -> std.bytes.Bytes {
     loop (i: u64 = 0) {
         let st = starts[i]
         let en = if i + 1 < starts.len() { starts[i + 1] - 1 } else { text.len() }
-        if i == 0 { out.push_str("> ") } else { out.push_str("  ") }
+        if i == 0 { out.push_str(PROMPT) } else { out.push_str("  ") }
         out.push_str(text[st..en])
         out.push_str("\u{1b}[K")
         if i + 1 >= starts.len() { break }
@@ -400,44 +414,57 @@ pub fn event_lines(ev: view Ev) -> Vec<Line> {
         // 正文 Delta 无包裹，天然恢复正常色）。空增量不出行。
         .Thinking { text } => {
             if !text.is_empty() {
-                out.push(Line { text: "\u{1b}[2m${text}\u{1b}[0m", err: false })
+                out.push(Line { text: "${DIM}${text}${RESET}", err: false })
             }
         },
         .ToolStart { name, script, .. } => {
-            let head = "╭─ ${name} "
-            out.push(Line { text: "${DIM}╭─${RESET} ${name} ${DIM}${std.text.repeat("─", CARD_WIDTH - std.text.str_width(head))}${RESET}\n", err: false })
-            if !script.is_empty() {
-                let lines = script.lines()
-                let shown = if lines.len() > CODE_PREVIEW_LINES { CODE_PREVIEW_LINES } else { lines.len() }
-                for i in 0..shown {
-                    out.push(Line { text: "${DIM}│${RESET} ${lines[i]}\n", err: false })
-                }
-                if lines.len() > shown {
-                    out.push(Line { text: "${DIM}│ … (${lines.len() - shown} more lines)${RESET}\n", err: false })
-                }
+            // T-57: 宽度自适应 clamp(内容需要宽, 40, 72)；头行名 ACCENT、rail 灰
+            let lines = script.lines()
+            let shown = if lines.len() > CODE_PREVIEW_LINES { CODE_PREVIEW_LINES } else { lines.len() }
+            let w = card_width("╭─ ${name} ", lines.view_of(), shown, lines.len())
+            out.push(Line { text: "${DIM}╭─ ${HEAD_ACCENT}${name}${RESET} ${DIM}${std.text.repeat("─", w - std.text.str_width("╭─ ${name} "))}${RESET}\n", err: false })
+            for i in 0..shown {
+                out.push(Line { text: "${DIM}│${RESET} ${lines[i]}\n", err: false })
+            }
+            if lines.len() > shown {
+                out.push(Line { text: "${DIM}│ … (${lines.len() - shown} more lines)${RESET}\n", err: false })
             }
         },
         .ToolDone { result, calls, ms, .. } => {
+            let all_ok = true
+            for c in calls.view_of() {
+                if !c.ok { all_ok = false }
+            }
+            let body = if result == "(script ran ok; no text() output)" { "" } else { result }
+            let lines = body.lines()
+            let shown = if lines.len() > OUTPUT_PREVIEW_LINES { OUTPUT_PREVIEW_LINES } else { lines.len() }
+            // 宽度 = 头/尾/预览行（含 │ 前缀）最大可见宽；calls 行也参与
+            let tail = " Took ${format_ms(ms)} "
+            let need = std.num.max(CARD_WIDTH, 2 + std.text.str_width(tail))
+            let w0 = card_width("╰${tail}", lines.view_of(), shown, lines.len())
+            let w = std.num.max(need, w0)
+            for c in calls.view_of() {
+                let row = "│ ${if c.ok { "✓" } else { "✗" }} ${c.name} ${preview(c.args, 60)} ${format_ms(c.ms)}"
+                let rw = std.text.str_width(row)
+                if rw > w { w = std.num.min(rw, CARD_WIDTH_MAX) }
+            }
             for c in calls {
                 let mark = if c.ok { "${GREEN}✓${RESET}" } else { "${RED}✗${RESET}" }
                 out.push(Line { text: "${DIM}│${RESET} ${mark} ${BOLD}${c.name}${RESET} ${preview(c.args, 60)} ${DIM}${format_ms(c.ms)}${RESET}\n", err: false })
             }
-            let body = if result == "(script ran ok; no text() output)" { "" } else { result }
-            if !body.is_empty() {
-                let lines = body.lines()
-                let shown = if lines.len() > OUTPUT_PREVIEW_LINES { OUTPUT_PREVIEW_LINES } else { lines.len() }
-                for i in 0..shown {
-                    out.push(Line { text: "${DIM}│${RESET} ${lines[i]}\n", err: false })
-                }
-                if lines.len() > shown {
-                    out.push(Line { text: "${DIM}│ … (${lines.len() - shown} more lines)${RESET}\n", err: false })
-                }
+            for i in 0..shown {
+                out.push(Line { text: "${DIM}│${RESET} ${lines[i]}\n", err: false })
             }
-            let foot = "╰─ Took ${format_ms(ms)} "
-            out.push(Line { text: "${DIM}${foot}${std.text.repeat("─", CARD_WIDTH - std.text.str_width(foot))}${RESET}\n", err: false })
+            if lines.len() > shown {
+                out.push(Line { text: "${DIM}│ … (${lines.len() - shown} more lines)${RESET}\n", err: false })
+            }
+            // 尾行：全 ok 灰、有失败 RED；Took 右对齐到底
+            let color = if all_ok { DIM } else { RED }
+            let fill = w - 1 - std.text.str_width(tail)
+            out.push(Line { text: "${color}╰${std.text.repeat("─", fill)}${tail}${RESET}\n", err: false })
         },
-        .Compacted { .. } => out.push(Line { text: "· context compacted (history summarized)\n", err: false }),
-        .Warning { text } => out.push(Line { text: "${text}\n", err: true }),
+        .Compacted { .. } => out.push(Line { text: "${DIM}↻ context compacted (history summarized)${RESET}\n", err: false }),
+        .Warning { text } => out.push(Line { text: "${YELLOW}⚠ ${text}${RESET}\n", err: true }),
     }
     return out
 }
@@ -446,19 +473,41 @@ pub fn event_lines(ev: view Ev) -> Vec<Line> {
 const CODE_PREVIEW_LINES: u64 = 10
 const OUTPUT_PREVIEW_LINES: u64 = 5
 
-/// T-34 卡片 ANSI（字面量，与 Thinking 暗色风格一致）+ 头尾行 visible 宽 40 列。
-const DIM: str = "\u{1b}[2m"
+/// T-57 语义色板（256 色，值锁定便于断言）。
+const DIM: str = "\u{1b}[38;5;245m"
 const RESET: str = "\u{1b}[0m"
 const BOLD: str = "\u{1b}[1m"
-const GREEN: str = "\u{1b}[32m"
-const RED: str = "\u{1b}[31m"
+const HEAD_ACCENT: str = "\u{1b}[1;38;5;75m"
+const GREEN: str = "\u{1b}[38;5;72m"
+const RED: str = "\u{1b}[38;5;203m"
+const YELLOW: str = "\u{1b}[38;5;220m"
 const CARD_WIDTH: u64 = 40
+const CARD_WIDTH_MAX: u64 = 72
+
+/// T-57: 提示符（❯ 显示宽 1 列 + 空格 = 2 列，与旧 "> " 几何同宽）。
+pub const PROMPT: str = "\u{1b}[1;38;5;75m❯\u{1b}[0m "
+/// T-57: 空闲空输入 placeholder（dim；不是输入内容，提交清块一并清掉）。
+const PLACEHOLDER: str = "输入消息，/help 查看命令"
+
+/// T-57: 卡片宽度 = clamp(max(头/尾可见宽, 各预览行 │+空格 前缀宽), 40, 72)。
+fn card_width(edge: str, lines: [str], shown: u64, total: u64) -> u64 {
+    let w = std.text.str_width(edge)
+    for i in 0..shown {
+        let lw = 2 + std.text.str_width(lines[i])
+        if lw > w { w = lw }
+    }
+    if total > shown {
+        let more = 2 + std.text.str_width("… (${total - shown} more lines)")
+        if more > w { w = more }
+    }
+    return std.num.clamp(w, CARD_WIDTH, CARD_WIDTH_MAX)
+}
 
 // ---- T-45 user/assistant 行样式（对齐 T-34 ANSI 风格，不加卡片边框）----
 /// 用户输入行前缀：cyan+bold，正文默认色。实时输出与 prefill 同一形式。
 pub const S_YOU: str = "\u{1b}[1;36myou:\u{1b}[0m "
-/// assistant 前缀：dim。实时 Delta 正文仍走 MarkdownStream、不加前缀。
-pub const S_MD: str = "\u{1b}[2mblood-code:\u{1b}[0m "
+/// assistant 前缀：256 灰。实时首条正文首行与 prefill 首行同用。
+pub const S_MD: str = "\u{1b}[38;5;245mblood-code:\u{1b}[0m "
 
 /// 用户输入整行（实时 vt_turn 与 prefill 共用；不渲染 markdown）。
 pub fn user_line(text: str) -> str {
@@ -612,7 +661,8 @@ pub fn block_render(text: str, caret: u64, cols: u64, prev: Option<BlockGeom>) -
     // 单行 fits 首绘走旧单行字节形态（\r> 文本 ESC[K + 同行 ESC[nD，无纵向）
     let single_fast = prev is .None && lines.len() == 1 && (cols == 0 || widths[0] <= cols)
     if single_fast {
-        out.push_str("\r> ")
+        out.push_str("\r")
+        out.push_str(PROMPT)
         out.push_str(lines[0])
         out.push_str("\u{1b}[K")
         // 恰整列宽：末字符留末列（pending wrap），同行回跳按末列算
@@ -623,7 +673,7 @@ pub fn block_render(text: str, caret: u64, cols: u64, prev: Option<BlockGeom>) -
     }
     out.push_str("\r")
     loop (i: u64 = 0) {
-        if i == 0 { out.push_str("> ") } else { out.push_str("  ") }
+        if i == 0 { out.push_str(PROMPT) } else { out.push_str("  ") }
         out.push_str(lines[i])
         out.push_str("\u{1b}[K")
         if i + 1 >= lines.len() { break }
@@ -777,6 +827,47 @@ pub fn Editor.wait_ns(ed: Editor, deadline: u64) -> u64 {
 /// 长行/多行折行几何入状态；单行 fits 首绘字节与旧形态完全一致）。
 pub fn Editor.redraw(mut ed: Editor) -> std.bytes.Bytes {
     return Editor.redraw_with(mut ed, "")
+}
+
+/// T-57: 带占位/placeholder 语义的重绘入口。hint=true 且无前缀、无输入时
+/// 在提示符后渲染 dim placeholder（截到 cols-2 显示列不折行）；placeholder
+/// 不是输入内容（Editor.text 不变），几何按显示内容算，提交清块一并清掉。
+pub fn Editor.redraw_hint(mut ed: Editor, prefix: str, hint: bool) -> std.bytes.Bytes {
+    if hint && prefix.is_empty() && ed.line.input.is_empty() {
+        let cols = ed.line.cols.to_u64()
+        let limit = if cols > 2 { cols - 2 } else { 0 }
+        let ph = clip_width(PLACEHOLDER, limit)
+        let out = std.bytes.Bytes.new()
+        if ed.geom is .Some(g) {
+            if g.caret_row > 0 { out.push_str("\u{1b}[${g.caret_row}A") }
+        }
+        out.push_str("\r")
+        out.push_str(PROMPT)
+        out.push_str(DIM)
+        out.push_str(ph)
+        out.push_str(RESET)
+        out.push_str("\u{1b}[K")
+        // 光标回提示符后（col 2）；行尾按 pending-wrap 口径取物理列
+        let total_w = 2 + std.text.str_width(ph)
+        let tail = disp_col(total_w, total_w, cols)
+        if tail > 2 { out.push_str("\u{1b}[${tail - 2}D") }
+        ed.geom = .Some(BlockGeom { caret_row: 0, caret_col: 2, total: 1 })
+        return out
+    }
+    if prefix.is_empty() { return Editor.redraw(mut ed) }
+    return Editor.redraw_with(mut ed, prefix)
+}
+
+/// 按显示宽截断（UTF-8 簇边界；CJK=2 列），不折行。
+fn clip_width(s: str, limit: u64) -> str {
+    let at: u64 = 0
+    while at < s.len() {
+        let d = std.text.decode_char(s, at)
+        let next = at + d.len
+        if std.text.str_width(s[0..next]) > limit { break }
+        at = next
+    }
+    return s[0..at].clone()
 }
 
 /// T-54: 带首行前缀的重绘（图片占位用；prefix 视作首行加宽，几何按加宽算）。

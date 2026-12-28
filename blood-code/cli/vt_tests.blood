@@ -62,7 +62,7 @@ test "vt wiring: cooked loop submits, ignores blanks, quits on q and EOF" {
         assert got.len() == 1
         assert got[0] == "第一句"
         let out = std.sys.Stdio.Capture.stdout_text()?
-        assert out.contains("> ")
+        assert out.contains("❯")
     }
     provide { std.sys.Stdio.Capture } {
         std.sys.Stdio.Capture.set_tty(true)
@@ -128,14 +128,14 @@ test "vt wiring: real engine turn streams append-only lines + status into Stdio"
                 // user 行普通打印（进 scrollback），⚙ 两行，流式正文，收尾状态行
                 // T-45: 实时 user 行带 cyan+bold 前缀（vt_turn 路径），正文默认色
                 assert out.contains("\u{1b}[1;36myou:\u{1b}[0m 跑个工具\n")
-                assert out.contains("\u{1b}[2m╭─\u{1b}[0m codemode ")
-                assert out.contains("\u{1b}[2m│\u{1b}[0m vt-e2e-ok\n")
-                assert out.contains("\u{1b}[2m╰─ Took ")
-                assert out.contains("最终回答\n")
-                assert out.contains("[blood-code] context ")
+                assert out.contains("\u{1b}[38;5;245m╭─ \u{1b}[1;38;5;75mcodemode\u{1b}[0m ")
+                assert out.contains("\u{1b}[38;5;245m│\u{1b}[0m vt-e2e-ok\n")
+                assert out.contains(" Took ")
+                assert out.contains("\u{1b}[38;5;245mblood-code:\u{1b}[0m 最终回答\n")
+                assert out.contains("ctx ")
                 // settings_for 无 context_window（0）→ 回退分母=budget（现行为）
-                assert out.contains(" / 128,000 tokens (")
-                assert out.contains("compact at 128,000\n")
+                assert out.contains("/128k (")
+                assert out.contains("compact@128k\u{1b}[0m\n")
                 // Warning 面为空（正常回合无警告）
                 let err = std.sys.Stdio.Capture.stderr_text()?
                 assert err.is_empty()
@@ -183,7 +183,7 @@ test "vt t17 wiring: raw_loop hanzi backspace redraw leaves no space residue" {
         // 不落屏是正确行为；「你好+\x7f → 重绘恰你」的逐键面由 vt 层
         // Editor.feed_bytes 测试锁定。这里锁定：无 cooked erase 空格回填
         assert !out.contains("\x08 \x08")
-        assert !out.contains("\r> 你好 ")
+        assert !out.contains("\r\u{1b}[1;38;5;75m❯\u{1b}[0m 你好 ")
         // 提交前清提示符行
         assert out.contains("\r\u{1b}[K")
         // enter_seq 已开（bracketed paste + kitty），退出写 leave_seq
@@ -219,10 +219,10 @@ test "vt t17 wiring: raw_loop paste inserts, lone Esc clears on expiry" {
         assert raw_loop({ text => got.push(text.clone()) }, 1_000_000)? == 0
         assert got.is_empty()
         let out = std.sys.Stdio.Capture.stdout_text()?
-        assert out.contains("\r> 甲\u{1b}[K\n\r  乙\u{1b}[K")
+        assert out.contains("\r\u{1b}[1;38;5;75m❯\u{1b}[0m 甲\u{1b}[K\n\r  乙\u{1b}[K")
         assert !out.contains("甲 乙")
-        // Esc 到期清空后的最终重绘是空提示符行
-        assert out.contains("\r> \u{1b}[K")
+        // Esc 到期清空后的最终重绘回空输入 → dim placeholder
+        assert out.contains("\r\u{1b}[1;38;5;75m❯\u{1b}[0m \u{1b}[38;5;245m输入消息，/help 查看命令")
     }
 }
 
@@ -329,8 +329,8 @@ test "vt t19 wiring: settings context_window feeds status denominator (Capture f
                 assert served == 1
                 let out = std.sys.Stdio.Capture.stdout_text()?
                 // 分母 = 真实窗口 1M；compact at = 真实触发预算 128,000（诚实显示）
-                assert out.contains(" / 1,000,000 tokens (")
-                assert out.contains("compact at 128,000\n")
+                assert out.contains("/1000k (")
+                assert out.contains("compact@128k\u{1b}[0m\n")
                 let err = std.sys.Stdio.Capture.stderr_text()?
                 assert err.is_empty()
             } catch { e => { src.cancel(); fail e } }
@@ -641,7 +641,7 @@ test "vt t27b slash: cooked loop executes slash locally and /quit exits 0" {
             assert out.contains("sid-cooked")
             assert out.contains("cooked-model")
             assert out.contains("unknown command /zzz; try /help")
-            assert out.contains("> ")
+            assert out.contains("❯")
             let after = session.replay("${t.dir}/log.jsonl")?
             assert after.len() == before.len()
             assert messages.len() == 1
@@ -859,9 +859,9 @@ test "vt t35 markdown: vt_turn renders **bold** delta as ANSI and flushes at tur
                 let out = std.sys.Stdio.Capture.stdout_text()?
                 // T-45: user 行 cyan+bold 前缀；assistant 正文仍走 Markdown 渲染
                 assert out.contains("\u{1b}[1;36myou:\u{1b}[0m 渲染我\n")
-                assert out.contains("\u{1b}[1mb\u{1b}[0m\n")
+                assert out.contains("\u{1b}[38;5;245mblood-code:\u{1b}[0m \u{1b}[1mb\u{1b}[0m\n")
                 assert !out.contains("**b**")
-                assert out.contains("[blood-code] context ")
+                assert out.contains("ctx ")
                 let err = std.sys.Stdio.Capture.stderr_text()?
                 assert err.is_empty()
             } catch { e => { src.cancel(); fail e } }
@@ -1090,11 +1090,11 @@ test "vt t38 wiring: status line uses measured prompt_tokens instead of the esti
                 assert served == 1
                 let out = std.sys.Stdio.Capture.stdout_text()?
                 // 实测 307 而非 chars/4 估算
-                assert out.contains("[blood-code] context 307 / ")
+                assert out.contains("ctx ▱▱▱▱▱ 307/128k (0%)")
                 // 估算口径（system "sys" + user 问句 + final 不入列）绝不是 307
                 let est = compactor.estimate_tokens(messages.view_of())
                 assert est != 307
-                assert !out.contains("[blood-code] context ${est} / ")
+                assert !out.contains("${est}/128k")
                 let err = std.sys.Stdio.Capture.stderr_text()?
                 assert err.is_empty()
             } catch { e => { src.cancel(); fail e } }
@@ -1126,7 +1126,7 @@ test "vt t38 wiring: no usage keeps the estimated status line (fallback unchange
                 assert served == 1
                 let out = std.sys.Stdio.Capture.stdout_text()?
                 let est = compactor.estimate_tokens(messages.view_of())
-                assert out.contains("[blood-code] context ${est} / ")
+                assert out.contains("${est}/128k")
                 let err = std.sys.Stdio.Capture.stderr_text()?
                 assert err.is_empty()
             } catch { e => { src.cancel(); fail e } }
@@ -1165,7 +1165,7 @@ test "vt t38 wiring: /status after a measured turn reports the measured used" {
                     assert code == 0
                     let out = std.sys.Stdio.Capture.stdout_text()?
                     // 回合收尾状态行与 /status 都用实测 307
-                    assert out.contains("[blood-code] context 307 / ")
+                    assert out.contains("ctx ▱▱▱▱▱ 307/128k (0%)")
                     assert out.contains("context: 307 used")
                 } catch { e => { src.cancel(); fail e } }
             }
@@ -1202,7 +1202,7 @@ test "vt t38 wiring: /reset drops the measured count, /status falls back to esti
                     let .Some(code) = code_opt else { fail std.sys.IoError { path: "vt_run_cooked failed", kind: .Other { code: 1 } } }
                     assert code == 0
                     let out = std.sys.Stdio.Capture.stdout_text()?
-                    assert out.contains("[blood-code] context 307 / ")
+                    assert out.contains("ctx ▱▱▱▱▱ 307/128k (0%)")
                     // reset 后实测值失效：/status 回退估算（system "sys" = 0 tokens）
                     assert out.contains("context: 0 used")
                 } catch { e => { src.cancel(); fail e } }
@@ -2412,7 +2412,7 @@ test "vt t48 /image: attaches pending without sending, prints attached line" {
         let ctx = VtContext {}
         let before = session.replay("${t.dir}/log.jsonl")?
         let out = dispatch_slash(slash_req("/image ${src_img}"), mut t, mut messages, 128_000, mut ctx)?
-        assert slash_text(out) == "attached image: shot.png\n"
+        assert slash_text(out) == "\u{1b}[38;5;245m📎 #1 shot.png\u{1b}[0m\n"
         assert ctx.pending_images.len() == 1
         assert ctx.pending_images[0] == "images/1.png"
         assert std.sys.Fs.exists("${dir}/images/1.png")?
@@ -2424,14 +2424,14 @@ test "vt t48 /image: attaches pending without sending, prints attached line" {
         assert image_placeholder(ctx.pending_images.view_of()) == "[image #1] "
         // /img 别名同语义，编号顺延
         let out2 = dispatch_slash(slash_req("/img ${src_img}"), mut t, mut messages, 128_000, mut ctx)?
-        assert slash_text(out2) == "attached image: shot.png\n"
+        assert slash_text(out2) == "\u{1b}[38;5;245m📎 #2 shot.png\u{1b}[0m\n"
         assert ctx.pending_images.len() == 2
         assert ctx.pending_images[1] == "images/2.png"
         // 引号路径也认
         let sp = td.join("a b.png")?
         std.sys.Fs.write(sp, t48_png())?
         let out3 = dispatch_slash(slash_req("/image \"${sp}\""), mut t, mut messages, 128_000, mut ctx)?
-        assert slash_text(out3) == "attached image: a b.png\n"
+        assert slash_text(out3) == "\u{1b}[38;5;245m📎 #3 a b.png\u{1b}[0m\n"
         assert ctx.pending_images.len() == 3
     }
     }
@@ -2487,7 +2487,7 @@ test "vt t48 submit: /image <path> routes to the slash command, not path promoti
         assert next is .Handled
         // 命令打印了 attached image，pending 挂了 1 张，文本没进 messages
         let out = std.sys.Stdio.Capture.stdout_text()?
-        assert out.contains("attached image: shot.png")
+        assert out.contains("📎 #1 shot.png")
         assert ctx.pending_images.len() == 1
         assert messages.len() == 1
     }
@@ -2895,7 +2895,7 @@ test "vt t51 wiring: raw_loop paste multiline submits with real newlines, histor
         assert got[1] == "甲\n乙"
         let out = std.sys.Stdio.Capture.stdout_text()?
         // Up 回填后的整块重绘（首行 "> "、续行两空格缩进、逐行清尾）
-        assert out.contains("\r> 甲\u{1b}[K\n\r  乙\u{1b}[K")
+        assert out.contains("\r\u{1b}[1;38;5;75m❯\u{1b}[0m 甲\u{1b}[K\n\r  乙\u{1b}[K")
         assert !out.contains("甲 乙")
         // T-54: 提交清整块（两行）：上移 + 两行清尾 + 回块顶，落在下一新行
         assert out.contains("\u{1b}[1A\r\u{1b}[K\n\r\u{1b}[K\u{1b}[1A\n\r")
@@ -3195,7 +3195,7 @@ test "vt t52 raw loop step: /editor prefill fills multiline buffer, next Enter s
         // 屏幕重绘含多行续行（两空格缩进、逐行清尾）
         std.sys.Stdio.write_out(redraw_prompt(mut ed, ctx.pending_images.view_of()).view_of())?
         let out = std.sys.Stdio.Capture.stdout_text()?
-        assert out.contains("\r> 第一行\u{1b}[K\n\r  第二行\u{1b}[K")
+        assert out.contains("\r\u{1b}[1;38;5;75m❯\u{1b}[0m 第一行\u{1b}[K\n\r  第二行\u{1b}[K")
         // 第二步：用户直接 Enter → 提交文本 = 编辑内容原文（内部 \n 保留）
         let _ = vt.Editor.feed_bytes(mut ed, b"\r", 2_000_000)
         let edits2 = vt.Editor.take_edits(mut ed)
@@ -3323,7 +3323,7 @@ test "vt t54 wiring: redraw_prompt with image placeholder widens geometry (wrapp
     assert ed.geom == .Some(vt.BlockGeom { caret_row: 1, caret_col: 1, total: 2 })
     // 二次重绘：从上次 caret (1,1) 回块顶
     let seq2 = redraw_prompt(mut ed, ["images/1.png"]).to_str()?
-    assert seq2.starts_with("\u{1b}[1A\r> [image #1] ")
+    assert seq2.starts_with("\u{1b}[1A\r\u{1b}[1;38;5;75m❯\u{1b}[0m [image #1] ")
 }
 
 
@@ -3340,7 +3340,7 @@ test "vt t54 wiring: raw_loop multiline block — redraw geometry drives EOF sub
         assert got[0] == "a\nb"
         let out = std.sys.Stdio.Capture.stdout_text()?
         // 多行块首绘（t51 形态）
-        assert out.contains("\r> a\u{1b}[K\n\r  b\u{1b}[K")
+        assert out.contains("\r\u{1b}[1;38;5;75m❯\u{1b}[0m a\u{1b}[K\n\r  b\u{1b}[K")
         // 提交清块按几何（caret row1 → 上移 1 清 2 行），收在块顶下一新行
         assert out.contains("\u{1b}[1A\r\u{1b}[K\n\r\u{1b}[K\u{1b}[1A\n\r")
     }
@@ -3366,8 +3366,116 @@ test "vt t54 wiring: raw_loop second multiline redraw returns from caret to bloc
         assert got[2] == "z\nwv"
         let out = std.sys.Stdio.Capture.stdout_text()?
         // 批2 尾多行首绘；批3 二次重绘从 caret（row1 col3）回块顶，不堆叠
-        assert out.contains("\r> z\u{1b}[K\n\r  w\u{1b}[K")
-        assert out.contains("\u{1b}[1A\r> z\u{1b}[K\n\r  wv\u{1b}[K")
+        assert out.contains("\r\u{1b}[1;38;5;75m❯\u{1b}[0m z\u{1b}[K\n\r  w\u{1b}[K")
+        assert out.contains("\u{1b}[1A\r\u{1b}[1;38;5;75m❯\u{1b}[0m z\u{1b}[K\n\r  wv\u{1b}[K")
     }
 }
 
+
+// ---- T-57: 静态外观升级接线（红阶段先行）----
+
+test "vt t57 wiring: turn prints leading blank line and S_MD prefix on first body line only" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+    provide { std.sys.Stdio.Capture } {
+        let port: u16 = 39971
+        let replies = [sse_reply([delta_chunk("首行\n次行")], true)]
+        let td = std.r#test.TempDir.with_prefix("t57e1")?
+        defer td.close()?
+        let dir = td.join("e1")?
+        let t0 = turn_with_log(dir, "e1")?
+        let t = Turn { msg: "", settings: settings_for(port), home: t0.home, id: t0.id, dir: t0.dir, log: t0.log }
+        let messages = Vec.new<gateway.ChatMessage>()
+        messages.push(gateway.ChatMessage { role: "system", content: "sys" })
+        let src = std.tasks.CancelSource.new()
+        defer src.close()
+        scope {
+            let server = fork { fake_gateway(port, replies, src.token())? }
+            try {
+                vt_turn(mut t, mut messages, 128_000, "问", mut BusyKeys.cooked(), mut VtContext {})
+                src.cancel()
+                let served = server.join()?
+                assert served == 1
+                let out = std.sys.Stdio.Capture.stdout_text()?
+                // E: you: 行前有空行（回合留白）
+                assert out.contains("\n\u{1b}[1;36myou:\u{1b}[0m 问\n")
+                // E: 首条正文首行加 S_MD，后续行不加
+                assert out.contains("\u{1b}[38;5;245mblood-code:\u{1b}[0m 首行\n次行\n")
+                let err = std.sys.Stdio.Capture.stderr_text()?
+                assert err.is_empty()
+            } catch { e => { src.cancel(); fail e } }
+        }
+    }
+    }
+}
+
+test "vt t57 wiring: tool card before body — prefix lands on first body line, not the card" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+    provide { std.sys.Stdio.Capture } {
+        let port: u16 = 39972
+        let script_args = "{\"script\": \"text(\\\"t57-tool\\\")\"}"
+        let replies = [
+            sse_reply([tool_chunk("call_v1", script_args), finish_chunk()], true),
+            sse_reply([delta_chunk("正文来了")], true),
+        ]
+        let td = std.r#test.TempDir.with_prefix("t57e2")?
+        defer td.close()?
+        let dir = td.join("e2")?
+        let t0 = turn_with_log(dir, "e2")?
+        let t = Turn { msg: "", settings: settings_for(port), home: t0.home, id: t0.id, dir: t0.dir, log: t0.log }
+        let messages = Vec.new<gateway.ChatMessage>()
+        messages.push(gateway.ChatMessage { role: "system", content: "sys" })
+        let src = std.tasks.CancelSource.new()
+        defer src.close()
+        scope {
+            let server = fork { fake_gateway(port, replies, src.token())? }
+            try {
+                vt_turn(mut t, mut messages, 128_000, "跑工具", mut BusyKeys.cooked(), mut VtContext {})
+                src.cancel()
+                let served = server.join()?
+                assert served == 2
+                let out = std.sys.Stdio.Capture.stdout_text()?
+                // 工具卡头行不带 S_MD；前缀只加在首条正文首行
+                assert out.contains("\u{1b}[38;5;245m╭─ \u{1b}[1;38;5;75mcodemode")
+                assert !out.contains("blood-code:\u{1b}[0m \u{1b}[38;5;245m╭")
+                assert out.contains("\u{1b}[38;5;245mblood-code:\u{1b}[0m 正文来了\n")
+            } catch { e => { src.cancel(); fail e } }
+        }
+    }
+    }
+}
+
+test "vt t57 wiring: raw_loop idle placeholder shows, disappears on input, submit clears it" {
+    provide { std.sys.Stdio.Capture, std.os.Libc } {
+        std.sys.Stdio.Capture.set_tty(true)
+        // 首批只喂 x：首绘 placeholder → 输入后重绘无 placeholder
+        std.sys.Stdio.Capture.feed_text("x")
+        let got = Vec.new<str>()
+        assert raw_loop({ text => got.push(text.clone()) }, 1_000_000)? == 0
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        assert out.contains("输入消息，/help 查看命令")
+        // 输入 x 后的重绘不含 placeholder（❯ 后直接 x）
+        assert out.contains("❯\u{1b}[0m x")
+        // EOF 残行提交前清块无残留
+        assert out.contains("\r\u{1b}[K")
+    }
+}
+
+test "vt t57 wiring: vt_session header is two dim lines (session id + key hints)" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+    provide { std.sys.Stdio.Capture, std.sim.SimDisk(), std.sys.SimFs, std.sim.SimEnvStore(), std.sim.SimSysEnv } {
+        std.sys.Stdio.Capture.set_tty(true)
+        std.sim.Env.set_var("HOME", "/home")
+        std.sys.Fs.make_dir_all("/home/.blood-code")?
+        std.sys.write_text("/home/.blood-code/settings.json",
+            "{\"provider\":\"magpie\",\"providers\":{\"magpie\":{\"base_url\":\"http://127.0.0.1:1/v1\"}},\"models\":{\"magpie\":\"fake-model\"}}")?
+        // /quit 立即退出：只验证 header 两行
+        std.sys.Stdio.Capture.feed_text("/quit\n")
+        let code = vt_session("")?
+        assert code == 0
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        assert out.contains("\u{1b}[38;5;245mblood-code · session ")
+        assert out.contains("\u{1b}[38;5;245mEnter 发送 · /help 查看命令 · q 退出\u{1b}[0m\n")
+        assert !out.contains("blood-code VT ·")
+    }
+    }
+}

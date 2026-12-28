@@ -301,7 +301,7 @@ fn strip_esc(bs: [u8]) -> std.bytes.Bytes {
 pub fn cooked_loop(on_submit: str -> ()) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
     let pending = std.bytes.Bytes.new()
     loop {
-        std.sys.Stdio.write_out(b"> ")?
+        std.sys.Stdio.write_out(std.bytes.of_str(vt.PROMPT).view_of())?
         loop {
             let line = take_line(mut pending)
             match line {
@@ -376,7 +376,8 @@ pub fn vt_session(id: str) -> u8
     }
     // T-37: env 覆盖优先，否则 settings auto_compact_*（fx 口径）算预算。
     let budget = budget_for_settings(std.sys.Env.var("BLOOD_CODE_COMPACT_BUDGET"), t.settings)
-    std.sys.Stdio.write_out(std.bytes.of_str("blood-code VT · Enter 发送 · q 或 Ctrl+D 退出 · session ${sid}\n").view_of())?
+    std.sys.Stdio.write_out(std.bytes.of_str("\u{1b}[38;5;245mblood-code · session ${sid}\u{1b}[0m\n").view_of())?
+    std.sys.Stdio.write_out(std.bytes.of_str("\u{1b}[38;5;245mEnter 发送 · /help 查看命令 · q 退出\u{1b}[0m\n").view_of())?
     if !fresh {
         emit_lines(vt.prefill_lines(hist_of(t.history.view_of()).view_of()).view_of())?
     }
@@ -536,7 +537,7 @@ pub fn attach_clipboard_image(mut t: Turn, mut ctx: VtContext) -> str needs { st
         .Some(rel) => {
             let kb = try { (std.sys.Fs.stat("${t.dir}/${rel}")?.len + 1023) / 1024 } catch { std.sys.IoError { .. } => 0u64 }
             ctx.pending_images.push(rel)
-            return "attached image #${n} (${kb}KB)"
+            return "\u{1b}[38;5;245m📎 #${n} ${kb}KB\u{1b}[0m"
         },
         .None => return "no image in clipboard",
     }
@@ -904,9 +905,10 @@ fn attach_image_path(path: str, mut t: Turn, mut ctx: VtContext) -> str needs { 
     if !is_image_file(decoded) { return "unsupported image type" }
     match copy_image_into(t.dir, decoded, ctx.pending_images.len() + 1) {
         .Some(rel) => {
+            let n = ctx.pending_images.len() + 1
             ctx.pending_images.push(rel)
             let base = try { std.path.file_name_in(std.path.host_flavor(), decoded)? } catch { NotFound { .. } => decoded.clone() }
-            return "attached image: ${base}"
+            return "\u{1b}[38;5;245m📎 #${n} ${base}\u{1b}[0m"
         },
         .None => return "image file not found",
     }
@@ -1489,13 +1491,10 @@ fn vt_run(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64) -> u
     return vt_run_cooked(mut t, mut messages, budget, mut ctx)?
 }
 
-/// T-43: 提示符重绘（占位版）：待发图存在时在 "> " 后插 "[image #N] "。
-/// T-54: 统一走 Editor.redraw_with 几何状态（占位视作首行加宽前缀，
-/// 折行/光标定位按加宽后文本算）；无图时与 Editor.redraw 逐字节一致。
+/// T-43/T-57: 提示符重绘统一入口：待发图存在时插 "[image #N] " 占位；
+/// 无图且空输入时显示 dim placeholder（有输入/占位则不显示）。
 fn redraw_prompt(mut ed: vt.Editor, images: [str]) -> std.bytes.Bytes {
-    let ph = image_placeholder(images)
-    if ph.is_empty() { return vt.Editor.redraw(mut ed) }
-    return vt.Editor.redraw_with(mut ed, ph)
+    return vt.Editor.redraw_hint(mut ed, image_placeholder(images), true)
 }
 
 /// raw 自绘主循环：enter_seq → 编辑/回合共用一个 Editor（type-ahead 字节
@@ -1682,7 +1681,7 @@ fn vt_run_cooked(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u6
     let quitting = false
     loop {
         if quitting { break }
-        std.sys.Stdio.write_out(std.bytes.of_str("> ${image_placeholder(ctx.pending_images.view_of())}").view_of())?
+        std.sys.Stdio.write_out(std.bytes.of_str("${vt.PROMPT}${image_placeholder(ctx.pending_images.view_of())}").view_of())?
         loop {
             let line = take_line(mut pending)
             match line {
@@ -1772,13 +1771,29 @@ fn run_turn_raw(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64
 
 /// T-35: 单个引擎事件 → 输出行。Delta 喂流式 Markdown 状态机（按行渲染 ANSI）；
 /// 其余事件先 flush Markdown 行缓冲残余，再走原样事件行（raw 语义不变）。
-priv fn emit_event(mut md: vt.MarkdownStream, ev: TurnEvent, raw: bool) needs { std.sys.Stdio } {
+/// T-57: prefixed 标记本回合首条正文首行是否已加 S_MD（与 prefill 一致；
+/// 工具卡/思考不消耗该标记，前缀只落在首条正文首行）。
+priv fn emit_event(mut md: vt.MarkdownStream, ev: TurnEvent, raw: bool, mut prefixed: bool) needs { std.sys.Stdio } {
     if ev is .Delta { text } {
-        emit_lines_raw(md.feed(text).view_of(), raw) ?? ()
+        emit_md_lines(md.feed(text), raw, mut prefixed) ?? ()
     } else {
-        emit_lines_raw(md.flush().view_of(), raw) ?? ()
+        emit_md_lines(md.flush(), raw, mut prefixed) ?? ()
         emit_lines_raw(vt.event_lines(ev_of(ev)).view_of(), raw) ?? ()
     }
+}
+
+/// Markdown 渲染行落屏：本回合第一条渲染行前加 S_MD（一次性）。
+priv fn emit_md_lines(lines: Vec<vt.Line>, raw: bool, mut prefixed: bool) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if !prefixed && lines.len() > 0 {
+        prefixed = true
+        let first = vt.Line { text: "${vt.S_MD}${lines[0].text}", err: lines[0].err }
+        emit_lines_raw([first], raw)?
+        if lines.len() > 1 {
+            emit_lines_raw(lines.view_of()[1..lines.len()], raw)?
+        }
+        return
+    }
+    emit_lines_raw(lines.view_of(), raw)?
 }
 
 /// 一次提交：user 行普通打印进 scrollback → 帧落盘 → 引擎回合（Delta 经
@@ -1797,7 +1812,8 @@ fn vt_turn(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, tex
     }
     let shown_text = "${image_placeholder(imgs_rel.view_of())}${text}"
     let show = try {
-        emit_lines_raw([vt.Line { text: vt.user_line(shown_text), err: false }], raw)?
+        // T-57: 回合留白——you: 行前先出一个空行（每回合，含首回合）
+        emit_lines_raw([vt.Line { text: "\n", err: false }, vt.Line { text: vt.user_line(shown_text), err: false }], raw)?
         t.log.append_user_images(t.turn, text, imgs_rel.view_of())?
         true
     } catch { std.sys.IoError { .. } => false }
@@ -1833,8 +1849,9 @@ fn vt_turn(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, tex
     let pump_task = fork { keyboard_pump(quit_ch.sink(), ahead_ch.sink(), cancel_src.share(), stop_src.token()) }
     // T-35: Delta 经流式 Markdown 状态机渲染；跨事件保持行缓冲/围栏状态
     let md = vt.MarkdownStream.new()
+    let prefixed = false
     let run: Option<TurnOutcome> = try { .Some(run_turn(settings, mut t, mut messages, budget, .Some(cancel_tok), { ev => {
-        emit_event(mut md, ev, raw)
+        emit_event(mut md, ev, raw, mut prefixed)
         // 事件间隙顺带停泵：quit 已到就不用等回合收尾才停键盘任务
         if cancel_tok.is_cancelled() { stop_src.cancel() }
     } })?) } catch {
@@ -1845,7 +1862,7 @@ fn vt_turn(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, tex
     }
     // 回合结束：run 返回后、写状态行前吐出最后残余（无换行结尾的行）
     let md_tail = md.flush()
-    emit_lines_raw(md_tail.view_of(), raw) ?? ()
+    emit_md_lines(md_tail, raw, mut prefixed) ?? ()
     stop_src.cancel()
     pump_task.join_ok()
     stop_src.close()
