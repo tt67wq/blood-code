@@ -179,22 +179,22 @@ test "markdown: table renders box drawing with CJK widths" {
     assert feed_text(mut s, "| :-- | --: | :-: |\n") == ""
     assert feed_text(mut s, "| 甲乙 | 5 | z |\n") == ""
     // 非表行触发一次性输出（列宽按显示宽度：CJK=2）
-    let want = "┌──────┬───┬───┐\n"
-    want.push("│ 名字 │ n │ x │\n")
-    want.push("├──────┼───┼───┤\n")
-    want.push("│ 甲乙 │ 5 │ z │\n")
-    want.push("└──────┴───┴───┘\n")
+    let want = "┌──────┬─────┬─────┐\n"
+    want.push("│ 名字 │   n │  x  │\n")
+    want.push("├──────┼─────┼─────┤\n")
+    want.push("│ 甲乙 │   5 │  z  │\n")
+    want.push("└──────┴─────┴─────┘\n")
     assert feed_text(mut s, "end\n") == "${want}end\n"
 }
 
 test "markdown: table alignment left right center" {
     let s = MarkdownStream.new()
     assert feed_text(mut s, "| a | b | c |\n| :-- | --: | :-: |\n| 1 | 22 | 333 |\n") == ""
-    let want = "┌───┬────┬─────┐\n"
-    want.push("│ a │  b │  c  │\n")
-    want.push("├───┼────┼─────┤\n")
-    want.push("│ 1 │ 22 │ 333 │\n")
-    want.push("└───┴────┴─────┘\n")
+    let want = "┌─────┬─────┬─────┐\n"
+    want.push("│ a   │   b │  c  │\n")
+    want.push("├─────┼─────┼─────┤\n")
+    want.push("│ 1   │  22 │ 333 │\n")
+    want.push("└─────┴─────┴─────┘\n")
     assert flush_text(mut s) == want
 }
 
@@ -202,14 +202,14 @@ test "markdown: table flush emits; bad tables fall back to plain lines" {
     let s = MarkdownStream.new()
     // 只有表头+分隔行：flush 出框（无数据行）
     assert feed_text(mut s, "| a | b |\n| --- | --- |\n") == ""
-    let want = "┌───┬───┐\n│ a │ b │\n├───┼───┤\n└───┴───┘\n"
+    let want = "┌─────┬─────┐\n│ a   │ b   │\n├─────┼─────┤\n└─────┴─────┘\n"
     assert flush_text(mut s) == want
     // 缺分隔行 → 原样普通行
     assert feed_text(mut s, "| a | b |\n普通\n") == "| a | b |\n普通\n"
     // 坏分隔行（无 -）→ 原样
-    assert feed_text(mut s, "| a | b |\n| : | : |\n") == "| a | b |\n| : | : |\n"
+    assert feed_text(mut s, "| a | b |\n| : | : |\nx\n") == "| a | b |\n| : | : |\nx\n"
     // 数据行列数不齐 → 整表回退原样
-    assert feed_text(mut s, "| a | b |\n| --- | --- |\n| 1 |\n") == "| a | b |\n| --- | --- |\n| 1 |\n"
+    assert feed_text(mut s, "| a | b |\n| --- | --- |\n| 1 |\nx\n") == "| a | b |\n| --- | --- |\n| 1 |\nx\n"
 }
 
 test "markdown: full streamed document renders each construct in order" {

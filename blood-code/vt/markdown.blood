@@ -1,23 +1,45 @@
 namespace vt
 
-// T-35 流式 Markdown → 终端 ANSI 行（方案 A 最小版）。
-// 显示层状态机：按行缓冲、跨 chunk 保持代码围栏；不触碰 session/messages
+// T-35/T-56 流式 Markdown → 终端 ANSI 行。
+// 显示层状态机：按行缓冲、跨 chunk 保持围栏/表格状态；不触碰 session/messages
 // （喂模型的 final_text 原文不变）。所有输出行以 \n 结尾、err=false。
 
-/// 流式 Markdown 渲染状态：未完成行缓冲 + 代码围栏状态。
+/// ANSI 样式常量（256 色，值锁定便于断言）
+// RESET 复用 vt/main.blood 的 RESET 常量（同 namespace 共享）
+const MD_DIM: str = "\u{1b}[38;5;245m"
+const MD_BOLD: str = "\u{1b}[1m"
+const MD_ITALIC: str = "\u{1b}[3m"
+const H1_STYLE: str = "\u{1b}[1;4;38;5;75m"
+const H2_STYLE: str = "\u{1b}[1;38;5;75m"
+const ACCENT: str = "\u{1b}[38;5;75m"
+const HR_STYLE: str = "\u{1b}[38;5;240m"
+const CODE_STYLE: str = "\u{1b}[38;5;252;48;5;238m"
+const LINK_STYLE: str = "\u{1b}[4;38;5;75m"
+const HL_COMMENT: str = "\u{1b}[38;5;242m"
+const HL_STRING: str = "\u{1b}[38;5;179m"
+const HL_NUMBER: str = "\u{1b}[38;5;75m"
+const HL_KEYWORD: str = "\u{1b}[1;38;5;75m"
+/// 围栏头/分隔线可见宽（列）
+const MD_WIDTH: u64 = 24
+/// 常见关键字固定集合（空格分隔，整词匹配）
+const KEYWORDS: str = " fn let if else for while return def class import struct pub const true false nil null mut match loop var func switch case break continue enum type use from export new self async await yield try catch finally throw static void int float bool string "
+
+/// 流式 Markdown 渲染状态：未完成行缓冲 + 围栏状态 + 表格缓冲。
 pub struct MarkdownStream {
     /// 尚未遇到 \n 的残行（跨 feed 累积）
     pending: str,
     /// 当前处于 ``` 代码围栏内
     in_fence: bool,
+    /// 表格缓冲（首行必为候选表头，第二行须为分隔行才成表）
+    table_rows: Vec<str>,
 }
 
 pub fn MarkdownStream.new() -> MarkdownStream {
-    return MarkdownStream { pending: "", in_fence: false }
+    return MarkdownStream { pending: "", in_fence: false, table_rows: Vec.new<str>() }
 }
 
 /// 把 Delta 增量喂进状态机，返回可立即输出的行（只含已完整结束的行：
-/// 遇到 \n 才提交该行；未结束的行留在内部缓冲，直到换行/围栏结束或 flush()）。
+/// 遇到 \n 才提交该行；未结束的行留在内部缓冲，直到换行或 flush()）。
 pub fn MarkdownStream.feed(mut s: MarkdownStream, delta: str) -> Vec<Line> {
     let out = Vec.new<Line>()
     s.pending.push(delta)
@@ -39,8 +61,8 @@ pub fn MarkdownStream.feed(mut s: MarkdownStream, delta: str) -> Vec<Line> {
     return out
 }
 
-/// 回合结束/非 Delta 事件前调用：吐出未换行的残余行，并复位围栏状态
-/// （围栏未闭合不影响后续渲染）。
+/// 回合结束/非 Delta 事件前调用：吐出未换行的残余行与缓冲表格，
+/// 并复位围栏/表格状态（未闭合不影响后续渲染）。
 pub fn MarkdownStream.flush(mut s: MarkdownStream) -> Vec<Line> {
     let out = Vec.new<Line>()
     if !s.pending.is_empty() {
@@ -48,25 +70,45 @@ pub fn MarkdownStream.flush(mut s: MarkdownStream) -> Vec<Line> {
         s.pending = ""
         render_line(mut s, line, mut out)
     }
+    table_end(mut s, mut out)
     s.in_fence = false
     return out
 }
 
-/// 渲染一条完整行（不含 \n）到 out；围栏开/关行自身不输出。
+/// 渲染一条完整行（不含 \n）到 out：围栏 → 表格 → 块级 → 行内。
 fn render_line(mut s: MarkdownStream, line: str, mut out: Vec<Line>) {
     if line.starts_with("```") {
-        s.in_fence = !s.in_fence
+        table_end(mut s, mut out)
+        if s.in_fence {
+            // 闭围栏 → 卡片尾行
+            s.in_fence = false
+            out.push(Line { text: "${MD_DIM}╰${std.text.repeat("─", MD_WIDTH - 1)}${RESET}\n", err: false })
+        } else {
+            // 开围栏 → 卡片头行（信息串 trim，空则 code；可见宽 MD_WIDTH 列）
+            s.in_fence = true
+            let info = line[3..line.len()].trim()
+            let lang = if info.is_empty() { "code" } else { info }
+            let head = "╭─ ${lang} "
+            let fill = MD_WIDTH - std.text.str_width(head)
+            out.push(Line { text: "${MD_DIM}${head}${std.text.repeat("─", fill)}${RESET}\n", err: false })
+        }
         return
     }
     if s.in_fence {
-        // 围栏内原样输出，整行 dim，不做行内解析
-        out.push(Line { text: "\u{1b}[2m${line}\u{1b}[0m\n", err: false })
+        // 围栏内不做行内 markdown 解析，只做最简语法高亮
+        out.push(Line { text: "${MD_DIM}│${RESET} ${highlight(line)}\n", err: false })
         return
     }
-    let heading = render_heading(line)
-    match heading {
+    if line.starts_with("|") {
+        // 表格候选行：整表缓冲，收到非表行/空行/flush 时一次性输出
+        s.table_rows.push(line.clone())
+        return
+    }
+    table_end(mut s, mut out)
+    let basic = render_basic(line)
+    match basic {
         .Some(text) => {
-            out.push(Line { text: text, err: false })
+            out.push(Line { text: "${text}\n", err: false })
             return
         },
         .None => (),
@@ -75,20 +117,63 @@ fn render_line(mut s: MarkdownStream, line: str, mut out: Vec<Line>) {
     out.push(Line { text: "${rendered}\n", err: false })
 }
 
-/// 标题行：行首 1 个及以上 # 后跟空格 → 去掉 # 前缀，整行加粗（4+ 统一处理）。
-fn render_heading(line: str) -> Option<str> {
+/// 块级构造：分隔线 / 标题分级 / 无序·有序列表 / 引用；非块级返回 .None。
+fn render_basic(line: str) -> Option<str> {
+    let t = line.trim()
+    // 分隔线：3+ 同字符（- * _），行内只有它
+    if t.len() >= 3 {
+        let c = t.byte(0)
+        if c == 45 || c == 42 || c == 95 {
+            let all = true
+            for b in std.bytes.of_str(t).view_of() {
+                if b != c { all = false }
+            }
+            if all { return .Some("${HR_STYLE}${std.text.repeat("─", MD_WIDTH)}${RESET}") }
+        }
+    }
+    // 标题分级：# → H1，## → H2，3+ → 加粗；# 后必须有空格
     let n = line.len()
     let k = 0
     while k < n && line.byte(k) == 35 {
         k += 1
     }
-    if k == 0 { return .None }
-    if k >= n { return .None }
-    if line.byte(k) != 32 { return .None }
-    return .Some("\u{1b}[1m${line[k + 1 .. n]}\u{1b}[0m\n")
+    if k > 0 && k < n && line.byte(k) == 32 {
+        let style = if k == 1 { H1_STYLE } else if k == 2 { H2_STYLE } else { MD_BOLD }
+        return .Some("${style}${line[k + 1 .. n]}${RESET}")
+    }
+    // 前导空格缩进原样保留
+    let j = 0
+    while j < n && line.byte(j) == 32 {
+        j += 1
+    }
+    let indent = line[0..j]
+    let rest = line[j..n]
+    // 无序列表：- / * / + 后跟空格
+    if rest.len() >= 2 && rest.byte(1) == 32 {
+        let b = rest.byte(0)
+        if b == 45 || b == 42 || b == 43 {
+            return .Some("${indent}${ACCENT}•${RESET} ${render_inline(rest[2..rest.len()])}")
+        }
+    }
+    // 有序列表：数字 + ". "，数字加粗
+    let d = 0
+    while d < rest.len() && rest.byte(d) >= 48 && rest.byte(d) <= 57 {
+        d += 1
+    }
+    if d > 0 && d + 1 < rest.len() && rest.byte(d) == 46 && rest.byte(d + 1) == 32 {
+        return .Some("${indent}${MD_BOLD}${rest[0..d]}.${RESET} ${render_inline(rest[d + 2 .. rest.len()])}")
+    }
+    // 引用块：> / > 后直接跟内容
+    if rest.starts_with("> ") {
+        return .Some("${MD_DIM}│${RESET} ${render_inline(rest[2..rest.len()])}")
+    }
+    if rest.starts_with(">") {
+        return .Some("${MD_DIM}│${RESET} ${render_inline(rest[1..rest.len()])}")
+    }
+    return .None
 }
 
-/// 行内最小子集：**粗**、`code` cyan、[text](url) → text (url)、*斜体*。
+/// 行内最小子集：**粗**、*斜体*、`code` 底色、[text](url) → OSC8 超链接。
 /// 只对完整行解析；未闭合标记原样保留。
 fn render_inline(line: str) -> str {
     let out = ""
@@ -105,9 +190,9 @@ fn render_inline(line: str) -> str {
             match close {
                 .Some(at) => {
                     if run < i { out.push(line[run..i]) }
-                    out.push("\u{1b}[1m")
+                    out.push(MD_BOLD)
                     out.push(line[i + 2 .. at])
-                    out.push("\u{1b}[0m")
+                    out.push(RESET)
                     continue(at + 2, at + 2)
                 },
                 .None => (),
@@ -118,28 +203,28 @@ fn render_inline(line: str) -> str {
             match close {
                 .Some(at) => {
                     if run < i { out.push(line[run..i]) }
-                    out.push("\u{1b}[3m")
+                    out.push(MD_ITALIC)
                     out.push(line[i + 1 .. at])
-                    out.push("\u{1b}[0m")
+                    out.push(RESET)
                     continue(at + 1, at + 1)
                 },
                 .None => (),
             }
         } else if b == 96 {
-            // `code` cyan
+            // `code` 亮字 + 深底
             let close = find_byte(line, i + 1, 96)
             match close {
                 .Some(at) => {
                     if run < i { out.push(line[run..i]) }
-                    out.push("\u{1b}[36m")
+                    out.push(CODE_STYLE)
                     out.push(line[i + 1 .. at])
-                    out.push("\u{1b}[0m")
+                    out.push(RESET)
                     continue(at + 1, at + 1)
                 },
                 .None => (),
             }
         } else if b == 91 {
-            // [text](url) → text (url)
+            // [text](url) → OSC8 超链接（不再重复显示 url）
             let rb = find_byte(line, i + 1, 93)
             match rb {
                 .Some(r) => {
@@ -148,10 +233,13 @@ fn render_inline(line: str) -> str {
                         match rp {
                             .Some(p) => {
                                 if run < i { out.push(line[run..i]) }
-                                out.push(line[i + 1 .. r])
-                                out.push(" (")
+                                out.push("\u{1b}]8;;")
                                 out.push(line[r + 2 .. p])
-                                out.push(")")
+                                out.push("\u{1b}\\")
+                                out.push(LINK_STYLE)
+                                out.push(line[i + 1 .. r])
+                                out.push(RESET)
+                                out.push("\u{1b}]8;;\u{1b}\\")
                                 continue(p + 1, p + 1)
                             },
                             .None => (),
@@ -162,6 +250,203 @@ fn render_inline(line: str) -> str {
             }
         }
         continue(i + 1, run)
+    }
+    return out
+}
+
+/// 围栏内最简语法高亮：注释 / 字符串 / 数字 / 关键字整词；每 token 后 RESET，
+/// 其余字符原样（不吞字符）。
+fn highlight(line: str) -> str {
+    let out = ""
+    let n = line.len()
+    loop (i: u64 = 0) {
+        if i >= n { break }
+        let b = line.byte(i)
+        // // 注释到行尾
+        if b == 47 && i + 1 < n && line.byte(i + 1) == 47 {
+            out.push("${HL_COMMENT}${line[i..n]}${RESET}")
+            break
+        }
+        // 行首空白后的 # 注释到行尾
+        if b == 35 {
+            let ws = true
+            let k = 0
+            while k < i {
+                if line.byte(k) != 32 { ws = false }
+                k += 1
+            }
+            if ws {
+                out.push("${HL_COMMENT}${line[i..n]}${RESET}")
+                break
+            }
+        }
+        // 字符串 "…" / '…'（未闭合则原样一个字符）
+        if b == 34 || b == 39 {
+            let close = find_byte(line, i + 1, b)
+            match close {
+                .Some(at) => {
+                    out.push("${HL_STRING}${line[i..at + 1]}${RESET}")
+                    continue(at + 1)
+                },
+                .None => (),
+            }
+        }
+        // 数字（连续数字）
+        if b >= 48 && b <= 57 {
+            let j = i
+            while j < n && line.byte(j) >= 48 && line.byte(j) <= 57 {
+                j += 1
+            }
+            out.push("${HL_NUMBER}${line[i..j]}${RESET}")
+            continue(j)
+        }
+        // 标识符整词：命中关键字集合才染色
+        if is_ident_byte(b) {
+            let j = i
+            while j < n && is_ident_byte(line.byte(j)) {
+                j += 1
+            }
+            let word = line[i..j]
+            if is_keyword(word) {
+                out.push("${HL_KEYWORD}${word}${RESET}")
+            } else {
+                out.push(word)
+            }
+            continue(j)
+        }
+        out.push(line[i..i + 1])
+        continue(i + 1)
+    }
+    return out
+}
+
+/// 标识符字节：字母 / 数字 / _。
+fn is_ident_byte(b: u8) -> bool {
+    return (b >= 97 && b <= 122) || (b >= 65 && b <= 90) || (b >= 48 && b <= 57) || b == 95
+}
+
+/// 是否常见关键字（固定集合整词匹配）。
+fn is_keyword(word: str) -> bool {
+    return KEYWORDS.contains(" ${word} ")
+}
+
+/// 表格缓冲收尾：>=2 行且第二行是合法分隔行 → box-drawing 输出；
+/// 否则整段回退按普通行渲染。缓冲清空。
+fn table_end(mut s: MarkdownStream, mut out: Vec<Line>) {
+    let rows = std.mem.take(mut s.table_rows)
+    if rows.len() == 0 { return }
+    if rows.len() < 2 || !is_table_sep(rows[1]) {
+        for r in rows.view_of() {
+            // 回退按普通行渲染（不走 render_line，避免 | 行再次入表格缓冲）
+            out.push(Line { text: "${render_inline(r)}\n", err: false })
+        }
+        return
+    }
+    let cells = Vec.new<Vec<str>>()
+    let cols = table_cells(rows[0]).len()
+    let bad = cols == 0
+    for r in rows.view_of() {
+        let cs = table_cells(r)
+        if cs.len() != cols { bad = true }
+        cells.push(cs)
+    }
+    if bad {
+        for r in rows.view_of() {
+            // 回退按普通行渲染（不走 render_line，避免 | 行再次入表格缓冲）
+            out.push(Line { text: "${render_inline(r)}\n", err: false })
+        }
+        return
+    }
+    emit_table(cells, table_aligns(rows[1]), mut out)
+}
+
+/// 表格行拆格：去首尾 |（若有），按 | 切分，每格 trim。
+fn table_cells(row: str) -> Vec<str> {
+    let t = row.trim()
+    let n = t.len()
+    let a = if n > 0 && t.byte(0) == 124 { 1 } else { 0 }
+    let b = if n > a && t.byte(n - 1) == 124 { n - 1 } else { n }
+    let out = Vec.new<str>()
+    for part in t[a..b].clone().split("|") {
+        out.push(part.trim())
+    }
+    return out
+}
+
+/// 分隔行：每格 trim 后只含 -/: 且至少一个 -。
+fn is_table_sep(row: str) -> bool {
+    let cs = table_cells(row)
+    if cs.len() == 0 { return false }
+    for c in cs.view_of() {
+        if c.is_empty() { return false }
+        let dash = false
+        for b in std.bytes.of_str(c).view_of() {
+            if b == 45 { dash = true }
+            if b != 45 && b != 58 { return false }
+        }
+        if !dash { return false }
+    }
+    return true
+}
+
+/// 各列对齐：0 左 / 1 右 / 2 居中（:--: 居中、--: 右）。
+fn table_aligns(sep: str) -> Vec<u64> {
+    let out = Vec.new<u64>()
+    for c in table_cells(sep).view_of() {
+        let n = c.len()
+        let l = n > 0 && c.byte(0) == 58
+        let r = n > 0 && c.byte(n - 1) == 58
+        out.push(if l && r { 2 } else if r { 1 } else { 0 })
+    }
+    return out
+}
+
+/// box-drawing 表格输出：列宽=各格显示宽度（str_width，CJK=2）最大值；
+/// 单元格 trim 后纯文本 + 空格补齐（不做行内 ANSI，宽度精确）。
+fn emit_table(cells: Vec<Vec<str>>, aligns: Vec<u64>, mut out: Vec<Line>) {
+    let cols = aligns.len()
+    let widths = Vec.filled<u64>(cols, 0)
+    for row in cells.view_of() {
+        let j = 0
+        while j < cols {
+            let w = std.text.str_width(row[j])
+            if w > widths[j] { widths[j] = w }
+            j += 1
+        }
+    }
+    out.push(Line { text: "${table_border(widths, "┌", "┬", "┐")}\n", err: false })
+    out.push(Line { text: "${table_row(cells[0], widths, aligns)}\n", err: false })
+    out.push(Line { text: "${table_border(widths, "├", "┼", "┤")}\n", err: false })
+    let i = 2
+    while i < cells.len() {
+        out.push(Line { text: "${table_row(cells[i], widths, aligns)}\n", err: false })
+        i += 1
+    }
+    out.push(Line { text: "${table_border(widths, "└", "┴", "┘")}\n", err: false })
+}
+
+/// 框线行：┌┬┐ / ├┼┤ / └┴┘，每列 ─ 补到列宽+2。
+fn table_border(widths: Vec<u64>, l: str, m: str, r: str) -> str {
+    let out = l.clone()
+    let j = 0
+    while j < widths.len() {
+        if j > 0 { out.push(m) }
+        out.push(std.text.repeat("─", widths[j] + 2))
+        j += 1
+    }
+    out.push(r)
+    return out
+}
+
+/// 数据行：│ 空格 + 按对齐补齐的格 + 空格 │。
+fn table_row(row: Vec<str>, widths: Vec<u64>, aligns: Vec<u64>) -> str {
+    let out = "│"
+    let j = 0
+    while j < widths.len() {
+        let pad = widths[j] - std.text.str_width(row[j])
+        let lpad = if aligns[j] == 1 { pad } else if aligns[j] == 2 { pad / 2 } else { 0 }
+        out.push(" ${std.text.repeat(" ", lpad)}${row[j]}${std.text.repeat(" ", pad - lpad)} │")
+        j += 1
     }
     return out
 }
