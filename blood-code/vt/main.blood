@@ -501,6 +501,79 @@ pub fn Editor.redraw(ed: Editor) -> std.bytes.Bytes {
     return redraw_seq(text, cells, ed.line.cols.to_u64())
 }
 
+// ---- T-47: 会话标题推导 + OSC 2 终端标题（行为规格对照 fx ----
+// session_display_metadata.zig deriveFromHistory/cappedTitle 与
+// render.zig sanitizedTerminalTitleLabel；形态迁移非翻译）。
+
+/// 标题字节上限（fx max_title_bytes）。
+const TITLE_MAX_BYTES: u64 = 240
+/// 标题词数上限（fx max_title_words）。
+const TITLE_MAX_WORDS: u64 = 8
+
+/// user 文本 → 会话标题：整条消息是单行 slash 命令 / 空 / 仅空白 → None；
+/// 否则取首个非空行 trim，≤8 词（空白折叠为单空格）、≤240 字节，
+/// 截断（词或字节任一触发）在 UTF-8 边界收口并加 "..."（含 ... 总长 ≤240）。
+pub fn derive_title(text: str) -> Option<str> {
+    let t = text.trim()
+    if t.is_empty() { return .None }
+    // fx isSlashCommandOnly：trim 后以 / 开头且无换行 = 整条是命令
+    if t.starts_with("/") && !t.contains("\n") { return .None }
+    let line = ""
+    for l in text.lines() {
+        let lt = l.trim()
+        // 空行与 slash 命令行都不作标题候选（契约：仅 slash 命令 → None）
+        if !lt.is_empty() && !lt.starts_with("/") {
+            line = lt
+            break
+        }
+    }
+    if line.is_empty() { return .None }
+    let words = line.split_whitespace()
+    let take = if words.len() > TITLE_MAX_WORDS { TITLE_MAX_WORDS } else { words.len() }
+    let out = ""
+    for i in 0..take {
+        if i > 0 { out.push(" ") }
+        out.push(words[i])
+    }
+    let truncated = words.len() > TITLE_MAX_WORDS
+    if out.len() > TITLE_MAX_BYTES { truncated = true }
+    if truncated {
+        // "..." 占 3 字节：正文最多 237 字节，UTF-8 边界向下取整
+        let cap = TITLE_MAX_BYTES - 3
+        if out.len() > cap {
+            out = out[0..out.floor_char_boundary(cap)].clone()
+        }
+        out.push("...")
+    }
+    return .Some(out)
+}
+
+/// 标题清洗（fx sanitizedTerminalTitleLabel 同口径）：剔除 C0（0x00-0x1F）、
+/// DEL（0x7F）与 C1（U+0080-U+009F）—— 会提前终止 OSC、 能开新序列。
+pub fn sanitize_title(title: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let at: u64 = 0
+    while at < title.len() {
+        let d = std.text.decode_char(title, at)
+        let c = d.c
+        if !(c < 0x20 || (c >= 0x7f && c <= 0x9f)) {
+            out.push_bytes(std.bytes.of_str(title[at..at + d.len]).view_of())
+        }
+        at += d.len
+    }
+    return out.to_str() ?? ""
+}
+
+/// OSC 2 设终端标题序列（BEL 终止；内容先清洗，控制字符进不了序列）。
+pub fn title_seq(title: str) -> str {
+    return "\u{1b}]2;${sanitize_title(title)}\u{7}"
+}
+
+/// 退出清空终端标题。
+pub fn title_clear_seq() -> str {
+    return "\u{1b}]2;\u{7}"
+}
+
 pub fn main() -> u8 {
     return 0
 }

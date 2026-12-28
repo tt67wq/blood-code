@@ -29,6 +29,49 @@ fn status_clear() needs { std.sys.Stdio } {
     status_write(vt.clear_seq())
 }
 
+// ---- T-47: rex 会话命名（session label 不跟 OSC 2 自动同步，必须调 rex）----
+
+/// 真改名执行：仅当 $REX_BLOCK 非空（rex 终端注入）才 spawn `rex session
+/// rename <title>`（标题单独 argv，不拼 shell）；无 REX_BLOCK / 找不到 rex /
+/// 非 0 退出一律静默（true = 已执行或按契约静默跳过），绝不影响回合。
+fn rex_rename(title: str) -> bool needs { std.sys.Env, std.sys.Process } {
+    let block = std.sys.Env.var("REX_BLOCK") ?? ""
+    if block.is_empty() { return true }
+    let cmd = std.sys.command("rex")
+    std.sys.arg(mut cmd, "session")
+    std.sys.arg(mut cmd, "rename")
+    std.sys.arg(mut cmd, title)
+    let ok = try { let _ = std.sys.Process.run(cmd)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+        std.sys.Nonzero { .. } => false,
+    }
+    return ok
+}
+
+/// T-47: OSC 2 终端标题直写 stdout（与 T-46 status_write 同样 tty gating；
+/// 内容经 vt.title_seq 清洗，控制字符进不了序列）。
+fn title_write(title: str) needs { std.sys.Stdio } {
+    if !std.sys.Stdio.is_tty(1) { return }
+    std.sys.Stdio.write_out(std.bytes.of_str(vt.title_seq(title)).view_of()) ?? ()
+}
+
+/// T-47: 退出清空终端标题。
+fn title_clear() needs { std.sys.Stdio } {
+    if !std.sys.Stdio.is_tty(1) { return }
+    std.sys.Stdio.write_out(std.bytes.of_str(vt.title_clear_seq()).view_of()) ?? ()
+}
+
+/// T-47: 设标题单点（自动推导与 /rename 共用）：冻结在 ctx.title；
+/// 仅 rex 终端（$REX_BLOCK 非空）调改名执行面 rex_rename（Process 服务
+/// 可注入：测试提供间谍层记录 argv，不真调 rex）；OSC 2 与 rex 无关照写。
+fn set_session_title(title: str, mut ctx: VtContext) needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    ctx.title = title.clone()
+    let _ = rex_rename(title)
+    title_write(title)
+}
+
 /// TurnEvent → vt.Ev 镜像（vt 不依赖 cli，方向单向）。
 pub fn ev_of(ev: view TurnEvent) -> vt.Ev {
     return match ev {
@@ -109,6 +152,8 @@ pub struct VtContext {
     pub pending_images: Vec<str> = Vec.new(),
     /// T-46: OSC 7501 状态报告器（同报告去重；新回合的新结果即使同文本也再写）。
     pub status: vt.Reporter = vt.Reporter.new(),
+    /// T-47: 会话标题（"" = 还没有；首条有效 user 回合推导后冻结，/rename 手动改）。
+    pub title: str = "",
 }
 
 /// 从 type-ahead 中剥掉退出字节（3=Ctrl+C、4=Ctrl+D），返回是否要求退出。
@@ -286,7 +331,7 @@ fn take_line(mut pending: std.bytes.Bytes) -> Option<str> {
 /// VT 交互入口：fresh（id ""）或 resume。非 TTY 报 usage exit 2（防脚本挂死）。
 /// 设置/会话错误沿用 CLI 既有文案与退出码（main 的 catch 面）。
 pub fn vt_session(id: str) -> u8
-    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, std.sys.Random, lua.LuaC, std.Unsafe, std.mem.Arena, std.os.Libc, std.tasks.Tasks, std.sys.ProcSys }
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, std.sys.Random, lua.LuaC, std.Unsafe, std.mem.Arena, std.os.Libc, std.tasks.Tasks, std.sys.ProcSys  }
     fails { NoMessage, BadArgs, config.MissingSettings, config.BadSettings, std.sys.IoError, std.Malformed, std.json.Bad, session.BadLine }
 {
     if !interactive_ok() { fail NoMessage {} }
@@ -575,7 +620,7 @@ pub fn strip_super_v(bs: [u8]) -> std.bytes.Bytes {
 }
 
 pub fn dispatch_slash(s: Slash, mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, mut ctx: VtContext) -> SlashOutcome
-    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, std.tasks.Tasks }
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, std.tasks.Tasks  }
     fails { std.sys.IoError, std.Malformed }
 {
     let out = SlashOutcome.new()
@@ -737,6 +782,17 @@ pub fn dispatch_slash(s: Slash, mut t: Turn, mut messages: Vec<gateway.ChatMessa
             out.line(attach_clipboard_image(mut t, mut ctx))
             return out
         },
+        .Rename { title } => {
+            // T-47: 空参数打印用法；有参数设标题 + 改名回调 + OSC 2
+            let want = title.trim()
+            if want.is_empty() {
+                out.line("usage: /rename <title>")
+                return out
+            }
+            set_session_title(want, mut ctx)
+            out.line("renamed to \"${want}\"")
+            return out
+        },
         .Quit => {
             out.clear = true
             out.quit = true
@@ -749,7 +805,7 @@ pub fn dispatch_slash(s: Slash, mut t: Turn, mut messages: Vec<gateway.ChatMessa
 /// slash 行本地执行并落屏（raw=true 行尾 \r\n；/clear /quit 先写清屏序列），
 /// 普通文本原样返回 .Engine 交调用方进引擎。
 pub fn submit_slash_or_text(text: str, mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, raw: bool, mut ctx: VtContext) -> SubmitNext
-    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, std.tasks.Tasks }
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, std.tasks.Tasks  }
     fails { std.sys.IoError, std.Malformed }
 {
     match parse_slash(text) {
@@ -778,7 +834,7 @@ pub fn exit_notice(id: str) -> str {
 }
 
 fn vt_run(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64) -> u8
-    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, std.sys.Random, lua.LuaC, std.Unsafe, std.mem.Arena, std.os.Libc, std.tasks.Tasks, std.sys.ProcSys }
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, std.sys.Random, lua.LuaC, std.Unsafe, std.mem.Arena, std.os.Libc, std.tasks.Tasks, std.sys.ProcSys  }
     fails { std.sys.IoError, std.Malformed }
 {
     let entered = std.os.term_exit_enter_raw(0, 1) == 0
@@ -811,7 +867,7 @@ fn redraw_prompt(ed: view vt.Editor, images: [str]) -> std.bytes.Bytes {
 /// raw 自绘主循环：enter_seq → 编辑/回合共用一个 Editor（type-ahead 字节
 /// 不丢：回合泵收集的 ahead 喂回同一解码器）→ leave_seq。
 fn vt_run_raw(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, mut ctx: VtContext) -> u8
-    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, std.sys.Random, lua.LuaC, std.Unsafe, std.mem.Arena, std.os.Libc, std.tasks.Tasks, std.sys.ProcSys }
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, std.sys.Random, lua.LuaC, std.Unsafe, std.mem.Arena, std.os.Libc, std.tasks.Tasks, std.sys.ProcSys  }
     fails { std.sys.IoError, std.Malformed }
 {
     let ed = vt.Editor.new(term_cols())
@@ -970,12 +1026,14 @@ fn vt_run_raw(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, 
     std.sys.Stdio.write_out(vt.leave_seq().view_of())?
     // T-46: 退出清空所有程序记录（leave_seq 之后）
     status_clear()
+    // T-47: 退出清空终端标题（leave_seq 之后）
+    title_clear()
     return 0
 }
 
 /// cooked fallback 主循环（T-16 原样：行编辑/回显交终端，回合临时 raw）。
 fn vt_run_cooked(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, mut ctx: VtContext) -> u8
-    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, std.sys.Random, lua.LuaC, std.Unsafe, std.mem.Arena, std.os.Libc, std.tasks.Tasks, std.sys.ProcSys }
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, std.sys.Random, lua.LuaC, std.Unsafe, std.mem.Arena, std.os.Libc, std.tasks.Tasks, std.sys.ProcSys  }
     fails { std.sys.IoError, std.Malformed }
 {
     let pending = std.bytes.Bytes.new()
@@ -1034,6 +1092,8 @@ fn vt_run_cooked(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u6
     }
     // T-46: 退出清空所有程序记录
     status_clear()
+    // T-47: 退出清空终端标题
+    title_clear()
     // T-40: cooked 路径退出也打印 resume 提示（vt_run 的 raw 路径另打）
     std.sys.Stdio.write_out(std.bytes.of_str(exit_notice(t.id)).view_of())?
     return 0
@@ -1042,7 +1102,7 @@ fn vt_run_cooked(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u6
 /// 全程 raw 下的一个回合：不再 enter/finish（外层 vt_run 已持有 raw），
 /// busy 泵/type-ahead/quit_pending 语义与 run_turn_raw 完全一致。
 fn run_turn_held(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, text: str, mut ctx: VtContext) -> BusyKeys
-    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, std.sys.Random, lua.LuaC, std.Unsafe, std.mem.Arena, std.os.Libc, std.tasks.Tasks, std.sys.ProcSys }
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, std.sys.Random, lua.LuaC, std.Unsafe, std.mem.Arena, std.os.Libc, std.tasks.Tasks, std.sys.ProcSys  }
 {
     let busy = BusyKeys { raw: true, quit_pending: false, ahead: std.bytes.Bytes.new() }
     vt_turn(mut t, mut messages, budget, text, mut busy, mut ctx)
@@ -1053,7 +1113,7 @@ fn run_turn_held(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u6
 /// 恢复 cooked → type-ahead 塞回行缓冲（下轮先处理）。enter 失败（异常
 /// 环境）退回 cooked 直跑，Ctrl+C 走默认 SIGINT。
 fn run_turn_raw(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, text: str, mut pending: std.bytes.Bytes, mut ctx: VtContext) -> BusyKeys
-    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, std.sys.Random, lua.LuaC, std.Unsafe, std.mem.Arena, std.os.Libc, std.tasks.Tasks, std.sys.ProcSys }
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, std.sys.Random, lua.LuaC, std.Unsafe, std.mem.Arena, std.os.Libc, std.tasks.Tasks, std.sys.ProcSys  }
     fails { std.sys.IoError }
 {
     let entered = std.os.term_exit_enter_raw(0, 1) == 0
@@ -1088,7 +1148,7 @@ priv fn emit_event(mut md: vt.MarkdownStream, ev: TurnEvent, raw: bool) needs { 
 /// vt.MarkdownStream 渲染 ANSI 行，⚙ 工具行，Warning 走 stderr）→ 收尾换行 + 状态行。
 /// 引擎失败不清空进程：一行 stderr 警告，已写帧留在盘上（T-13 泵同款语义）。
 fn vt_turn(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, text: str, mut busy: BusyKeys, mut ctx: VtContext)
-    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, std.sys.Random, lua.LuaC, std.Unsafe, std.mem.Arena, std.os.Libc, std.tasks.Tasks, std.sys.ProcSys }
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, std.sys.Random, lua.LuaC, std.Unsafe, std.mem.Arena, std.os.Libc, std.tasks.Tasks, std.sys.ProcSys  }
 {
     let raw = busy.raw
     // T-43: 待发图片随本条 user 消息走：帧存相对名，wire 消息用绝对路径。
@@ -1112,6 +1172,13 @@ fn vt_turn(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, tex
         return
     }
     messages.push(gateway.ChatMessage { role: "user", content: text.clone(), images: imgs_abs })
+    // T-47: 首条有效 user 回合提交后自动命名一次（标题冻结在第一条；
+    // 空文本/仅 slash 推导 None 不改；/rename 已设过则不再自动改）
+    if ctx.title.is_empty() {
+        if vt.derive_title(text) is .Some(title) {
+            set_session_title(title, mut ctx)
+        }
+    }
     // T-46: 回合开始（user 消息已提交）→ working
     if vt.Reporter.note_working(mut ctx.status) is .Some(rep) { status_write(rep) }
     let settings = t.settings.clone()
