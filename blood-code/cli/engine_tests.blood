@@ -109,6 +109,44 @@ fn base_messages() -> Vec<gateway.ChatMessage> {
     return m
 }
 
+// A single SSE response in memory; a second request has no response to read.
+layer PartialToolReply: std.sys.Net needs { std.sys.Net, std.sys.Fs } {
+    fn connect(addr: std.sys.SocketAddr, timeout: Option<std.os.Timespec>) -> std.os.Fd fails { std.sys.IoError } {
+        return std.sys.Net.socket(.V4, .Stream)?
+    }
+    fn send_from(fd: std.os.Fd, tx: std.bytes.Bytes, from: u64) -> u64 {
+        return tx.len() - from
+    }
+    fn recv_upto(fd: std.os.Fd, mut into: std.bytes.Bytes, max_bytes: u64) -> u64 fails { std.sys.IoError } {
+        let reply = std.sys.Fs.read("/reply")?
+        if reply.len() > max_bytes { return 0 }
+        std.sys.Fs.write("/reply", [])?
+        into.push_bytes(reply.view_of())
+        return reply.len()
+    }
+    ..
+}
+
+test "engine: incomplete tool replies stop before logging or executing the call" {
+    let call = tool_chunk("call_1", r#"{"script":"text(42)"}"#)
+    let length = r#"{"choices":[{"delta":{},"finish_reason":"length"}]}"#
+    for response in [sse_reply([call.clone()], false), sse_reply([call, length], true)] {
+        provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, http.LiteralLookup, std.tasks.PoolTasks, lua.LuaC, std.Unsafe, std.mem.Arena, std.os.Libc, std.sys.ProcSys } {
+            provide { PartialToolReply } {
+                std.sys.write_text("/reply", response)?
+                let t = turn_with_log("/s", "s")?
+                let events = Vec.new<str>()
+                let out = run_turn(settings_for(80), mut t, mut base_messages(), 128_000, .None, { ev => events.push(event_line(ev)) })?
+                assert round_status(out.hit_limit, out.done) == 1
+                assert events.len() == 1 && events[0].contains("incomplete tool")
+                let frames = session.replay("/s/log.jsonl")?
+                assert frames.len() == 3 && frames[2].tool_calls_json.is_empty()
+                assert out.messages.len() == 3 && out.messages[2].tool_calls_json.is_empty()
+            }
+        }
+    }
+}
+
 test "engine: two-round tool turn emits Delta/ToolStart/ToolDone in order and persists frames" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
         let port: u16 = 39811
