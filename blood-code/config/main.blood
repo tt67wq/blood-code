@@ -19,6 +19,9 @@ pub struct Settings {
     /// T-37: settings.json 顶层 auto_compact_percent。0 = 未设置；有效区间 10..80，
     /// 越界忽略（→ 0）。
     pub auto_compact_percent: u64 = 0,
+    /// T-63: 输入栏建议模型（settings 顶层 prompt_suggestions.model）。
+    /// "" = 关闭（缺失/空/类型不对都不报错，同 context_window 宽松口径）。
+    pub prompt_suggestion_model: str = "",
 }
 
 /// The raw --effort level from the process argument table (None when absent
@@ -57,6 +60,16 @@ fn load_efforts(cur: std.json.Cursor, provider: str, model: str) -> Map<str, str
         efforts.insert(key, wire)
     }
     return efforts
+}
+
+/// T-63: prompt_suggestions.model 宽松读取：opt_field/opt_str 的 None 链
+/// 表达「缺失/非对象/类型不对 → 关闭」，不吞异常（顶层 JSON 坏仍由 load 报错）。
+fn load_suggestion_model(cur: std.json.Cursor) -> str {
+    let obj = cur.opt_field("prompt_suggestions") ?? .None
+    let .Some(o) = obj else { return "" }
+    let model = o.opt_str("model") ?? .None
+    let .Some(m) = model else { return "" }
+    return m.trim()
 }
 
 pub struct MissingSettings { pub path: str }
@@ -103,5 +116,8 @@ pub fn load() -> Settings needs { std.sys.Fs, std.sys.Env } fails { MissingSetti
         std.json.Bad { .. } => 0,
     }
     let auto_compact_percent = if percent_raw >= 10 && percent_raw <= 80 { percent_raw } else { 0 }
-    return Settings { provider: provider, base_url: base_url, model: model, efforts: efforts, effort: effort, context_window: context_window, auto_compact_tokens: auto_compact_tokens, auto_compact_percent: auto_compact_percent }
+    // T-63: 顶层 prompt_suggestions.model。字符串 trim 非空才采用；
+    // 缺失/空/类型不对/非对象 → ""（关闭不报错，同 context_window 宽松口径）。
+    let prompt_suggestion_model = load_suggestion_model(cur)
+    return Settings { provider: provider, base_url: base_url, model: model, efforts: efforts, effort: effort, context_window: context_window, auto_compact_tokens: auto_compact_tokens, auto_compact_percent: auto_compact_percent, prompt_suggestion_model: prompt_suggestion_model }
 }

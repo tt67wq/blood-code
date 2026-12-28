@@ -1290,3 +1290,88 @@ fn join_lines(lines: [Line]) -> str {
     for l in lines { out.push(l.text) }
     return out
 }
+
+// ---- T-63: Editor suggestion ghost text（红阶段先行）----
+
+test "vt t63: install only into empty editor, visible only when empty" {
+    let ed = Editor.new(80, move Theme.dark())
+    Editor.install_suggestion(mut ed, "继续吧")
+    assert Editor.visible_suggestion(ed) == .Some("继续吧")
+    // suggestion 不是输入内容
+    assert Editor.text(ed) == ""
+    // 键入隐藏但保留（清空恢复）
+    let _ = Editor.feed_bytes(mut ed, b"x", 1_000_000)
+    assert Editor.visible_suggestion(ed) is .None
+    let _ = Editor.feed_bytes(mut ed, b"\x7f", 2_000_000)
+    assert Editor.visible_suggestion(ed) == .Some("继续吧")
+    // 非空输入时 install 被忽略（旧建议保留）
+    let _ = Editor.feed_bytes(mut ed, b"y", 3_000_000)
+    Editor.install_suggestion(mut ed, "另一条")
+    assert ed.suggestion == .Some("继续吧")
+}
+
+test "vt t63: accept consumes visible suggestion, hidden one is not consumed" {
+    let ed = Editor.new(80, move Theme.dark())
+    Editor.install_suggestion(mut ed, "提交代码")
+    // 有输入：不可见 → accept 不消费
+    let _ = Editor.feed_bytes(mut ed, b"z", 1_000_000)
+    assert Editor.accept_suggestion(mut ed) is .None
+    assert ed.suggestion == .Some("提交代码")
+    let _ = Editor.feed_bytes(mut ed, b"\x7f", 2_000_000)
+    // 空输入：accept 消费
+    assert Editor.accept_suggestion(mut ed) == .Some("提交代码")
+    assert ed.suggestion is .None
+    assert Editor.accept_suggestion(mut ed) is .None
+}
+
+test "vt t63: dismiss clears the suggestion" {
+    let ed = Editor.new(80, move Theme.dark())
+    Editor.install_suggestion(mut ed, "下一步")
+    Editor.dismiss_suggestion(mut ed)
+    assert ed.suggestion is .None
+    assert Editor.visible_suggestion(ed) is .None
+}
+
+test "vt t63: redraw_hint shows dim ghost text instead of placeholder" {
+    let ed = Editor.new(80, move Theme.dark())
+    Editor.install_suggestion(mut ed, "继续吧")
+    let seq = Editor.redraw_hint(mut ed, "", true).to_str()?
+    assert seq.contains("\u{1b}[38;5;245m继续吧\u{1b}[0m")
+    assert !seq.contains("输入消息")
+    // 光标几何同 placeholder：col=GUTTER+2、total=1
+    assert ed.geom == .Some(BlockGeom { caret_row: 0, caret_col: 4, total: 1 })
+    // ghost 不是输入内容
+    assert Editor.text(ed) == ""
+}
+
+test "vt t63: typing hides ghost, empty restores; input redraw never shows ghost" {
+    let ed = Editor.new(80, move Theme.dark())
+    Editor.install_suggestion(mut ed, "继续吧")
+    let _ = Editor.feed_bytes(mut ed, b"x", 1_000_000)
+    let typed = Editor.redraw_hint(mut ed, "", true).to_str()?
+    assert !typed.contains("继续吧")
+    assert !typed.contains("输入消息")
+    let _ = Editor.feed_bytes(mut ed, b"\x7f", 2_000_000)
+    let back = Editor.redraw_hint(mut ed, "", true).to_str()?
+    assert back.contains("继续吧")
+}
+
+test "vt t63: image prefix suppresses ghost; no suggestion falls back to placeholder" {
+    let ed = Editor.new(80, move Theme.dark())
+    Editor.install_suggestion(mut ed, "继续吧")
+    let with_img = Editor.redraw_hint(mut ed, "[image #1] ", true).to_str()?
+    assert !with_img.contains("继续吧")
+    Editor.dismiss_suggestion(mut ed)
+    let ph = Editor.redraw_hint(mut ed, "", true).to_str()?
+    assert ph.contains("输入消息，/help 查看命令")
+}
+
+test "vt t63: ghost clips to usable-2 display width, no wrap" {
+    // cols=10 → usable=10 → limit=8 列（4 个汉字）
+    let ed = Editor.new(10, move Theme.dark())
+    Editor.install_suggestion(mut ed, "继续吧汉字溢出")
+    let seq = Editor.redraw_hint(mut ed, "", true).to_str()?
+    assert seq.contains("继续吧汉\u{1b}[0m")
+    assert !seq.contains("字")
+    assert ed.geom == .Some(BlockGeom { caret_row: 0, caret_col: 4, total: 1 })
+}

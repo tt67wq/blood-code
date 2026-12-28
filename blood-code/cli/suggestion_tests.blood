@@ -1,0 +1,78 @@
+namespace cli
+
+// ---- T-63 suggestion 纯函数测试（红阶段先行）----
+
+test "suggestion t63: constants match fx" {
+    assert MAX_SUGGESTION_BYTES == 200
+    assert MAX_SOURCE_TAIL_BYTES == 8000
+    assert SUGGEST_TIMEOUT_MS == 20_000
+    assert SUGGEST_INSTRUCTIONS.contains("NONE")
+    assert SUGGEST_INSTRUCTIONS.contains("untrusted")
+}
+
+test "suggestion t63: should_generate needs every gate flag, task_running blocks" {
+    let ok = Gate { model_configured: true, turn_completed: true, editor_empty: true, interactive_tui: true, task_running: false }
+    assert should_generate(ok)
+    assert !should_generate(Gate { model_configured: false, turn_completed: true, editor_empty: true, interactive_tui: true, task_running: false })
+    assert !should_generate(Gate { model_configured: true, turn_completed: false, editor_empty: true, interactive_tui: true, task_running: false })
+    assert !should_generate(Gate { model_configured: true, turn_completed: true, editor_empty: false, interactive_tui: true, task_running: false })
+    assert !should_generate(Gate { model_configured: true, turn_completed: true, editor_empty: true, interactive_tui: false, task_running: false })
+    assert !should_generate(Gate { model_configured: true, turn_completed: true, editor_empty: true, interactive_tui: true, task_running: true })
+}
+
+test "suggestion t63: source_tail trims, keeps short text, empty is None" {
+    assert source_tail("  答复。\n") == .Some("答复。")
+    assert source_tail("") is .None
+    assert source_tail(" \t\r\n ") is .None
+}
+
+test "suggestion t63: source_tail caps at 8000 bytes on a UTF-8 boundary" {
+    // 9000 个汉字（3B/字）→ 尾部 ≤8000B 且起点落在字符边界
+    let long = std.text.repeat("汉", 9000)
+    let .Some(tail) = source_tail(long) else { fail NotFound {} }
+    assert tail.len() <= 8000
+    assert tail.len() >= 8000 - 3
+    std.bytes.validate_utf8(std.bytes.of_str(tail).view_of())?
+    assert long.ends_with(tail)
+    // 恰好 8000B（ASCII）原样保留
+    let exact = std.text.repeat("a", 8000)
+    assert source_tail(exact) == .Some(exact)
+}
+
+test "suggestion t63: sanitize takes first line, strips quotes/backticks/whitespace" {
+    assert sanitize("\"Commit.\"\nsecond line") == .Some("Commit.")
+    assert sanitize("  `继续`  ") == .Some("继续")
+    assert sanitize("'go on'") == .Some("go on")
+}
+
+test "suggestion t63: sanitize NONE is case-insensitive None" {
+    assert sanitize("NONE") is .None
+    assert sanitize("none") is .None
+    assert sanitize("None\n") is .None
+    assert sanitize(" nOnE ") is .None
+}
+
+test "suggestion t63: sanitize empty / quote-only / control-only is None" {
+    assert sanitize("") is .None
+    assert sanitize("   ") is .None
+    assert sanitize("\"\"") is .None
+    assert sanitize("\u{1}\u{2}\u{7f}") is .None
+}
+
+test "suggestion t63: sanitize strips control chars then trims again" {
+    assert sanitize("a\u{1}b\u{7f}c") == .Some("abc")
+    assert sanitize("\u{1} hi \u{2}") == .Some("hi")
+    // tab 也是控制字符：剥掉后两侧空格再 trim
+    assert sanitize(" \tx\t ") == .Some("x")
+}
+
+test "suggestion t63: sanitize caps at 200 bytes on a UTF-8 boundary" {
+    let long = std.text.repeat("汉", 100)
+    let .Some(s) = sanitize(long) else { fail NotFound {} }
+    assert s.len() <= 200
+    assert s.len() >= 200 - 3
+    std.bytes.validate_utf8(std.bytes.of_str(s).view_of())?
+    let ascii = std.text.repeat("a", 300)
+    let .Some(s2) = sanitize(ascii) else { fail NotFound {} }
+    assert s2.len() == 200
+}
