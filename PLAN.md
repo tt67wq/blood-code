@@ -73,6 +73,7 @@ T-31..T-45（全绿，当前 278）：
 - T-31/32 `/skills` 补全 + 启用；T-33/34 codemode PI 风格/左竖线卡片；T-35 流式 Markdown（MarkdownStream）
 - T-36 `/skills` 注入落盘（covered_seq=0）；T-37 压缩预算读 settings；T-38 SSE usage 实测；T-39 `/copy`（pbcopy/xclip）
 - T-40 退出打 `Continue session with: blood-code --resume <id>`；T-41 输入历史 Up/Down（raw）；T-43 Cmd+V/`/paste` 图片粘贴（multipart image_url + session images + resume 还原）；T-45（T-44+ISSUE-2）user cyan / assistant dim 前缀 + resume prefill 走 MarkdownStream
+- T-47 `/rename <title>` + 首条有效 user 回合自动命名（首行/≤8 词/≤240B UTF-8 截断）+ `$REX_BLOCK` 非空才 `rex session rename` + OSC 2 终端标题（退出清空），307 测试绿
 收官门（未过）：双版本跑同一任务集，行为一致后 Blood 版转正。
 wave-2 候选（自用撞到再做）：blobs 外置、二进制回放缓存、JSONL 治理、
 fx 31% 比例压缩策略对齐、网关 /models 能力查询。
@@ -99,8 +100,6 @@ bug（closed）：ISSUE-2 resume 回放历史时 Markdown 渲染丢失（T-45 �
 
 功能 plan（待排期）：
 - T-46 rex 状态上报（OSC 7501）：`vt/program_status.blood`（report/clear_seq/Reporter 去重）；vt_turn 开始 working、成功 done、失败 error、中断 idle；退出在 leave_seq 后写 `state=clear`；仅 stdout 为 tty 时直写；rex `com.superlogical.terminal.program_status` 实测识别 app=blood-code（working/done）；289 测试绿
-
-- T-47 rex 会话命名：检测 `$REX_BLOCK`（rex 终端注入）；首条 user 消息后推导标题（同 fx `deriveFromHistory`：首个非空行、≤8 词/240 字节）或 `/rename <title>`，调 `rex session rename <title>`（`std.sys.Process`，无 REX_BLOCK/失败静默跳过）；顺带 OSC 2 终端标题（非 rex 终端标签也显示）。注：rex session label 不跟终端标题自动同步（实测），必须调 `session.set_label`/`rex session rename`；头像需 rex 内置 `block-glyph-blood-code`，本仓库无法改。
 
 活页（未做）：
 - [ ] 双版本同任务集对照 → 转正（M5 收官门）
