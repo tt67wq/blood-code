@@ -34,7 +34,14 @@ test "cli --continue picks the newest valid local session with user input" {
         let dir = record_turn("/home", "06", "/proj", "broken", "a")?
         let raw = std.sys.Fs.read_text("${dir}/log.jsonl")?
         std.sys.write_text("${dir}/log.jsonl", "${raw}corrupt tail\n")?
+        // A valid final CRC is not sufficient to append a new frame.
+        let cut = record_turn("/home", "07", "/proj", "no LF", "a")?
+        let path = "${cut}/log.jsonl"
+        let full = std.sys.Fs.read_text(path)?
+        let partial = full[0..full.len() - 1].clone()
+        std.sys.write_text(path, partial)?
         assert continue_id("/home", "/proj")? == "02"
+        assert std.sys.Fs.read_text(path)? == partial
     }
 }
 
