@@ -759,18 +759,18 @@ test "vt t54: block_render first draw — single fits keeps fast bytes, multilin
 }
 
 test "vt t54: block_render long single line wraps — caret row/col by display width, no fast-path D" {
-    // cols=10："> " + 8 汉 = 18 列 → 2 物理行；画完停 (1,8)，
-    // caret 在第 4 汉前（字节 12，列 2+8=10 → 物理 (1,0)）→ 左移 8
+    // cols=10：unit=12，gutter2+❯2+8汉16 = 20 列 → 2 物理行；画完停 (1,8)，
+    // caret 在第 4 汉前（字节 12，绝对列 12 → 物理 (1,0)）→ 左移 8
     let s = block_render(long_hanzi(8), 12, 10, .None)
     assert s.seq.to_str()? == "\r  \u{1b}[1;38;5;75m❯\u{1b}[0m ${long_hanzi(8)}\u{1b}[K\u{1b}[8D"
-    assert s.geom == (BlockGeom { caret_row: 1, caret_col: 2, total: 2 })
+    assert s.geom == (BlockGeom { caret_row: 1, caret_col: 0, total: 2 })
     // caret 在块尾：无需移动
     let e = block_render(long_hanzi(8), 24, 10, .None)
     assert e.seq.to_str()? == "\r  \u{1b}[1;38;5;75m❯\u{1b}[0m ${long_hanzi(8)}\u{1b}[K"
-    assert e.geom == (BlockGeom { caret_row: 1, caret_col: 10, total: 2 })
-    // 600 列中文行 cols=100：7 物理行（2+600=602），caret 块尾停 (6,2)
+    assert e.geom == (BlockGeom { caret_row: 1, caret_col: 8, total: 2 })
+    // 600 列中文行 cols=100：unit=98，行宽 604 → 7 物理行，caret 块尾 604%98=16
     let big = block_render(long_hanzi(300), 900, 100, .None)
-    assert big.geom == (BlockGeom { caret_row: 6, caret_col: 26, total: 7 })
+    assert big.geom == (BlockGeom { caret_row: 6, caret_col: 16, total: 7 })
 }
 
 test "vt t54: exact cols boundary — last char at final column stays (pending wrap cleared), no extra row" {
@@ -801,18 +801,18 @@ test "vt t54: second redraw returns from last caret to block top; shrink wipes l
 }
 
 test "vt t54: wrapped block redraw — caret in wrapped row returns up; long line shrink clears wrap rows" {
-    // cols=10 长单行 caret (1,0) → ESC[1A 回块顶重画
-    let prev = BlockGeom { caret_row: 1, caret_col: 2, total: 2 }
+    // cols=10 长单行 caret (1,0) → ESC[1A 回块顶重画（unit=12）
+    let prev = BlockGeom { caret_row: 1, caret_col: 0, total: 2 }
     let s = block_render(long_hanzi(8), 12, 10, .Some(prev))
     assert s.seq.to_str()? == "\u{1b}[1A\r  \u{1b}[1;38;5;75m❯\u{1b}[0m ${long_hanzi(8)}\u{1b}[K\u{1b}[8D"
     // 长行删到短行：清掉旧块多出的 1 物理行
     let short = block_render("hi", 2, 10, .Some(prev))
     assert short.seq.to_str()? == "\u{1b}[1A\r  \u{1b}[1;38;5;75m❯\u{1b}[0m hi\u{1b}[K\n\r\u{1b}[K\u{1b}[1A\r\u{1b}[6C"
     assert short.geom == (BlockGeom { caret_row: 0, caret_col: 6, total: 1 })
-    // 多行含折行首行：汉*8 首行 (2+16)/10 → 2 物理行 + 乙行 1 → 总 3；
-    // caret 在首行行尾（字节 24，列 18 → 物理 (1,8)）
+    // 多行含折行首行：汉*8 首行 20/12 → 2 物理行 + 乙行 1 → 总 3；
+    // caret 在首行行尾（字节 24，列 20 → 物理 (1,8)）
     let m = block_render("${long_hanzi(8)}\n乙", 24, 10, .None)
-    assert m.geom == (BlockGeom { caret_row: 1, caret_col: 10, total: 3 })
+    assert m.geom == (BlockGeom { caret_row: 1, caret_col: 8, total: 3 })
 }
 
 test "vt t54: submit_clear_geom — from caret wipe all phys rows, end on fresh row below block top" {
@@ -833,7 +833,7 @@ test "vt t54: Editor.redraw carries geometry across redraws; submit_clear resets
     let _ = Editor.feed_bytes(mut ed, b"ab\ncd", 1_000_000)
     // 首绘与 t51 形态一致，几何入状态
     assert Editor.redraw(mut ed).to_str()? == "\r  \u{1b}[1;38;5;75m❯\u{1b}[0m ab\u{1b}[K\n\r    cd\u{1b}[K"
-    assert ed.geom == .Some(BlockGeom { caret_row: 1, caret_col: 8, total: 2 })
+    assert ed.geom == .Some(BlockGeom { caret_row: 1, caret_col: 6, total: 2 })
     // 再绘（文本不变）：从上次 caret 回块顶（T-51 错位修复）
     assert Editor.redraw(mut ed).to_str()? == "\u{1b}[1A\r  \u{1b}[1;38;5;75m❯\u{1b}[0m ab\u{1b}[K\n\r    cd\u{1b}[K"
     // 提交清块：按几何从 caret 清整块回块顶；几何置空
@@ -854,11 +854,11 @@ test "vt t54: long single line via Editor goes wrap geometry, not single-line fa
     let ed = Editor.new(10)
     let _ = Editor.feed_bytes(mut ed, std.bytes.of_str(long_hanzi(8)).view_of(), 1_000_000)
     assert Editor.redraw(mut ed).to_str()? == "\r  \u{1b}[1;38;5;75m❯\u{1b}[0m ${long_hanzi(8)}\u{1b}[K"
-    assert ed.geom == .Some(BlockGeom { caret_row: 1, caret_col: 10, total: 2 })
-    // 逐键退格一簇：从上次 caret (1,10) 回块顶重画 7 汉（宽 14+4=18 → 仍 2 行）
+    assert ed.geom == .Some(BlockGeom { caret_row: 1, caret_col: 8, total: 2 })
+    // 逐键退格一簇：从上次 caret (1,8) 回块顶重画 7 汉（4+14=18 → 仍 2 行）
     let _ = Editor.feed_bytes(mut ed, b"\x7f", 2_000_000)
     assert Editor.redraw(mut ed).to_str()? == "\u{1b}[1A\r  \u{1b}[1;38;5;75m❯\u{1b}[0m ${long_hanzi(7)}\u{1b}[K"
-    assert ed.geom == .Some(BlockGeom { caret_row: 1, caret_col: 8, total: 2 })
+    assert ed.geom == .Some(BlockGeom { caret_row: 1, caret_col: 6, total: 2 })
     // 提交清掉折行块（2 物理行）
     assert Editor.submit_clear(mut ed, long_hanzi(7)).to_str()? == "\u{1b}[1A\r\u{1b}[K\n\r\u{1b}[K\u{1b}[1A\n\r"
     assert ed.geom is .None

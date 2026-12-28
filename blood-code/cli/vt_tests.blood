@@ -2970,8 +2970,8 @@ test "vt t51 wiring: multiline submit persists user frame verbatim and clears th
         let out = std.sys.Stdio.Capture.stdout_text()?
         // T-54: 两行块整体清掉后落新行；you: 行照打；标题取首行不受换行影响
         assert out.contains("\u{1b}[1A\r\u{1b}[K\n\r\u{1b}[K\u{1b}[1A\n\r")
-        // raw 行尾 \n → \r\n（emit_lines_raw）
-        assert out.contains("you:\u{1b}[0m abc\r\ndef")
+        // raw 行尾 \n → \r\n（emit_lines_raw）；T-58: 续行也带 gutter
+        assert out.contains("you:\u{1b}[0m abc\r\n  def")
         assert out.contains("\u{1b}]2;abc\u{7}")
         assert out.contains("好的")
     }
@@ -3316,11 +3316,11 @@ test "vt t54 wiring: raw_loop enter_seq restores autowrap (?7h), never disables 
 
 test "vt t54 wiring: redraw_prompt with image placeholder widens geometry (wrapped first row)" {
     let ed = vt.Editor.new(20)
-    // 占位 "[image #1] " 11 列 + "> " 2 + 汉*4 8 列 = 21 > 20 → 首行折 2 物理行
+    // T-58: unit=18（gutter2+usable16）；gutter2+❯2+占位11+汉4*2=8 → 23 列 → 2 物理行
     let _ = vt.Editor.feed_bytes(mut ed, std.bytes.of_str("汉汉汉汉").view_of(), 1_000_000)
     let seq = redraw_prompt(mut ed, ["images/1.png"]).to_str()?
     assert seq.contains("[image #1] 汉汉汉汉")
-    assert ed.geom == .Some(vt.BlockGeom { caret_row: 1, caret_col: 1, total: 2 })
+    assert ed.geom == .Some(vt.BlockGeom { caret_row: 1, caret_col: 5, total: 2 })
     // 二次重绘：从上次 caret (1,1) 回块顶
     let seq2 = redraw_prompt(mut ed, ["images/1.png"]).to_str()?
     assert seq2.starts_with("\u{1b}[1A\r  \u{1b}[1;38;5;75m❯\u{1b}[0m [image #1] ")
@@ -3483,7 +3483,7 @@ test "vt t57 wiring: vt_session header is two dim lines (session id + key hints)
 // ---- T-58: 输出 gutter + 软件折行接线（红阶段先行）----
 
 test "vt t58 wiring: emit_lines adds gutter to stdout and stderr, wraps long lines" {
-    provide { std.sys.Stdio.Capture } {
+    provide { std.sys.Stdio.Capture, std.os.Libc } {
         // cols=0（无 winsize）→ 不软件折行只加 gutter；短行/空行/残行形态
         emit_lines([
             vt.Line { text: "短行\n", err: false },
@@ -3499,7 +3499,7 @@ test "vt t58 wiring: emit_lines adds gutter to stdout and stderr, wraps long lin
 }
 
 test "vt t58 wiring: raw emit converts wrapped lines to CRLF with gutter" {
-    provide { std.sys.Stdio.Capture } {
+    provide { std.sys.Stdio.Capture, std.os.Libc } {
         emit_lines_raw([vt.Line { text: "甲\n乙\n", err: false }], true)?
         let out = std.sys.Stdio.Capture.stdout_text()?
         assert out == "  甲\r\n  乙\r\n"
