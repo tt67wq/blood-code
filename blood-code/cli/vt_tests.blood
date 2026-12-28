@@ -2681,3 +2681,133 @@ test "vt t49 slash: /resume with a corrupt target log prints one error and keeps
         }
     }
 }
+// ---- T-50: 扩展名后紧贴全角标点/CJK/ASCII 句尾标点 → 路径在此结束 ----
+// fx 口径之外只加这一条边界能力：img_split_token 旧逻辑失败后，
+// 扫最后一个「支持扩展名结尾 + 边界字节」候选；其余行为 100% 保持。
+
+test "vt t50 extract: user-report shape, fullwidth punctuation glued to path" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("t50e1")?
+        defer td.close()?
+        let p = td.join("rex-clipboard-43B6.png")?
+        std.sys.Fs.write(p, t48_png())?
+        // 用户原文同形（会话 18f54bf8c6360da8 seq 2）
+        let src = "看下这个奇门盘：${p}，事主问：下周二的面试会顺利吗？"
+        let r = extract_image_paths(src)
+        assert r.paths.len() == 1
+        assert r.paths[0] == p
+        assert r.text == "看下这个奇门盘：[image #1]，事主问：下周二的面试会顺利吗？"
+        // 全角标点各形态：标点留在文本里
+        for punct in ["，", "。", "；", "！", "？", "："] {
+            let rp = extract_image_paths("${p}${punct}后面")
+            assert rp.paths.len() == 1
+            assert rp.paths[0] == p
+            assert rp.text == "[image #1]${punct}后面"
+        }
+        // 无标点直接接中文
+        let bare = extract_image_paths("看图：${p}然后")
+        assert bare.paths.len() == 1
+        assert bare.paths[0] == p
+        assert bare.text == "看图：[image #1]然后"
+    }
+}
+
+test "vt t50 extract: ascii sentence punct (not dot) and quote boundary after extension" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("t50e2")?
+        defer td.close()?
+        let p = td.join("x.png")?
+        std.sys.Fs.write(p, t48_png())?
+        for punct in [",", ";", ":", "!", "?"] {
+            let r = extract_image_paths("${p}${punct}ok")
+            assert r.paths.len() == 1
+            assert r.paths[0] == p
+            assert r.text == "[image #1]${punct}ok"
+        }
+        // 引号也是边界（引号留在文本里）
+        let q = extract_image_paths("${p}\"ok")
+        assert q.paths.len() == 1
+        assert q.text == "[image #1]\"ok"
+    }
+}
+
+test "vt t50 extract: chinese filename intact, last candidate wins over dir/intermediate names" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("t50e3")?
+        defer td.close()?
+        // 中文文件名不能被截坏
+        let cn = td.join("截图.png")?
+        std.sys.Fs.write(cn, t48_png())?
+        let rc = extract_image_paths("${cn}，然后")
+        assert rc.paths.len() == 1
+        assert rc.paths[0] == cn
+        assert rc.text == "[image #1]，然后"
+        // 目录名里的 .png 不误导：取最后一个合法候选
+        let sub = td.join("dir.png")?
+        std.sys.Fs.make_dir_all(sub)?
+        let inner = "${sub}/file.jpg"
+        std.sys.Fs.write(inner, [255, 216, 255, 224, 0, 16, 74, 70])?
+        let rd = extract_image_paths("${inner}，")
+        assert rd.paths.len() == 1
+        assert rd.paths[0] == inner
+        assert rd.text == "[image #1]，"
+        // 中间名里的 .png 不误导：a.png.bak.png 取整条
+        let mid = td.join("a.png.bak.png")?
+        std.sys.Fs.write(mid, t48_png())?
+        let rm = extract_image_paths("${mid}，")
+        assert rm.paths.len() == 1
+        assert rm.paths[0] == mid
+        // 转义空格文件名 + 全角逗号
+        let sp = td.join("a b.png")?
+        std.sys.Fs.write(sp, t48_png())?
+        let rs = extract_image_paths("${td.path()}/a\\ b.png，")
+        assert rs.paths.len() == 1
+        assert rs.paths[0] == sp
+        assert rs.text == "[image #1]，"
+    }
+}
+
+test "vt t50 extract: negatives — .bak suffix, missing file glued to fullwidth punct stay untouched" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("t50e4")?
+        defer td.close()?
+        let p = td.join("x.png")?
+        std.sys.Fs.write(p, t48_png())?
+        // `.png` 后是 `.` 不是边界；最后一个扩展名 .bak 不支持
+        let bak = extract_image_paths("${p}.bak")
+        assert bak.paths.len() == 0
+        assert bak.text == "${p}.bak"
+        // 不存在的文件 + 全角逗号：原样不报错
+        let missing = "${td.path()}/nope.png"
+        let rm = extract_image_paths("${missing}，事主问")
+        assert rm.paths.len() == 0
+        assert rm.text == "${missing}，事主问"
+    }
+}
+
+test "vt t50 submit: user-report line promotes image into images/, wire text carries placeholder" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+    provide { std.sys.Stdio.Capture } {
+        let td = std.r#test.TempDir.with_prefix("t50s1")?
+        defer td.close()?
+        let src_img = td.join("rex-clipboard-43B6.png")?
+        std.sys.Fs.write(src_img, t48_png())?
+        let dir = td.join("s1")?
+        let t = slash_turn_for(dir, "sid-t50-s1", "fake-model")?
+        let messages = slash_messages()
+        let ctx = VtContext {}
+        let src = "看下这个奇门盘：${src_img}，事主问：下周二的面试会顺利吗？"
+        let next = submit_slash_or_text(src, mut t, mut messages, 128_000, false, mut ctx)?
+        let .Engine { text } = next else {
+            assert false
+            return
+        }
+        assert text == "看下这个奇门盘：[image #1]，事主问：下周二的面试会顺利吗？"
+        assert ctx.pending_images.len() == 1
+        assert ctx.pending_images[0] == "images/1.png"
+        assert std.sys.Fs.exists("${dir}/images/1.png")?
+        assert std.sys.Fs.read("${dir}/images/1.png")?.len() == 8
+    }
+    }
+}
+
