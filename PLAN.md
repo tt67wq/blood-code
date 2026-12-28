@@ -110,7 +110,8 @@ bug（closed）：ISSUE-2 resume 回放历史时 Markdown 渲染丢失（T-45 �
 - codemode 预算头是 Lua `-- @options:`；macOS 无 timeout 命令（python subprocess 包超时）
 - `rex window ls --json` 字段是 `label`；skill 发现只认 4 根（.claude/.agents skills）
 
-功能 plan（待排期）：无
+功能 plan（待排期）：
+- [ ] 完善 README（仓库目前无 README）：简介/定位（fx→Blood 功能迁移）、安装与构建（blood 0.0.23、make build）、配置（`~/.blood-code/settings.json`，可从 `~/.fx/settings.json` 拷贝）、用法（VT 交互、`/help` 斜杠命令、`--resume <id>` / `--list`、单轮非交互）、特性一览（codemode Lua 沙箱、会话 JSONL/crc32c、压缩、图片粘贴、skills、外观）、测试（`make test` / `check` / `lint`）、目录结构、已知限制与红线（个人自用、无权限门、TLS unaudited）
 
 VT 外观升级（外貌协会全量；T-56..T-60 串行施工）：
 - T-56 Markdown ✅（393 测试绿）
