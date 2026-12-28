@@ -2573,6 +2573,32 @@ test "vt t49 slash: /resume with no sessions in this path prints one hint line" 
     }
 }
 
+test "vt t49 cooked: blank cancels /resume and the next number is a message" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+        provide { std.sys.Stdio.Capture } {
+            let td = std.r#test.TempDir.with_prefix("t49blank")?
+            defer td.close()?
+            let home = td.join("home")?
+            let _ = t49_make_session(home, "t49-old", "/ws", "q", "a")?
+            let t = slash_turn_for(td.join("cur")?, "t49-cur", "fake-model")?
+            t.home = home.clone()
+            let messages = slash_messages()
+            let ctx = VtContext {}
+            provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("PWD", "/ws"), ("HOME", home)])?) } {
+                std.sys.Stdio.Capture.feed_text("/resume\n\n")
+                assert vt_run_cooked(mut t, mut messages, 128_000, mut ctx)? == 0
+                assert std.sys.Stdio.Capture.stdout_text()?.contains("blank to cancel")
+                assert ctx.resume_pick is .None
+                match submit_slash_or_text("1", mut t, mut messages, 128_000, false, mut ctx)? {
+                    .Engine { text } => assert text == "1",
+                    _ => assert false,
+                }
+                assert t.id == "t49-cur"
+            }
+        }
+    }
+}
+
 test "vt t49 slash: /resume <n> switches in-process; old log untouched, new log appends with continuous seq" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
         provide { std.sys.Stdio.Capture } {

@@ -1836,7 +1836,10 @@ fn raw_suggest_loop(mut ed: vt.Editor, mut t: Turn, mut messages: Vec<gateway.Ch
                                 .Quit => quitting = true,
                             }
                         },
-                        .Ignore => std.sys.Stdio.write_out(redraw_prompt(mut ed, ctx.pending_images.view_of()).view_of()) ?? (),
+                        .Ignore => {
+                            ctx.resume_pick = .None
+                            std.sys.Stdio.write_out(redraw_prompt(mut ed, ctx.pending_images.view_of()).view_of()) ?? ()
+                        },
                         .Quit => quitting = true,
                         .Eof => quitting = true,
                     }
@@ -1988,7 +1991,7 @@ fn vt_run_cooked(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u6
                                 .Quit => quitting = true,
                             }
                         },
-                        .Ignore => (),
+                        .Ignore => ctx.resume_pick = .None,
                         .Quit => quitting = true,
                         .Eof => quitting = true,
                     }
