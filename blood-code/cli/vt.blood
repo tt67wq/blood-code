@@ -390,9 +390,8 @@ pub fn vt_session(id: str) -> u8
         if !std.sys.Fs.exists("${dir}/log.jsonl")? {
             fail BadArgs { why: "no such session: ${sid}" }
         }
-        let frames = session.replay("${dir}/log.jsonl")?
+        let (log, frames) = session.Log.open_with_frames(dir)?
         let hist = history_from(dir, frames.view_of())
-        let log = session.Log.from_frames(dir, frames.view_of())
         let last_turn = 0
         for f in frames.view_of() {
             if f.turn > last_turn { last_turn = f.turn }
@@ -1057,13 +1056,13 @@ fn pick_hit(arg: str, ids: [str]) -> Option<str> {
 
 /// T-49: 进程内切换到会话 id（等价启动 --resume：crc 校验 replay、messages
 /// 重建、t.log seq 续号、t.turn 续号）。坏日志一行报错不切换；旧日志只读，
-/// 切换后 Log.from_frames 保证后续 append 的 seq 连续。
+/// 切换后 Log.open_with_frames 保证后续 append 的 seq 连续。
 fn resume_into(id: str, mut t: Turn, mut messages: Vec<gateway.ChatMessage>, mut ctx: VtContext, mut out: SlashOutcome)
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio }
     fails { std.sys.IoError }
 {
     let dir = resume_dir(t.home, id)
-    let frames = try { session.replay("${dir}/log.jsonl")? } catch {
+    let (log, frames) = try { session.Log.open_with_frames(dir)? } catch {
         std.sys.IoError { .. } => {
             out.line("cannot resume ${id}: log unreadable")
             return
@@ -1078,7 +1077,6 @@ fn resume_into(id: str, mut t: Turn, mut messages: Vec<gateway.ChatMessage>, mut
         },
     }
     let hist = history_from(dir, frames.view_of())
-    let log = session.Log.from_frames(dir, frames.view_of())
     let last_turn = 0u64
     for f in frames.view_of() {
         if f.turn > last_turn { last_turn = f.turn }

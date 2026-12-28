@@ -101,6 +101,26 @@ test "open_existing continues seq after replay" {
     }
 }
 
+test "open_existing rejects a missing final LF but replay keeps the last frame" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sim.SimClockStore(), std.sim.SimClock } {
+        std.sys.Fs.make_dir_all("/s/v2/lf")?
+        let log = session.Log.create("/s/v2/lf", "lf", "/ws")?
+        log.append_user(1, "hi")?
+        let path = "/s/v2/lf/log.jsonl"
+        let raw = std.sys.Fs.read_text(path)?
+        let cut = raw[0..raw.len() - 1].clone()
+        std.sys.write_text(path, cut)?
+        let frames = session.replay(path)?
+        assert frames.len() == 2 && frames[1].text == "hi"
+        let bad = try {
+            let _ = session.Log.open_existing("/s/v2/lf")?
+            0u64
+        } catch { session.BadLine { line } => line, e => fail e }
+        assert bad == 2
+        assert std.sys.Fs.read_text(path)? == cut
+    }
+}
+
 test "open_existing rejects a corrupt line with its line number" {
     provide { std.sim.SimDisk(), std.sys.SimFs, std.sim.SimClockStore(), std.sim.SimClock } {
         std.sys.Fs.make_dir_all("/s/v2/bad")?

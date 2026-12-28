@@ -159,9 +159,8 @@ pub fn prepare_resume(id: str, args: [str]) -> Turn
     }
     // One crc-verified replay feeds history, seq continuation and turn scan
     // (T-8 review minor: was 3 reads).
-    let frames = session.replay("${dir}/log.jsonl")?
+    let (log, frames) = session.Log.open_with_frames(dir)?
     let hist = history_from(dir, frames.view_of())
-    let log = session.Log.from_frames(dir, frames.view_of())
     let last_turn = 0u64
     for f in frames.view_of() {
         if f.turn > last_turn { last_turn = f.turn }

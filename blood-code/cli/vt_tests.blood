@@ -2723,6 +2723,40 @@ test "vt t49 submit: pending pick number switches; other text clears pick and go
     }
 }
 
+test "a missing final LF keeps the preview but prevents --resume and /resume" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+        provide { std.sys.Stdio.Capture, std.sim.SimDisk(), std.sys.SimFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home"), ("PWD", "/ws")])?) } {
+            let dir = t49_make_session("/home", "old", "/ws", "q", "a")?
+            let path = "${dir}/log.jsonl"
+            let raw = std.sys.Fs.read_text(path)?
+            let cut = raw[0..raw.len() - 1].clone()
+            std.sys.write_text(path, cut)?
+            let entries = sessions_in_workspace("/home", "/ws")?
+            assert entries.len() == 1 && entries[0].preview == "q"
+            std.sys.write_text("/home/.blood-code/settings.json",
+                "{\"provider\":\"fake\",\"providers\":{\"fake\":{\"base_url\":\"http://127.0.0.1:1/v1\"}},\"models\":{\"fake\":\"fake-model\"}}")?
+            std.sys.Stdio.Capture.set_tty(true)
+            std.sys.Stdio.Capture.feed_text("/quit\n")
+            let vt_bad = try {
+                let _ = vt_session("old")?
+                0u64
+            } catch { session.BadLine { line } => line, e => fail e }
+            let t = slash_turn_for("/cur", "cur", "fake-model")?
+            let messages = slash_messages()
+            let ctx = VtContext { last_reply: "keep" }
+            let out = dispatch_slash(slash_req("/resume old"), mut t, mut messages, 128_000, mut ctx)?
+            let ask_bad = try {
+                let _ = prepare_resume("old", ["next"])?
+                0u64
+            } catch { session.BadLine { line } => line, e => fail e }
+            assert std.sys.Fs.read_text(path)? == cut
+            assert vt_bad == 3 && ask_bad == 3
+            assert slash_text(out).contains("cannot resume old: corrupt log line 3")
+            assert t.id == "cur" && messages.len() == 1 && ctx.last_reply == "keep"
+        }
+    }
+}
+
 test "vt t49 slash: /resume with a corrupt target log prints one error and keeps session" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
         provide { std.sys.Stdio.Capture } {

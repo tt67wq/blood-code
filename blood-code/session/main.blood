@@ -101,12 +101,18 @@ pub fn Log.append_tool_result(mut l: Log, turn: u64, tool_call_id: str, content:
 /// Reopen an existing session log: full crc replay first (a corrupt line is
 /// rejected with its 1-based line number), then seq continues after the last frame.
 pub fn Log.open_existing(dir: str) -> Log needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, BadLine } {
-    let frames = replay("${dir}/log.jsonl")?
-    let seq = 0u64
-    for f in frames.view_of() {
-        if f.seq > seq { seq = f.seq }
-    }
-    return Log { dir: dir.clone(), seq: seq }
+    let (log, _) = Log.open_with_frames(dir)?
+    return log
+}
+
+/// Resume uses the same read for history and seq. A valid crc excludes the
+/// final LF: without it the next append would join two frames on one line.
+pub fn Log.open_with_frames(dir: str) -> (Log, Vec<Frame>) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, BadLine } {
+    let text = std.sys.Fs.read_regular_bounded("${dir}/log.jsonl", MAX_LOG_BYTES)?.to_str()?
+    let lines = std.text.lines(text)
+    let frames = replay_lines(lines.view_of())?
+    if !text.is_empty() && !text.ends_with("\n") { fail BadLine { line: lines.len() } }
+    return (Log.from_frames(dir, frames.view_of()), frames)
 }
 
 /// Compaction checkpoint: the summary covers seq 1..=covers_through_seq.
@@ -132,8 +138,8 @@ pub fn title_of(frames: [Frame]) -> str {
     return found
 }
 
-/// Reopen from already-replayed frames: same seq continuation as
-/// open_existing but without a second file read (T-8 review minor).
+/// Continue seq from a verified snapshot. Existing files must be opened
+/// through open_with_frames so the final line separator is checked too.
 pub fn Log.from_frames(dir: str, frames: [Frame]) -> Log {
     let seq = 0u64
     for f in frames {
@@ -153,13 +159,18 @@ fn append_line(path: str, line: str) needs { std.sys.Fs } fails { std.sys.IoErro
     std.sys.Fs.write_all(fd, line)?
 }
 
+const MAX_LOG_BYTES: u64 = 64_000_000
+
 /// Replay: verify each line's crc, return the frames in order.
 pub fn replay(path: str) -> Vec<Frame> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, BadLine } {
-    let bytes = std.sys.Fs.read_regular_bounded(path, 64_000_000u64)?
-    let text = bytes.to_str()?
+    let bytes = std.sys.Fs.read_regular_bounded(path, MAX_LOG_BYTES)?
+    return replay_lines(std.text.lines(bytes.to_str()?).view_of())?
+}
+
+fn replay_lines(lines: [str]) -> Vec<Frame> fails { BadLine } {
     let out = Vec.new<Frame>()
     let line_no = 0u64
-    for line in std.text.lines(text) {
+    for line in lines {
         line_no += 1u64
         if line.len() == 0 { continue }
         let payload = try { check_line(line)? } catch { BadLine {} => fail BadLine { line: line_no } }
