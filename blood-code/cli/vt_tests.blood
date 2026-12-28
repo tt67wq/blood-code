@@ -212,14 +212,15 @@ test "vt t17 wiring: raw_loop Ctrl+C idle quits, Ctrl+D empty quits, q classifie
 test "vt t17 wiring: raw_loop paste inserts, lone Esc clears on expiry" {
     provide { std.sys.Stdio.Capture, std.os.Libc } {
         std.sys.Stdio.Capture.set_tty(true)
-        // 粘贴两行（单行 composer 换行转空格）→ 孤立 Esc 收尾：
+        // T-51: 粘贴两行换行原样保留（多行 composer）→ 孤立 Esc 收尾：
         // 注入时钟每读推进 30ms，下一次（空）读兑现 25ms 消歧 → Clear
         std.sys.Stdio.Capture.feed_text("\u{1b}[200~甲\n乙\u{1b}[201~\x1b")
         let got = Vec.new<str>()
         assert raw_loop({ text => got.push(text.clone()) }, 1_000_000)? == 0
         assert got.is_empty()
         let out = std.sys.Stdio.Capture.stdout_text()?
-        assert out.contains("甲 乙")
+        assert out.contains("\r> 甲\u{1b}[K\n\r  乙\u{1b}[K")
+        assert !out.contains("甲 乙")
         // Esc 到期清空后的最终重绘是空提示符行
         assert out.contains("\r> \u{1b}[K")
     }
@@ -2876,18 +2877,28 @@ test "vt t51 wiring: raw_loop Shift+Enter/Ctrl+J builds multiline, Enter submits
 }
 
 test "vt t51 wiring: raw_loop paste multiline submits with real newlines, history refills whole block" {
-    provide { std.sys.Stdio.Capture, std.os.Libc } {
+    provide { std.sys.Host, std.os.Libc } {
+    provide { std.sys.Stdio.Capture } {
         std.sys.Stdio.Capture.set_tty(true)
-        std.sys.Stdio.Capture.feed_text("\u{1b}[200~甲\n乙\u{1b}[201~\r\x1b[A\rq\r")
+        // Capture 单次 read 吞整批：首批粘贴+Enter 提交；提交回调里再喂 Up，
+        // 下一次 read 单独消费 Up → 循环尾重绘整条多行历史；喂尽 EOF 残行重发
+        std.sys.Stdio.Capture.feed_text("\u{1b}[200~甲\n乙\u{1b}[201~\r")
         let got = Vec.new<str>()
-        assert raw_loop({ text => got.push(text.clone()) }, 1_000_000)? == 0
-        // 粘贴换行原样提交；Up 回填整条后再 Enter 原样重发
+        assert raw_loop({ text =>
+            got.push(text.clone())
+            if got.len() == 1 { std.sys.Stdio.Capture.feed_text("\x1b[A") }
+        }, 1_000_000)? == 0
+        // 粘贴换行原样提交；Up 回填整条后 EOF 残行原样重发
         assert got.len() == 2
         assert got[0] == "甲\n乙"
         assert got[1] == "甲\n乙"
         let out = std.sys.Stdio.Capture.stdout_text()?
-        assert out.contains("\r> 甲\u{1b}[K\n  乙\u{1b}[K")
+        // Up 回填后的整块重绘（首行 "> "、续行两空格缩进、逐行清尾）
+        assert out.contains("\r> 甲\u{1b}[K\n\r  乙\u{1b}[K")
         assert !out.contains("甲 乙")
+        // 提交清整块（两行）：上移 + 两行清尾，不残留第二行
+        assert out.contains("\u{1b}[1A\r\u{1b}[K\n\r\u{1b}[K\u{1b}[1A")
+    }
     }
 }
 
@@ -2915,6 +2926,8 @@ test "vt t51 wiring: multiline first line /help is a normal message, not a slash
 test "vt t51 wiring: multiline submit persists user frame verbatim and clears the whole prompt block" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
     provide { std.sys.Stdio.Capture } {
+        // OSC 2 标题直写有 tty gating（title_write）
+        std.sys.Stdio.Capture.set_tty(true)
         let port: u16 = 39951
         let replies = [ sse_reply([delta_chunk("好的")], true) ]
         let td = std.r#test.TempDir.with_prefix("t51e")?
@@ -2927,14 +2940,14 @@ test "vt t51 wiring: multiline submit persists user frame verbatim and clears th
         defer src.close()
         let ed = vt.Editor.new(80)
         let _ = vt.Editor.feed_bytes(mut ed, b"abc\ndef", 1_000_000)
-        // 屏幕先落两行提示符块，再走提交点同款清块
+        // 屏幕先落两行提示符块；Enter 提交后走提交点同款清块（submit_clear_seq）
         std.sys.Stdio.write_out(vt.Editor.redraw(ed).view_of())?
-        std.sys.Stdio.write_out(vt.prompt_clear_seq(ed).view_of())?
         let _ = vt.Editor.feed_bytes(mut ed, b"\r", 2_000_000)
         let edits = vt.Editor.take_edits(mut ed)
         assert edits.len() == 1
         assert edits[0] == (vt.Edit.Submit { text: "abc\ndef" })
         let text = match edits[0] { .Submit { text: tx } => tx, _ => "" }
+        std.sys.Stdio.write_out(vt.submit_clear_seq(text, ed.line.cols.to_u64()).view_of())?
         // slash 分类在 fork 前完成（? 早退不越过 server 的线性消费点）
         let next = submit_slash_or_text(text, mut t, mut messages, 128_000, true, mut VtContext {})?
         assert next is .Engine { .. }
@@ -2956,7 +2969,8 @@ test "vt t51 wiring: multiline submit persists user frame verbatim and clears th
         let out = std.sys.Stdio.Capture.stdout_text()?
         // 两行块整体清掉；you: 行照打；标题取首行不受换行影响
         assert out.contains("\u{1b}[1A\r\u{1b}[K\n\r\u{1b}[K\u{1b}[1A")
-        assert out.contains("you:\u{1b}[0m abc\ndef")
+        // raw 行尾 \n → \r\n（emit_lines_raw）
+        assert out.contains("you:\u{1b}[0m abc\r\ndef")
         assert out.contains("\u{1b}]2;abc\u{7}")
         assert out.contains("好的")
     }

@@ -90,7 +90,7 @@ pub struct HistMsg {
     pub content: str,
 }
 
-/// raw 单行编辑器状态（备用面；cooked 主路径不经过）。
+/// raw 自绘编辑器状态（T-51 起多行；cooked 主路径不经过）。
 pub struct LineState {
     pub input: tui.TextInputState,
     /// 终端列数
@@ -107,7 +107,7 @@ pub struct LineState {
 }
 
 pub fn LineState.new(cols: u16) -> LineState {
-    return LineState { input: tui.TextInputState.single_line(), cols: cols, quit_pending: false, history: Vec.new<str>(), hist_idx: -1, hist_draft: "" }
+    return LineState { input: tui.TextInputState.multiline(), cols: cols, quit_pending: false, history: Vec.new<str>(), hist_idx: -1, hist_draft: "" }
 }
 
 /// T-41: 提交入库（调用方在 .Submit 分类后调用；slash 原文也入库）。
@@ -218,6 +218,15 @@ pub fn LineState.feed(mut s: LineState, ev: view terminal.Event, busy: bool) -> 
         if busy { return .Continue }
         return .Complete
     }
+    // T-51: Shift+Enter / Ctrl+J 在光标处插换行，不提交、不退出历史。
+    // legacy Ctrl+J（0x0A）被 decode 归一成 KEY_ENTER mods=0，在 Editor.feed_bytes
+    // 字节层改写成 code 10 + CTRL 后进这里；kitty CSI-u（106;5u / j+CTRL）直落此支。
+    let is_ctrl_j = code == 10 && (mods == 0 || mods == terminal.MOD_CTRL)
+        || (mods & terminal.MOD_CTRL != 0 && (code == 'j' || code == 'J'))
+    if (code == terminal.KEY_ENTER && mods & terminal.MOD_SHIFT != 0) || is_ctrl_j {
+        let _ = s.input.insert("\n")
+        return .Continue
+    }
     if mods == 0 && code == terminal.KEY_ENTER {
         // busy 中 Enter 吞掉不排队（T-15 语义）：文本留在编辑器，回合结束再提交
         if busy { return .Continue }
@@ -236,16 +245,119 @@ pub fn LineState.feed(mut s: LineState, ev: view terminal.Event, busy: bool) -> 
     return .Continue
 }
 
-/// 提示符 + 输入行的重绘序列（只重绘本行：\r + "> " + 文本 + 清行尾 + 光标回跳）。
+/// 提示符 + 输入块的重绘序列。单行保持旧形态（\r + "> " + 文本 + 清行尾 +
+/// 同行光标回跳）；T-51 多行：首行 "> "、续行两空格缩进，逐行清尾 ESC[K，
+/// 画完块尾后按显示列（CJK 2 列）把光标移回所在行列（长行折行按物理行算）。
+/// caret_cells 单行 = 光标前缀显示宽度；多行 = 光标字节偏移（拆行列用）。
 pub fn redraw_seq(text: str, caret_cells: u64, cols: u64) -> std.bytes.Bytes {
     let out = std.bytes.Bytes.new()
-    out.push_str("\r> ")
-    out.push_str(text)
-    out.push_str("\u{1b}[K")
-    let total = std.text.str_width(text)
-    if caret_cells < total {
-        out.push_str("\u{1b}[${total - caret_cells}D")
+    if !text.contains("\n") {
+        out.push_str("\r> ")
+        out.push_str(text)
+        out.push_str("\u{1b}[K")
+        let total = std.text.str_width(text)
+        if caret_cells < total {
+            out.push_str("\u{1b}[${total - caret_cells}D")
+        }
+        return out
     }
+    // 每逻辑行占的物理行数（(前缀宽+文本宽)/cols 向上取整，至少 1；cols=0 不折行）
+    let rows = Vec.new<u64>()
+    let starts = Vec.new<u64>()
+    let widths = Vec.new<u64>()
+    let at: u64 = 0
+    loop {
+        let end = text.find_from("\n", at) ?? text.len()
+        let w = 2 + std.text.str_width(text[at..end])
+        let phys = if cols == 0 { 1 } else { (w + cols - 1) / cols }
+        rows.push(if phys == 0 { 1 } else { phys })
+        starts.push(at)
+        widths.push(w)
+        if end == text.len() { break }
+        at = end + 1
+    }
+    // 光标行列：按字节前缀数换行定行，行内 str_width 定显示列（+2 列前缀）
+    let caret = if caret_cells > text.len() { text.len() } else { caret_cells }
+    let prefix = text[0..caret]
+    let caret_row = std.bytes.count_byte(std.bytes.of_str(prefix).view_of(), 10u8)
+    let line_start = match std.bytes.rfind_byte(std.bytes.of_str(prefix).view_of(), 10u8) {
+        .Some(i) => i + 1,
+        .None => 0u64,
+    }
+    let caret_col = 2 + std.text.str_width(prefix[line_start..prefix.len()])
+    // 画块：光标从块顶出发，逐行输出（raw 下 \n 需显式 \r 回列首）
+    out.push_str("\r")
+    loop (i: u64 = 0) {
+        let st = starts[i]
+        let en = if i + 1 < starts.len() { starts[i + 1] - 1 } else { text.len() }
+        if i == 0 { out.push_str("> ") } else { out.push_str("  ") }
+        out.push_str(text[st..en])
+        out.push_str("\u{1b}[K")
+        if i + 1 >= starts.len() { break }
+        out.push_str("\n\r")
+        continue(i + 1)
+    }
+    // 块尾物理行列 → 光标物理行列，先纵向后横向（同一 (row + col/cols) 口径）
+    let tail_row: u64 = 0
+    for i in 0..rows.len() - 1 { tail_row += rows[i] }
+    // widths 已含 2 列前缀
+    let last_w = widths[widths.len() - 1]
+    let unit = if cols == 0 { 1 } else { cols }
+    let tail_phys_row = tail_row + last_w / unit
+    let tail_col = if cols == 0 { last_w } else { last_w % cols }
+    let caret_phys_row = caret_row + caret_col / unit
+    let caret_phys_col = if cols == 0 { caret_col } else { caret_col % cols }
+    if tail_phys_row > caret_phys_row { out.push_str("\u{1b}[${tail_phys_row - caret_phys_row}A") }
+    if caret_phys_row > tail_phys_row { out.push_str("\u{1b}[${caret_phys_row - tail_phys_row}B") }
+    if caret_phys_col > tail_col { out.push_str("\u{1b}[${caret_phys_col - tail_col}C") }
+    if tail_col > caret_phys_col { out.push_str("\u{1b}[${tail_col - caret_phys_col}D") }
+    return out
+}
+
+/// T-51: 多行提示符块清场核心。光标现停在块尾（redraw_seq 落点），
+/// 按物理行上移到块顶，逐行 \r + ESC[K（\n 逐物理行下移），收在块顶列 0。
+/// 调用方保证 text 含 \n（单行走 "\r ESC[K" 旧路径）。
+fn block_clear_lines(mut out: std.bytes.Bytes, lines: [str], phys: [u64], total: u64) {
+    loop (i: u64 = 0) {
+        out.push_str("\r\u{1b}[K")
+        if i + 1 >= lines.len() { break }
+        loop (k: u64 = 0) {
+            if k >= phys[i] { break }
+            out.push_str("\n")
+            continue(k + 1)
+        }
+        continue(i + 1)
+    }
+    if total > 1 { out.push_str("\u{1b}[${total - 1}A") }
+}
+
+/// 各逻辑行物理行数（2 列前缀 + 显示宽，向上取整至少 1；cols=0 不折行）。
+fn block_phys_rows(lines: [str], cols: u64) -> Vec<u64> {
+    let phys = Vec.new<u64>()
+    for l in lines {
+        let w = 2 + std.text.str_width(l)
+        phys.push(if cols == 0 { 1 } else { std.num.max<u64>(1, (w + cols - 1) / cols) })
+    }
+    return phys
+}
+
+/// T-51: 提交点清整个提示符块（提交前原文重建形态；Submit 决策已清空编辑器）。
+/// 光标提交时在块尾：上移到块顶后逐行清，收在块顶列 0。单行 "\r ESC[K" 旧形态。
+pub fn submit_clear_seq(text: str, cols: u64) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    if !text.contains("\n") {
+        out.push_str("\r\u{1b}[K")
+        return out
+    }
+    let lines = text.split("\n")
+    let phys = block_phys_rows(lines.view_of(), cols)
+    let total: u64 = 0
+    for p in phys.view_of() { total += p }
+    let last_w = 2 + std.text.str_width(lines[lines.len() - 1])
+    let tail_extra = if cols != 0 && last_w > 0 && last_w % cols == 0 { 1 } else { 0 }
+    let up = total - 1 + tail_extra
+    if up > 0 { out.push_str("\u{1b}[${up}A") }
+    block_clear_lines(mut out, lines.view_of(), phys.view_of(), total)
     return out
 }
 
@@ -458,9 +570,19 @@ pub fn Editor.feed_bytes(mut ed: Editor, bytes: [u8], now: u64) -> u64 {
                 stalled += 1
                 if stalled >= 8 { break }
             },
-            .Key { .. } => {
+            .Key { code, mods, kind } => {
                 stalled = 0
-                let edit = LineState.feed(mut ed.line, ev, ed.busy)
+                // T-51: legacy Ctrl+J（0x0A）与 CR 都被 decode 归一成 KEY_ENTER
+                // mods=0；在字节层区分——decode 已消费该 token，其末字节是裸
+                // 0x0A 即 Ctrl+J，改写成 code 10 + CTRL 事件（feed 插换行）；
+                // CR/CSI-u Enter 末字节非 0x0A，不受影响。
+                let at = ed.stream.cursor.at
+                let legacy_lf = code == terminal.KEY_ENTER && mods == 0
+                    && at > 0 && at <= ed.buf.len() && ed.buf.view_of()[at - 1] == 10
+                let ev2 = if legacy_lf {
+                    terminal.Event.Key { code: 10u32, mods: terminal.MOD_CTRL, kind: kind }
+                } else { ev }
+                let edit = LineState.feed(mut ed.line, ev2, ed.busy)
                 if edit != Edit.Continue { ed.edits.push(edit) }
             },
             .Paste { span } => {
@@ -492,12 +614,13 @@ pub fn Editor.wait_ns(ed: Editor, deadline: u64) -> u64 {
     return ed.stream.wait_deadline(deadline)
 }
 
-/// 当前提示符行重绘序列（\r + "> " + 文本 + ESC[K + 宽度感知光标回跳）。
-/// caret_cells = 光标前缀的显示宽度（汉字 2 列，str_width 按簇求和）。
+/// 当前提示符块重绘序列（单行旧形态；T-51 多行块 + 光标行列定位）。
+/// caret_cells 传光标字节前缀宽度，多行时 redraw_seq 自行按前缀拆行列。
 pub fn Editor.redraw(ed: Editor) -> std.bytes.Bytes {
     let text = ed.line.input.text()
     let caret = ed.line.input.caret()
-    let cells = std.text.str_width(text[0..caret])
+    // 多行传字节偏移（redraw_seq 自行拆行列）；单行传显示宽度（旧口径）
+    let cells = if text.contains("\n") { caret } else { std.text.str_width(text[0..caret]) }
     return redraw_seq(text, cells, ed.line.cols.to_u64())
 }
 
@@ -577,10 +700,3 @@ pub fn title_clear_seq() -> str {
 pub fn main() -> u8 {
     return 0
 }
-/// T-51 红阶段 stub：多行提示符块整体清场序列（真实现绿阶段补）。
-pub fn prompt_clear_seq(ed: view Editor) -> std.bytes.Bytes {
-    let out = std.bytes.Bytes.new()
-    out.push_str("\r\u{1b}[K")
-    return out
-}
-

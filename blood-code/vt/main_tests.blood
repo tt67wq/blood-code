@@ -612,7 +612,7 @@ test "vt t47: title_seq / title_clear_seq byte shapes" {
 // ---- T-51: 输入栏多行（红阶段先行）----
 // Shift+Enter / Ctrl+J 在光标处插 \n 不提交；Enter（含 CR）仍提交；
 // redraw_seq 多行块：首行 "> "、续行两空格缩进、逐行清尾、光标行列定位；
-// prompt_clear_seq 清整块。单行字节形态与现状逐字节一致。
+// submit_clear_seq 清整块。单行字节形态与现状逐字节一致。
 
 test "vt t51: Shift+Enter (kitty CSI-u / modifyOtherKeys) inserts newline, no Submit" {
     let kitty = Editor.new(80)
@@ -682,41 +682,42 @@ test "vt t51: bracketed paste keeps newlines as real line breaks" {
 }
 
 test "vt t51: redraw_seq multiline — two rows, caret mid second row (hanzi width)" {
-    // 光标在「乙」前：row1 col2；块尾 row1 col4 → 同行回跳 2 列
+    // 光标在「乙」前（字节偏移 4 = "甲\n" 后）：row1 缩进后 col2；
+    // 块尾 row1 col6（2 缩进 + 乙丙 4 列）→ 同行回跳 4 列
     let seq = redraw_seq("甲\n乙丙", 4, 80).to_str()?
-    assert seq == "\r> 甲\u{1b}[K\n  乙丙\u{1b}[K\u{1b}[2D"
+    assert seq == "\r> 甲\u{1b}[K\n\r  乙丙\u{1b}[K\u{1b}[4D"
 }
 
 test "vt t51: redraw_seq multiline — three rows, caret back up to first row" {
-    // 光标在第一行行尾（row0 col3）；块尾 row2 col1 → 上移 2 行 + 右移 1 列
+    // 光标在第一行行尾（字节偏移 3）：row0 col5（"> "2 + abc3）；
+    // 块尾 row2 col3（"  "2 + f1）→ 上移 2 行 + 右移 2 列
     let seq = redraw_seq("abc\nde\nf", 3, 80).to_str()?
-    assert seq == "\r> abc\u{1b}[K\n  de\u{1b}[K\n  f\u{1b}[K\u{1b}[2A\u{1b}[1C"
+    assert seq == "\r> abc\u{1b}[K\n\r  de\u{1b}[K\n\r  f\u{1b}[K\u{1b}[2A\u{1b}[2C"
 }
 
 test "vt t51: redraw_seq multiline — caret at end needs no move; empty lines keep indent" {
     let end = redraw_seq("a\nb", 3, 80).to_str()?
-    assert end == "\r> a\u{1b}[K\n  b\u{1b}[K"
-    // 连续换行：空行也有缩进 + 清尾；光标在中间空行（row1 col0）
+    assert end == "\r> a\u{1b}[K\n\r  b\u{1b}[K"
+    // 连续换行：空行也有缩进 + 清尾；光标在中间空行（row1 缩进后 col2）
     let mid = redraw_seq("a\n\nb", 2, 80).to_str()?
-    assert mid == "\r> a\u{1b}[K\n  \u{1b}[K\n  b\u{1b}[K\u{1b}[1A\u{1b}[2C"
+    assert mid == "\r> a\u{1b}[K\n\r  \u{1b}[K\n\r  b\u{1b}[K\u{1b}[1A\u{1b}[1D"
 }
 
-test "vt t51: Editor.redraw multiline via Ctrl+J bytes; prompt_clear_seq wipes whole block" {
+test "vt t51: Editor.redraw multiline via Ctrl+J bytes; submit_clear_seq wipes whole block" {
     let ed = Editor.new(80)
     let _ = Editor.feed_bytes(mut ed, b"ab\ncd", 1_000_000)
     let seq = Editor.redraw(ed).to_str()?
-    assert seq == "\r> ab\u{1b}[K\n  cd\u{1b}[K"
-    // 光标左移一簇到「c」前：row1 col0，块尾 col2 → 回跳 2
+    assert seq == "\r> ab\u{1b}[K\n\r  cd\u{1b}[K"
+    // 光标左移一簇到「d」前：row1 col3（2 缩进 + c1），块尾 col4 → 回跳 1
     let _ = Editor.feed_bytes(mut ed, b"\x1b[D", 2_000_000)
-    assert Editor.redraw(ed).to_str()? == "\r> ab\u{1b}[K\n  cd\u{1b}[K\u{1b}[2D"
-    // 清块：光标在第二行 → 先上移一行，逐行 \r ESC[K，收在块顶
-    assert prompt_clear_seq(ed).to_str()? == "\u{1b}[1A\r\u{1b}[K\n\r\u{1b}[K\u{1b}[1A"
-    // 单行编辑器清块退化为现行 "\r ESC[K"
-    let one = Editor.new(80)
-    let _ = Editor.feed_bytes(mut one, b"abc", 1_000_000)
-    assert prompt_clear_seq(one).to_str()? == "\r\u{1b}[K"
-    let empty = Editor.new(80)
-    assert prompt_clear_seq(empty).to_str()? == "\r\u{1b}[K"
+    assert Editor.redraw(ed).to_str()? == "\r> ab\u{1b}[K\n\r  cd\u{1b}[K\u{1b}[1D"
+    // 提交清块（原文重建）：光标在块尾 → 先上移一行，逐行 \r ESC[K，收在块顶
+    assert submit_clear_seq("ab\ncd", 80).to_str()? == "\u{1b}[1A\r\u{1b}[K\n\r\u{1b}[K\u{1b}[1A"
+    // 三行块：上移 2 行、清 3 行、回块顶
+    assert submit_clear_seq("a\nb\nc", 80).to_str()? == "\u{1b}[2A\r\u{1b}[K\n\r\u{1b}[K\n\r\u{1b}[K\u{1b}[2A"
+    // 单行清块退化为现行 "\r ESC[K"
+    assert submit_clear_seq("abc", 80).to_str()? == "\r\u{1b}[K"
+    assert submit_clear_seq("", 80).to_str()? == "\r\u{1b}[K"
 }
 
 test "vt t51: single-line redraw byte shape unchanged" {
