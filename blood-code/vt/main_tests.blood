@@ -753,6 +753,18 @@ test "vt t51: bracketed paste keeps newlines as real line breaks" {
     assert edits[0] == (Edit.Submit { text: "甲\n乙" })
 }
 
+test "vt t51: bracketed paste normalizes CR and split CRLF without submitting" {
+    let ed = Editor.new(80, move Theme.dark())
+    let _ = Editor.feed_bytes(mut ed, "\u{1b}[200~甲\r乙\r", 1_000_000)
+    let _ = Editor.feed_bytes(mut ed, "\n丙\u{1b}[201~", 2_000_000)
+    assert Editor.take_edits(mut ed).len() == 0
+    assert Editor.text(ed) == "甲\n乙\n丙"
+    let _ = Editor.feed_bytes(mut ed, b"\r", 3_000_000)
+    let edits = Editor.take_edits(mut ed)
+    assert edits.len() == 1
+    assert edits[0] == (Edit.Submit { text: "甲\n乙\n丙" })
+}
+
 test "vt t51: redraw_seq multiline — two rows, caret mid second row (hanzi width)" {
     // 光标在「乙」前（字节偏移 4 = "甲\n" 后）：row1 缩进后 col2；
     // 块尾 row1 col6（2 缩进 + 乙丙 4 列）→ 同行回跳 4 列
