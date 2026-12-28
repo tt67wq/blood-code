@@ -27,8 +27,8 @@ pub struct NestedCall {
     pub ms: u64,
 }
 
-/// run_turn 的收尾形态。messages 是喂过最后一轮请求并追加完 tool 帧后的完整消息列
-/// （final assistant 文本只落盘 + 进 final_text，不 push——与 M3 run_rounds 相同）。
+/// run_turn 的收尾形态。messages 是完整消息列：tool 帧之后还含最终 assistant 文本
+/// （T-55：与落盘帧一一对应，空串也 push；下一轮上下文不丢自己的答案）。
 pub struct TurnOutcome {
     pub final_text: str,
     pub done: bool,
@@ -342,6 +342,9 @@ pub fn run_turn(settings: config.Settings, mut t: Turn, mut messages: Vec<gatewa
         }
     }
     t.log.append_assistant(t.turn, final_text)?
+    // T-55: 最终 assistant 文本也进 messages，与上面的落盘帧严格一致；
+    // 所有收尾路径（cancelled/guard/hit_limit/硬失败）都汇到这里，空串也 push。
+    messages.push(gateway.ChatMessage { role: "assistant", content: final_text.clone() })
     if cancelled {
         on_event(.Warning { text: "warning: turn interrupted (Ctrl+C/Ctrl+D); partial reply saved to ${t.dir}/log.jsonl" })
     } else if guard_n != 0 {
