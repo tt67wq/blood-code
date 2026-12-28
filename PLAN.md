@@ -118,7 +118,7 @@ VT 外观升级（外貌协会全量；T-56..T-60 串行施工）：
 - T-58 留白：左右各 2 列 gutter + ANSI 感知软件折行（段续行不再贴左缘，prompt 几何同步 usable）
 - T-59 动态反馈：thinking 标签+折叠、等待 spinner+计时
 - T-60 NO_COLOR 纯文本 + OSC 11 主题探测（浅/深色板）
-- T-61 hotfix（用户报 panic `18f55b2e256e77a8`）：markdown `highlight()` UTF-8 边界（CJK 围栏内容）
+- T-61 hotfix ✅（用户报 panic `18f55b2e256e77a8`）：markdown `highlight()` 非 ASCII 兜底按整 UTF-8 字符推进（CJK/emoji 围栏不再 utf8_boundary），396 测试绿
 
 活页（未做）：
 - [ ] 双版本同任务集对照 → 转正（M5 收官门）
