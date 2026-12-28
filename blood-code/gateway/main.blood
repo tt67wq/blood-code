@@ -17,6 +17,8 @@ pub struct Reply {
     pub text: str,
     pub events: u64,
     pub done: bool,
+    /// A length stop can still be followed by [DONE].
+    pub truncated: bool = false,
     pub tool_calls: Vec<ToolCall> = Vec.new(),
     /// T-38: provider-measured input tokens from the SSE usage tail
     /// (0 = absent/unknown; display/stats only, never fed back).
@@ -100,6 +102,7 @@ pub struct ToolCall {
 /// Keys of the pending map are the wire "index" values as decimal strings.
 pub struct ChunkAcc {
     pub text: str,
+    pub truncated: bool = false,
     /// Display-only thinking stream (reasoning/reasoning_content deltas).
     /// Never persisted, never fed back; Reply carries no thinking (T-18).
     pub thinking: str = "",
@@ -137,6 +140,9 @@ pub fn acc_apply(mut acc: ChunkAcc, data: str) -> str {
     let choices = try { v.get("choices")? } catch { std.NotFound { .. } => return "" }
     // The usage tail carries choices:[] — nothing to fold (fixture round1/2).
     let choice = try { choices.at(0)? } catch { std.NotFound { .. } => return "" }
+    if choice.get_view("finish_reason") is .Some(reason) && (reason.as_str() ?? "") == "length" {
+        acc.truncated = true
+    }
     let delta = try { choice.get("delta")? } catch { std.NotFound { .. } => return "" }
     if delta.get_view("tool_calls") is .Some(calls) {
         for i in 0..calls.len() {
@@ -197,6 +203,10 @@ pub fn acc_calls(acc: ChunkAcc) -> Vec<ToolCall> {
         })
     }
     return out
+}
+
+pub fn acc_reply(move acc: ChunkAcc, events: u64, done: bool) -> Reply {
+    Reply { text: acc.text, events: events, done: done, truncated: acc.truncated, tool_calls: acc_calls(acc), prompt_tokens: acc.prompt_tokens }
 }
 
 /// Request body with the codemode tools array (fixture tool_turn_request.json).
@@ -330,7 +340,7 @@ pub fn chat_tools_effort(base_url: str, model: str, messages: [ChatMessage], too
         let (d, k) = acc_apply_stream(mut acc, ev.data)
         on_stream(d, k)
     }
-    Reply { text: acc.text, events: events, done: done, tool_calls: acc_calls(acc), prompt_tokens: acc.prompt_tokens }
+    return acc_reply(move acc, events, done)
 }
 
 /// One-shot live smoke against the local gateway: `blood run gateway.main`.

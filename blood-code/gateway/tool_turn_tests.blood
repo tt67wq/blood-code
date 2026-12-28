@@ -27,6 +27,23 @@ fn replay(raw: str) -> (ChunkAcc, u64, bool) fails { std.Malformed, http.BadRepl
     return (acc, events, done)
 }
 
+test "SSE length finish survives a usage tail without changing text or [DONE]" {
+    let raw = r#"data: {"choices":[{"delta":{"content":"partial"},"finish_reason":null}]}
+
+data: {"choices":[{"finish_reason":"length"}]}
+
+data: {"choices":[],"usage":{"prompt_tokens":7}}
+
+data: [DONE]
+
+"#
+    let (acc, events, done) = replay(raw)?
+    let reply = acc_reply(move acc, events, done)
+    assert reply.truncated
+    assert reply.done && reply.events == 4
+    assert reply.text == "partial" && reply.prompt_tokens == 7
+}
+
 test "tool turn SSE replays to a complete codemode tool_call" {
     provide { std.sys.Host } {
         let raw = tool_fixture("tool_turn_sse.txt")?
@@ -60,6 +77,7 @@ test "empty choices usage tail and malformed chunks never break the fold" {
     assert acc_apply(mut acc, "not json") == ""
     assert acc_apply(mut acc, "{\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":\"\"}}]}") == ""
     assert acc_apply(mut acc, "{\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}") == ""
+    assert !acc.truncated
     assert acc.text == ""
     assert acc_calls(acc).len() == 0
 }

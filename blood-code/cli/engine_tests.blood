@@ -216,6 +216,33 @@ test "engine: compaction emits Compacted and writes checkpoint frame" {
     }
 }
 
+test "engine: incomplete summary keeps full history until a complete reply arrives" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sim.SimClockStore(), std.sim.SimClock } {
+        let t = turn_with_log("/s", "s")?
+        let messages = base_messages()
+        let p = compactor.Plan { keep_from: 2, summarize_through: 2 }
+        let before = std.sys.Fs.read_text("/s/log.jsonl")?
+        let replies = [
+            gateway.Reply { text: "只写了一半", events: 1, done: false },
+            gateway.Reply { text: "达到上限", events: 3, done: true, truncated: true },
+        ]
+        for reply in move replies {
+            let events = Vec.new<str>()
+            let out = apply_summary(mut t, mut messages, p, move reply, { ev => events.push(event_line(ev)) })?
+            assert std.sys.Fs.read_text("/s/log.jsonl")? == before
+            assert messages.len() == 2 && messages[1].content == "q"
+            assert !out.compacted && out.summary_failed
+            assert events.len() == 1
+            assert events[0] == "W:warning: compaction summary was incomplete; continuing with full history"
+        }
+        let complete = gateway.Reply { text: "完整摘要", events: 2, done: true }
+        let out = apply_summary(mut t, mut messages, p, move complete, { _ => () })?
+        assert out.compacted && !out.summary_failed
+        let frames = session.replay("/s/log.jsonl")?
+        assert frames.len() == 3 && frames[2].summary == "完整摘要"
+    }
+}
+
 test "engine: summary request failure warns and continues uncompacted" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
         let port: u16 = 39813

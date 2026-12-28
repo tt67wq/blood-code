@@ -131,7 +131,7 @@ fn chat_prechecked(settings: config.Settings, messages: [gateway.ChatMessage], c
         let (d, k) = gateway.acc_apply_stream(mut acc, ev.data)
         on_stream(d, k)
     }
-    return gateway.Reply { text: acc.text, events: events, done: done, tool_calls: gateway.acc_calls(acc), prompt_tokens: acc.prompt_tokens }
+    return gateway.acc_reply(move acc, events, done)
 }
 
 /// maybe_compact 的收尾形态（T-14）：summary_failed 表示本轮触发过压缩但摘要失败
@@ -381,9 +381,8 @@ fn maybe_compact(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, settings: 
         gateway.ChatMessage { role: "system", content: "你是对话压缩器。只输出摘要本身。" },
         gateway.ChatMessage { role: "user", content: compactor.summarize_prompt(prefix.view_of()) },
     ]
-    let summary = try {
-        let reply = gateway.chat(settings.base_url, settings.model, req, { _delta => () })?
-        reply.text
+    let reply = try {
+        gateway.chat(settings.base_url, settings.model, req, { _delta => () })?
     } catch {
         http.ClientError.Request { .. } => {
             on_event(.Warning { text: "warning: compaction summary request failed; continuing with full history" })
@@ -402,8 +401,20 @@ fn maybe_compact(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, settings: 
             return CompactOutcome { compacted: false, summary_failed: true }
         },
     }
+    return apply_summary(mut t, mut messages, p, move reply, on_event)?
+}
+
+fn apply_summary(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, p: compactor.Plan, move reply: gateway.Reply, on_event: TurnEvent -> ()) -> CompactOutcome
+    needs { std.sys.Fs, std.sys.Clock }
+    fails { std.sys.IoError, std.Malformed }
+{
+    let summary = reply.text
     if summary.trim().is_empty() {
         on_event(.Warning { text: "warning: compaction summary was empty; continuing with full history" })
+        return CompactOutcome { compacted: false, summary_failed: true }
+    }
+    if !reply.done || reply.truncated {
+        on_event(.Warning { text: "warning: compaction summary was incomplete; continuing with full history" })
         return CompactOutcome { compacted: false, summary_failed: true }
     }
     // covers_through_seq = 被摘要前缀末条消息对应落盘帧的 seq（T-14）。
