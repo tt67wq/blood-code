@@ -322,17 +322,25 @@ test "t43: plan retains current image request and compacts earlier history" {
     assert plan(with_text[..], 3000).keep_from == 1
     let pure_image = [
         msg("system", "s"),
-        msg("user", repeat_a(400)),
+        msg("user", "earlier"),
         gateway.ChatMessage { role: "user", content: "", images: new_images },
-        assistant_calls("[{}]"),
-        tool_result("c1", "done"),
     ]
-    let p = plan(pure_image[..], 100)
-    assert p.keep_from == 2
-    assert p.summarize_through == 2
-    assert pure_image[p.keep_from].images.len() == 1
-    assert !pure_image[p.keep_from + 1].tool_calls_json.is_empty()
-    assert pure_image[p.keep_from + 2].role == "tool"
+    assert plan(pure_image[..], 100).keep_from == 2
+}
+
+test "t43: an earlier image does not pin an oversized later tool result" {
+    let images = Vec.new<str>()
+    images.push("/s/images/old.png")
+    let messages = [
+        msg("system", "s"),
+        gateway.ChatMessage { role: "user", content: "look", images: images },
+        assistant_calls("[{}]"),
+        tool_result("c1", repeat_a(5000)),
+        msg("assistant", "done"),
+    ]
+    // Once a tool ran the image has been sent. The whole tool group may move.
+    assert plan(messages[0..4], 2000).keep_from == 4
+    assert plan(messages[..], 2000).keep_from == 4
 }
 
 test "t43: plan keeps older images when current image leaves room" {

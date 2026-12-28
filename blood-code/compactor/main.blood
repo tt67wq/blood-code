@@ -70,9 +70,6 @@ pub fn should_compact(messages: [gateway.ChatMessage], budget: u64) -> bool {
 /// Choose the cut: system (index 0) plus the newest whole turns stay within
 /// KEPT_PERCENT of the budget. A tool turn (assistant tool_calls plus its
 /// tool results) is one unit: kept or summarized whole, never split.
-/// The latest user request, if it has images, and everything after it stay
-/// verbatim even when they exceed the keep budget. Older units use the
-/// remaining room as usual.
 pub fn plan(messages: [gateway.ChatMessage], budget: u64) -> Plan {
     let n = messages.len()
     if n <= 1 {
@@ -81,19 +78,14 @@ pub fn plan(messages: [gateway.ChatMessage], budget: u64) -> Plan {
     // unit starts: index 1 always opens a unit; a message opens one unless
     // it continues a tool turn (tool result after calls or another result).
     let starts: Vec<u64> = Vec.new()
-    let protected_from = n
-    for i in 1..n {
-        if messages[i].role == "user" {
-            protected_from = if messages[i].images.is_empty() { n } else { i }
-        }
-        let continues = i > 1 && messages[i].role == "tool" &&
+    starts.push(1)
+    for i in 2..n {
+        let continues = messages[i].role == "tool" &&
             (!messages[i - 1].tool_calls_json.is_empty() || messages[i - 1].role == "tool")
         if !continues {
             starts.push(i)
         }
     }
-    // Keep the existing character boundary for text, with each image charged
-    // at the same IMAGE_TOKENS rate used by estimate_tokens.
     let room = budget * KEPT_PERCENT / 100 * 4
     loop (k: u64 = starts.len(), acc: u64 = 0, boundary: u64 = n) {
         if k == 0 {
@@ -105,7 +97,10 @@ pub fn plan(messages: [gateway.ChatMessage], budget: u64) -> Plan {
         for j in start..end {
             unit_chars += message_chars(messages[j]) + messages[j].images.len() * IMAGE_TOKENS * 4
         }
-        if acc + unit_chars > room && start < protected_from {
+        // A text summary cannot replace an image before its first request.
+        // Once the model has replied, later tool rounds may be compacted.
+        let pending_image = start == n - 1 && messages[start].role == "user" && !messages[start].images.is_empty()
+        if acc + unit_chars > room && !pending_image {
             break Plan { keep_from: boundary, summarize_through: boundary }
         }
         continue(k - 1, acc + unit_chars, start)
