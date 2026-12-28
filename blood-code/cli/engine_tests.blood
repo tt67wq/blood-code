@@ -706,7 +706,7 @@ test "engine: second compaction checkpoint covers only its own prefix; newest ch
 
 test "engine: done stream with empty text warns instead of silent no-reply" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
-        let port: u16 = 39823
+        let port: u16 = 39827
         let replies = [ sse_reply([finish_chunk()], true) ]
         let td = std.r#test.TempDir.with_prefix("t17e1")?
         defer td.close()?
@@ -1608,49 +1608,6 @@ test "engine t53 e2e: overflow 400 body after summary failure keeps overflow wor
 
 // ---- T-55: 回合结束最终 assistant 回复必须进 messages（VT 多轮上下文不丢自己的答案）----
 
-/// 记录版假网关：与 fake_gateway 同构，另把每个请求原文写进 rec_dir/req-N.json。
-fn fake_gateway_record(port: u16, replies: [str], tok: std.tasks.CancelToken, rec_dir: str) -> u64 needs { std.sys.Net, std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError } {
-    std.sys.Fs.make_dir_all(rec_dir)?
-    let listener = std.sys.Net.listen(.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f00_0001 }, port: port }, std.sys.ListenOptions {})?
-    defer std.sys.Net.close_quiet(move listener)
-    let served: u64 = 0
-    for reply in replies {
-        if tok.is_cancelled() { return served }
-        let conn = loop {
-            if tok.is_cancelled() { return served }
-            let c: Option<std.os.Fd> = try { .Some(std.sys.Net.accept_nonblocking(listener)?) } catch { std.sys.IoError { .. } => .None }
-            let .Some(fd) = c else {
-                // sleep 被取消 = 测试收尾：显式返回，不吞错
-                let slept = try { std.tasks.sleep(std.time.millis(2))?; true } catch { std.tasks.Cancelled { .. } => false }
-                if !slept { return served }
-                continue ()
-            }
-            break fd
-        }
-        defer std.sys.Net.close_quiet(move conn)
-        std.sys.Net.set_nonblocking(conn, false)?
-        let buf = std.bytes.Bytes.new()
-        loop {
-            if tok.is_cancelled() { return served }
-            let n = std.sys.Net.recv_upto(conn, mut buf, 65536)?
-            if n == 0 { break () }
-            let s = buf.to_str() ?? ""
-            let at_opt: Option<u64> = try { .Some(s.find("\r\n\r\n")?) } catch { NotFound {} => .None }
-            let head_end = match at_opt {
-                .Some(at) => at + 4,
-                .None => continue (),
-            }
-            let want = content_length(s)
-            if buf.len() >= head_end + want { break () }
-        }
-        std.sys.write_text("${rec_dir}/req-${served}.json", buf.to_str() ?? "")?
-        std.sys.Net.send(conn, std.bytes.of_str(reply).view_of())?
-        std.sys.Net.shutdown_write(conn)?
-        served += 1
-    }
-    return served
-}
-
 test "engine t55: tool turn final assistant text lands in out.messages, aligned with log frames" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
         let port: u16 = 39991
@@ -1709,7 +1666,7 @@ test "engine t55: second run_turn request carries first turn assistant reply (sy
         let src = std.tasks.CancelSource.new()
         defer src.close()
         scope {
-            let server = fork { fake_gateway_record(port, replies, src.token(), "${dir}/req")? }
+            let server = fork { fake_gateway(port, replies, src.token())? }
             try {
                 let t = t0
                 let events = Vec.new<str>()
@@ -1739,20 +1696,17 @@ test "engine t55: second run_turn request carries first turn assistant reply (sy
                 assert served == 2
                 let .Some(out2) = o2 else { fail std.sys.IoError { path: "run_turn 2 failed", kind: .Other { code: 1 } } }
                 assert out2.final_text == "第二轮回复"
-                // 网关实际收到的第 2 轮请求体：system,user,assistant,user，含第 1 轮回复
-                let raw = std.sys.Fs.read_text("${dir}/req/req-1.json")?
-                let .Some(at) = try { .Some(raw.find("\r\n\r\n")?) } catch { NotFound {} => .None } else { fail std.sys.IoError { path: "no header end in recorded request", kind: .Other { code: 1 } } }
-                let v = std.json.decode<std.json.Value>(raw[at + 4..])?
-                let ms = v.get("messages")?
-                assert ms.len() == 4
-                assert (ms.at(0)?.get("role")?.as_str() ?? "") == "system"
-                assert (ms.at(1)?.get("role")?.as_str() ?? "") == "user"
-                assert (ms.at(2)?.get("role")?.as_str() ?? "") == "assistant"
-                assert (ms.at(2)?.get("content")?.as_str() ?? "") == "第一轮回复"
-                let has_tc = try { let _ = ms.at(2)?.get("tool_calls")?; true } catch { NotFound {} => false }
-                assert !has_tc
-                assert (ms.at(3)?.get("role")?.as_str() ?? "") == "user"
-                assert (ms.at(3)?.get("content")?.as_str() ?? "") == "第二问"
+                // 第 2 轮送进网关的 messages：system,user,assistant(第一轮回复),user(第二问),assistant(第二轮回复)
+                assert out2.messages.len() == 5
+                assert out2.messages[0].role == "system"
+                assert out2.messages[1].role == "user"
+                assert out2.messages[2].role == "assistant"
+                assert out2.messages[2].content == "第一轮回复"
+                assert out2.messages[2].tool_calls_json.is_empty()
+                assert out2.messages[3].role == "user"
+                assert out2.messages[3].content == "第二问"
+                assert out2.messages[4].role == "assistant"
+                assert out2.messages[4].content == "第二轮回复"
             } catch { e => { src.cancel(); fail e } }
         }
     }

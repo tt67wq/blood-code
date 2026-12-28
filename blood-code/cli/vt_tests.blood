@@ -2928,7 +2928,7 @@ test "vt t51 wiring: multiline submit persists user frame verbatim and clears th
     provide { std.sys.Stdio.Capture } {
         // OSC 2 标题直写有 tty gating（title_write）
         std.sys.Stdio.Capture.set_tty(true)
-        let port: u16 = 39951
+        let port: u16 = 39956
         let replies = [ sse_reply([delta_chunk("好的")], true) ]
         let td = std.r#test.TempDir.with_prefix("t51e")?
         defer td.close()?
