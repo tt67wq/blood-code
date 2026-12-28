@@ -1085,11 +1085,7 @@ fn resume_into(id: str, mut t: Turn, mut messages: Vec<gateway.ChatMessage>, mut
     let sys_content = if messages.len() > 0 && messages[0].role == "system" {
         messages[0].content.clone()
     } else { "" }
-    messages.clear()
-    messages.push(gateway.ChatMessage { role: "system", content: sys_content })
-    for m in hist.view_of() {
-        messages.push(gateway.ChatMessage { role: m.role.clone(), content: m.content.clone(), tool_calls_json: m.tool_calls_json.clone(), tool_call_id: m.tool_call_id.clone(), images: m.images.clone() })
-    }
+    messages = messages_with_history(sys_content, hist.view_of())
     t.id = id.clone()
     t.dir = dir
     t.log = log

@@ -62,7 +62,7 @@ pub struct Turn {
     pub title: str = "",
 }
 
-/// Build the request history shared by one-shot --resume and VT startup.
+/// Build the request history shared by --resume, VT startup and in-process switching.
 fn messages_with_history(system: str, history: [gateway.ChatMessage]) -> Vec<gateway.ChatMessage> {
     let messages = Vec.new<gateway.ChatMessage>()
     messages.push(gateway.ChatMessage { role: "system", content: system.clone() })
