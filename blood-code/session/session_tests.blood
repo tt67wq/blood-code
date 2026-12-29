@@ -365,14 +365,14 @@ test "t85 fold_plan: count and byte thresholds" {
     assert session.fold_plan(seven[..]) == 4
     let chunk = std.text.repeat("a", 1024u64)
     let exact = [
-        t85_block(1, 2, 0, chunk.clone()), t85_block(3, 4, 0, chunk.clone()),
-        t85_block(5, 6, 0, chunk.clone()), t85_block(7, 8, 0, chunk.clone()),
+        t85_block(1, 2, 0, chunk), t85_block(3, 4, 0, chunk),
+        t85_block(5, 6, 0, chunk), t85_block(7, 8, 0, chunk),
     ]
     assert session.fold_plan(exact[..]) == 0
     let over_chunk = std.text.repeat("a", 1025u64)
     let over = [
-        t85_block(1, 2, 0, over_chunk.clone()), t85_block(3, 4, 0, over_chunk.clone()),
-        t85_block(5, 6, 0, over_chunk.clone()), t85_block(7, 8, 0, over_chunk.clone()),
+        t85_block(1, 2, 0, over_chunk), t85_block(3, 4, 0, over_chunk),
+        t85_block(5, 6, 0, over_chunk), t85_block(7, 8, 0, over_chunk),
     ]
     assert session.fold_plan(over[..]) == 2
 }
