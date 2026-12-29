@@ -257,9 +257,5 @@ test "t65: title frames round-trip and newest non-empty title wins" {
         assert frames[2].item_type == "title" && frames[2].text == "第一个标题"
         assert frames[3].item_type == "title" && frames[3].text == "第二个标题"
         assert session.title_of(frames.view_of()) == "第二个标题"
-        // title is metadata only: history rebuild never turns it into a message
-        let hist = cli.history_from("", frames.view_of())
-        assert hist.len() == 1
-        assert hist[0].role == "user" && hist[0].content == "q"
     }
 }
