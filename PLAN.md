@@ -92,6 +92,7 @@ M0–M5 + T-16..T-65 全部完成（详情见 git log 与 .agents/tasks/）；�
 4. C 摘要块化 + 多代折叠（M+，D 的前置）
 5. turn 执行中输入栏可编辑/排队（M+，并发最难）
 6. session slim（M，放最后，等 B 的全局 blob 目录更简单）
+7. 行内代码高亮太黑 + settings.theme（S，低风险）
 
 #### 1. 终端宽表格排版（S，低风险）
 
@@ -126,6 +127,10 @@ M0–M5 + T-16..T-65 全部完成（详情见 git log 与 .agents/tasks/）；�
       适配 blood-code（差异：无 turn_started/child/settings-blob/codemode_store，无压缩后自动 slim）：① 切点 = 日志最新 `context_checkpoint`（记其 `covers_through_seq=C`、summary）；② 新 log = `session_created`（新 id、原 workspace）+ 最新 checkpoint（重发时 `covers_through_seq=0` 表示摘要照用、尾段按序重放）+ 原 seq > C 且非 checkpoint 的帧按原顺序重编号（保留原 `turn`，下一轮 turn = max+1）；③ 只复制被保留帧引用的 `images/*` 侧文件（未引用丢）；缺失引用/坏 CRC → 报错不发布；④ 新会话先写临时目录再原子改名，失败零残留；副本 CRC 全有效、`--list` 可见、`--resume` 后历史与源 `summary + 尾段` 一致且可继续对话；⑤ CLI 入口按现有 flag 风格立契约（建议 `blood-code --slim <id>`，输出 copied / history_turns / size_bytes -> / resume 三到四行；不做 fx 的 --json）；无 checkpoint → 非零退出并提示先 `/compact`，零残留。
       测试点：有 checkpoint 的会话 slim 后源字节 < 新字节、源不变且可 resume、副本 `history_from` 与源等价（含工具轮/多代 checkpoint 只取最新）、resume 续聊 turn 号接续；无 checkpoint 拒绝且零残留；被保留图片复制、未引用图片不复制；坏日志/缺失摘要/缺失图片拒绝不发布；`--list` 含新 id；源 `--resume` 不受影响。
       非目标：不自动删源（节省 SSD 再配合 JSONL 治理/手动删旧）；不替代压缩策略（A-D 仍是压缩本身升级）。
+
+#### 7. 行内代码高亮太黑 + theme 读取（S，低风险）
+
+- [ ] 行内代码高亮黑黢黢（VT 外观，待排期，未派发）：用户贴图（浅底终端）里行内 `code` 是深灰底亮字块（`is_box_table_line` / `wrap_margined` / `line.table: bool` 等），与浅色背景反差过大。排查线索：截图配色等于 `Theme.dark().code`（`ESC[38;5;252;48;5;238m`，`vt/main.blood:630`）；用户 `~/.blood-code/settings.json` 的 `theme: "fx-paper-light"` 被忽略（`config.Settings` 无 theme 字段，`config/main.blood` 不读；主题只走 `NO_COLOR > BLOOD_CODE_THEME > COLORFGBG > OSC 11`，终端不答 OSC 11/探测失败就默认 dark，浅底终端落 dark 调色）。① 修主题来源：读 settings.theme（至少识别 light/dark/auto；`fx-paper-light` 这类含 light 的名字按 light，非法/未知→现有回退），显式主题优先于/兜底 OSC 11 猜测；② 调浅底行内 code 样式：不要深色块，改柔和浅灰底（如现 `Theme.light().code = 38;5;236;48;5;254`）或无底色深字/加粗，确保与 light 其它色协调且 gutter 不被底色污染；dark 保持高对比但可微调不刺眼；③ 测试：theme 选择单测（settings.theme / env / OSC11 fallback）、light/dark/NO_COLOR 行内 code ANSI 快照、PTY 浅底终端验证不再黑块；落点 `vt/main.blood` Theme.light/dark code + `cli/vt.blood` theme 初始化/probe + `config/main.blood`。
 
 ### 已取消（不再做）
 双版本同任务集对照 → 转正；超长 JSONL 治理（zstd 归档）。
