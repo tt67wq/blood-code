@@ -345,8 +345,10 @@ fn maybe_compact(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, settings: 
     if !force && !compactor.should_compact(messages.view_of(), budget) { return CompactOutcome { compacted: false, summary_failed: false } }
     let p = compactor.plan(messages.view_of(), budget)
     if p.summarize_through <= 1u64 { return CompactOutcome { compacted: false, summary_failed: false } }
+    // 压缩升级 A：首条 user 固定保留（不压进摘要），prefix 从其后开始。
+    let summarize_from = compactor.summarize_start(messages.view_of(), p)
     let prefix = Vec.new<gateway.ChatMessage>()
-    for i in 1..p.summarize_through {
+    for i in summarize_from..p.summarize_through {
         let m = messages[i]
         prefix.push(gateway.ChatMessage { role: m.role.clone(), content: m.content.clone(), tool_calls_json: m.tool_calls_json.clone(), tool_call_id: m.tool_call_id.clone() })
     }
@@ -410,106 +412,57 @@ pub fn compact_now(settings: config.Settings, mut t: Turn, mut messages: Vec<gat
     return maybe_compact(mut t, mut messages, settings, budget, on_event, true)?
 }
 
-/// 被摘要前缀 messages[1..through) 末条消息对应的落盘帧 seq（T-14 covers 保真）。
-/// 消息列与落盘帧顺序一致：按 role/content/tool_call_id 贪心配对（system 无帧跳过；
-/// checkpoint 顶替的 summary 消息映射到该 checkpoint 自己的 covers_through_seq，
-/// 即上一次摘要已覆盖的范围）。配对提前耗尽时退回已匹配的最后一帧；
-/// 一帧都没配上给 0（宁可不压缩历史，也不吞未摘要的帧）。
-/// 最后向前收紧：covers 不许停在 assistant(tool_calls) 帧上（其后 tool_result
-/// 不在摘要里）——回退到工具轮开始之前，孤儿工具轮不许出现在 resume 重建里。
 fn covered_seq(frames: [session.Frame], messages: [gateway.ChatMessage], through: u64) -> u64 {
-    // 消息列与帧列的对齐规则（history_from 重建 + 本轮追加）：
-    // - 最新 checkpoint 的 summary 顶替 messages[1]，对齐从该 cp 之后开始；
-    // - 更早 checkpoint 的 summary 顶替消息映射到该 cp 自己的 covers_through_seq；
-    // - 其余消息与帧按 role/content/tool_call_id 顺序配对；角色不同可跳过，
-    //   同角色内容不同即失配（宁可少盖也不吞未摘要的帧）。
-    // covers = 已配对前缀里最后一个安全帧的 seq（带 tool_calls 的 assistant 帧
-    // 不安全：它的 tool_result 不在摘要里，不许劈开工具轮）。
-    let cp_at = frames.len()
-    for i in 0..frames.len() {
-        let f = frames[i]
-        if f.kind == "item" && f.item_type == "context_checkpoint" { cp_at = i }
-    }
-    let fi = 0u64
-    let start_mi = 1u64
-    let best = 0u64
-    let have = false
-    if cp_at < frames.len() && messages.len() > 1u64 {
-        let cp = frames[cp_at]
-        let m1 = messages[1]
-        if m1.role == "user" && m1.content == compactor.summary_message(cp.summary).content {
-            best = cp.covers_through_seq
-            have = true
-            // covers 与 cp 帧之间可能还有未覆盖的尾巴帧（seq > covers），必须回放对齐
-            fi = 0u64
-            loop {
-                if fi >= frames.len() { break }
-                let f0 = frames[fi]
-                if f0.seq > cp.covers_through_seq { break }
-                fi += 1u64
-                continue
-            }
-            start_mi = 2u64
-        }
-    }
-    for mi in start_mi..through {
-        if mi >= messages.len() { break }
-        let m = messages[mi]
-        if m.role == "system" { continue }
-        let found = false
-        loop {
-            if fi >= frames.len() { break }
-            let f = frames[fi]
-            if f.kind == "item" && f.item_type == "context_checkpoint" {
-                if m.role == "user" && m.content == compactor.summary_message(f.summary).content {
-                    // 旧 cp 的 summary 顶替消息：映射到它声明的覆盖范围
-                    if f.covers_through_seq > best { best = f.covers_through_seq }
-                    have = true
-                    fi += 1u64
-                    found = true
-                    break
-                }
-                fi += 1u64
-                continue
-            }
-            if f.kind != "item" {
-                fi += 1u64
-                continue
-            }
-            let role_ok = (m.role == "user" && f.item_type == "user") ||
-                (m.role == "assistant" && f.item_type == "assistant") ||
-                (m.role == "tool" && f.item_type == "tool_result")
-            if !role_ok {
-                // 更早的未配对历史帧（如旧 checkpoint 的尾巴）：跳过继续找
-                fi += 1u64
-                continue
-            }
-            let text_ok = if m.role == "tool" {
-                f.tool_call_id == m.tool_call_id && f.text == m.content
-            } else if m.role == "assistant" {
-                f.text == m.content && f.tool_calls_json == m.tool_calls_json
-            } else {
-                f.text == m.content
-            }
-            if !text_ok { break }
-            if covers_ok(frames, fi) {
-                if f.seq > best { best = f.seq }
-                have = true
-            }
-            fi += 1u64
-            found = true
-            break
-        }
-        if !found { break }
-    }
-    if have { return best }
-    return 0
+    let (best, _) = covered_seq_full(frames, messages, through)
+    return best
 }
 
-/// frames[at] 之前（不含 at）最后一个可安全作为 covers 终点的帧的 seq。
-/// 带 tool_calls 的 assistant 帧不安全（工具轮会被劈开）；checkpoint 帧取它自己的
-/// covers_through_seq（其覆盖范围已由上一次摘要保证）；session_created 等非 item 帧给 0。
-fn safe_cover_before(frames: [session.Frame], at: u64) -> u64 {
+/// covered_seq 的完整形态（ISSUE-4 修正）：返回 (covers, 是否成功定位)。
+/// 规则：
+/// 1. 取「前缀末条参与摘要的消息」= messages[through-1]，在 frames 里按**从后
+///    往前**找它（重复内容取最后一处匹配，绝不把 covers 锚到旧帧）。
+///    该帧（安全时含自身）之前最后一个安全帧 = covers。该消息若是固定首条 user 或摘要
+///    顶替消息，同文本出现在 frames 里也能匹配到它对应的帧。
+/// 2. 找不到 → 退回到最后一个 checkpoint 之前的安全帧。
+/// 3. 再没有 → 0（宁可不压缩也不吞帧）。
+fn covered_seq_full(frames: [session.Frame], messages: [gateway.ChatMessage], through: u64) -> (u64, bool) {
+    if through == 0 || through > messages.len() { return (0u64, false) }
+    let m = messages[through - 1u64]
+    let idx = find_frame_last(frames, m)
+    if idx < frames.len() {
+        // 锚帧本身是「前缀末条消息」的落盘帧：它若是安全帧就必须被 covers 包含
+        //（cover_seq_before_frame 不含 at，所以传 idx+1 才含 idx）。
+        if covers_ok(frames, idx) { return (frames[idx].seq, true) }
+        return (cover_seq_before_frame(frames, idx), true)
+    }
+    let cp_at = last_checkpoint_at(frames)
+    if cp_at < frames.len() { return (cover_seq_before_frame(frames, cp_at), true) }
+    return (0u64, false)
+}
+
+/// 与 m 全等的 frames 最后一帧（item 帧、按 role/内容/工具 id）。
+fn find_frame_last(frames: [session.Frame], m: gateway.ChatMessage) -> u64 {
+    let found = frames.len()
+    for i in 0..frames.len() {
+        let f = frames[i]
+        if f.kind != "item" { continue }
+        if f.item_type == "context_checkpoint" { continue }
+        let role_ok = (m.role == "user" && f.item_type == "user") || (m.role == "assistant" && f.item_type == "assistant") || (m.role == "tool" && f.item_type == "tool_result")
+        if !role_ok { continue }
+        let text_ok = if m.role == "tool" {
+            f.tool_call_id == m.tool_call_id && f.text == m.content
+        } else if m.role == "assistant" {
+            f.text == m.content && f.tool_calls_json == m.tool_calls_json
+        } else {
+            f.text == m.content
+        }
+        if text_ok { found = i }
+    }
+    return found
+}
+
+/// frames[at] 之前（不含 at）最后一个安全帧的 seq；checkpoint 取它自己的 covers。
+fn cover_seq_before_frame(frames: [session.Frame], at: u64) -> u64 {
     loop (i: u64 = at) {
         if i == 0u64 { break 0 }
         i -= 1u64
@@ -519,6 +472,15 @@ fn safe_cover_before(frames: [session.Frame], at: u64) -> u64 {
         if covers_ok(frames, i) { break f.seq }
         continue(i)
     }
+}
+
+fn last_checkpoint_at(frames: [session.Frame]) -> u64 {
+    let at = frames.len()
+    for i in 0..frames.len() {
+        let f = frames[i]
+        if f.kind == "item" && f.item_type == "context_checkpoint" { at = i }
+    }
+    return at
 }
 
 /// frames[at] 作为 covers 终点是否安全：不能是带 tool_calls 的 assistant 帧
