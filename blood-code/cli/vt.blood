@@ -220,6 +220,8 @@ pub struct VtContext {
     /// T-64: 会话内可见 user 消息数（you #N 徽标；resume 按历史初始化，
     /// /reset 不回退；slash 本地命令不占号）。
     pub user_count: u64 = 0,
+    /// T-106: 提交时刷新的终端列数（out_cols()；0 = 未知/非 tty，仅 /resume 重绘用）。
+    pub cols: u64 = 0,
 }
 
 /// cooked 行读交互循环（Stdio 服务面，Capture 可测）：
@@ -977,6 +979,9 @@ fn pick_hit(arg: str, ids: [str]) -> Option<str> {
     return .None
 }
 
+/// T-106: /resume 后重绘最近多少条可见历史消息。
+pub const RESUME_REDRAW_MAX: u64 = 20
+
 /// T-49: 进程内切换到会话 id（等价启动 --resume：crc 校验 replay、messages
 /// 重建、t.log seq 续号、t.turn 续号）。坏日志一行报错不切换；旧日志只读，
 /// 切换后 Log.from_frames 保证后续 append 的 seq 连续。
@@ -1034,6 +1039,11 @@ fn resume_into(id: str, mut t: Turn, mut messages: Vec<gateway.ChatMessage>, mut
     if !stored_title.is_empty() { set_session_title(stored_title, mut ctx) }
     ctx.resume_pick = .None
     out.line("resumed ${id} (${messages.len()} messages)")
+    // T-106: 重绘目标会话最近 20 条可见消息（resumed 行之后：提示行 → 最近消息）。
+    let recent = vt.prefill_recent_lines(hist_of(t.history.view_of()).view_of(), ctx.theme, ctx.cols, RESUME_REDRAW_MAX)
+    for l in recent.view_of() {
+        out.lines.push(vt.Line { text: l.text.clone(), err: l.err, user: l.user, table: l.table })
+    }
 }
 
 /// D: /context 的分项占用（纯数据，调用方拼行）。
@@ -1417,6 +1427,8 @@ pub fn submit_slash_or_text(text: str, mut t: Turn, mut messages: Vec<gateway.Ch
     needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, std.tasks.Tasks, std.os.Libc  }
     fails { std.sys.IoError, std.Malformed }
 {
+    // T-106: /resume 重绘用列数（dispatch_slash 无 Libc；这里刷新进 ctx）。
+    ctx.cols = out_cols()
     // T-49: /resume 待选期——下一次提交先当选择：命中序号/id 切换并清待选；
     // 其他文本清待选后照常走（slash/普通文本语义不变）。
     if ctx.resume_pick is .Some(_) {

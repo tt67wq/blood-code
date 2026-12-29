@@ -2851,6 +2851,8 @@ test "vt t49 submit: pending pick number switches; other text clears pick and go
                 assert t.id == "t49-old" && t.dir == old_dir
                 let out = std.sys.Stdio.Capture.stdout_text()?
                 assert out.contains("resumed t49-old")
+                assert out.contains("旧答复甲")
+                assert out.contains("you #1")
                 // 再建待选，提交其他文本 → 不当选，清待选并当普通文本进引擎
                 let t2_log = session.Log.open_existing(cur_dir)?
                 let t2 = Turn { msg: "", settings: settings, home: home.clone(), id: "t49-cur", dir: cur_dir, log: t2_log }
@@ -4403,4 +4405,167 @@ test "t92 copy: dispatch write failure prints Failed to write without crashing" 
             assert ctx.last_reply == "写失败也不能崩"
         }
     }
+}
+// ---- T-106: in-session /resume redraws the recent conversation ----
+
+fn t106_make_turns(home: str, id: str, ws: str, turns: u64) -> str needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let dir = "${sessions_dir(home)}/${id}"
+    std.sys.Fs.make_dir_all(dir)?
+    let log = session.Log.create(dir, id, ws)?
+    let i: u64 = 1
+    while i <= turns {
+        log.append_user(i, "问题${i}！")?
+        log.append_assistant(i, "答复${i}！")?
+        i += 1u64
+    }
+    return dir
+}
+
+test "vt t106 resume: /resume redraws recent conversation after resumed line" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+        provide { std.sys.Stdio.Capture } {
+            let td = std.r#test.TempDir.with_prefix("t106a")?
+            defer td.close()?
+            let home = td.join("home")?
+            let _ = t49_make_session(home, "t106-old", "/work/dir", "旧问题甲", "旧答复甲")?
+            let cur_dir = t49_make_session(home, "t106-cur", "/work/dir", "当前问题", "当前答复")?
+            let cur_log = session.Log.open_existing(cur_dir)?
+            let settings = config.Settings { provider: "magpie", base_url: "http://127.0.0.1:1/v1", model: "fake-model" }
+            let t = Turn { msg: "", settings: settings, home: home.clone(), id: "t106-cur", dir: cur_dir, log: cur_log }
+            let messages = slash_messages()
+            let ctx = VtContext {}
+            provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("PWD", "/work/dir"), ("HOME", home.clone())])?) } {
+                let out = dispatch_slash(slash_req("/resume 1"), mut t, mut messages, 128_000, mut ctx)?
+                assert out.lines.len() >= 3u64
+                assert out.lines[0].text.contains("resumed t106-old")
+                assert out.lines[1].user == 1u64
+                assert out.lines[1].text.contains("旧问题甲")
+                assert out.lines[1].text.contains("you #1")
+                let seen_user = false
+                let seen_reply = false
+                for l in out.lines.view_of() {
+                    if l.user == 1u64 && l.text.contains("旧问题甲") { seen_user = true }
+                    if seen_user && l.text.contains("旧答复甲") { seen_reply = true }
+                }
+                assert seen_user && seen_reply
+            }
+        }
+    }
+}
+
+test "vt t106 resume: >20 visible messages show hint line and last 20 with full user numbering" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+        provide { std.sys.Stdio.Capture } {
+            let td = std.r#test.TempDir.with_prefix("t106b")?
+            defer td.close()?
+            let home = td.join("home")?
+            let _ = t106_make_turns(home, "t106-old", "/work/dir", 12u64)?
+            let cur_dir = t49_make_session(home, "t106-cur", "/work/dir", "当前问题", "当前答复")?
+            let cur_log = session.Log.open_existing(cur_dir)?
+            let settings = config.Settings { provider: "magpie", base_url: "http://127.0.0.1:1/v1", model: "fake-model" }
+            let t = Turn { msg: "", settings: settings, home: home.clone(), id: "t106-cur", dir: cur_dir, log: cur_log }
+            let messages = slash_messages()
+            let th = vt.Theme.dark()
+            let ctx = VtContext { theme: th.clone() }
+            provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("PWD", "/work/dir"), ("HOME", home.clone())])?) } {
+                let out = dispatch_slash(slash_req("/resume 1"), mut t, mut messages, 128_000, mut ctx)?
+                assert out.lines.len() >= 2u64
+                assert out.lines[0].text.contains("resumed t106-old")
+                assert out.lines[1].text == "${th.dim}… 4 earlier messages not shown (total 24)${th.reset}\n"
+                assert out.lines[1].user == 0u64
+                let first_seen = false
+                let first_n: u64 = 0
+                let last_n: u64 = 0
+                let user_lines: u64 = 0
+                for l in out.lines.view_of() {
+                    if l.user > 0u64 {
+                        user_lines += 1u64
+                        if !first_seen {
+                            first_seen = true
+                            first_n = l.user
+                        }
+                        last_n = l.user
+                    }
+                }
+                assert first_seen && first_n == 3u64 && last_n == 12u64 && user_lines == 10u64
+                let txt = slash_text(out)
+                let i: u64 = 3
+                while i <= 12u64 {
+                    assert txt.contains("问题${i}！")
+                    assert txt.contains("答复${i}！")
+                    i += 1u64
+                }
+                assert !txt.contains("问题1！")
+                assert !txt.contains("答复1！")
+                assert !txt.contains("问题2！")
+                assert !txt.contains("答复2！")
+            }
+        }
+    }
+}
+
+test "vt t106 resume: empty history redraws only the resumed line" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+        provide { std.sys.Stdio.Capture } {
+            let td = std.r#test.TempDir.with_prefix("t106c")?
+            defer td.close()?
+            let home = td.join("home")?
+            let _ = t106_make_turns(home, "t106-empty", "/work/dir", 0u64)?
+            let cur_dir = t49_make_session(home, "t106-cur", "/work/dir", "当前问题", "当前答复")?
+            let cur_log = session.Log.open_existing(cur_dir)?
+            let settings = config.Settings { provider: "magpie", base_url: "http://127.0.0.1:1/v1", model: "fake-model" }
+            let t = Turn { msg: "", settings: settings, home: home.clone(), id: "t106-cur", dir: cur_dir, log: cur_log }
+            let messages = slash_messages()
+            let ctx = VtContext {}
+            provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("PWD", "/work/dir"), ("HOME", home.clone())])?) } {
+                let out = dispatch_slash(slash_req("/resume 1"), mut t, mut messages, 128_000, mut ctx)?
+                assert out.lines.len() == 1u64
+                assert out.lines[0].text.contains("resumed t106-empty")
+            }
+        }
+    }
+}
+
+test "vt t106 prefill_recent_lines: equivalent when short, hint + numbering when cut, max 0 empty" {
+    let th = vt.Theme.dark()
+    let hist = Vec.new<vt.HistMsg>()
+    let i: u64 = 1
+    while i <= 5u64 {
+        hist.push(vt.HistMsg { role: "user", content: "问题${i}" })
+        hist.push(vt.HistMsg { role: "assistant", content: "答复${i}" })
+        i += 1u64
+    }
+    let full = vt.prefill_lines_cols(hist.view_of(), th, 80u64)
+    let same = vt.prefill_recent_lines(hist.view_of(), th, 80u64, 10u64)
+    assert same.len() == full.len()
+    let k: u64 = 0
+    while k < full.len() {
+        assert same[k].text == full[k].text
+        assert same[k].user == full[k].user
+        assert same[k].err == full[k].err
+        assert same[k].table == full[k].table
+        k += 1u64
+    }
+    let cut = vt.prefill_recent_lines(hist.view_of(), th, 80u64, 4u64)
+    assert cut.len() >= 2u64
+    assert cut[0].text == "${th.dim}… 6 earlier messages not shown (total 10)${th.reset}\n"
+    assert cut[1].user == 4u64
+    assert cut[1].text == vt.user_line("问题4", 4u64, th)
+    let txt = ""
+    for l in cut.view_of() {
+        txt.push(l.text)
+    }
+    assert txt.contains("问题4") && txt.contains("答复4") && txt.contains("问题5") && txt.contains("答复5")
+    assert !txt.contains("问题3") && !txt.contains("答复3")
+    assert vt.prefill_recent_lines(hist.view_of(), th, 80u64, 0u64).is_empty()
+    // summary counts as one visible message but does not consume a user rail number
+    let hist2 = Vec.new<vt.HistMsg>()
+    hist2.push(vt.HistMsg { role: "user", content: "[conversation summary]\n摘要甲" })
+    hist2.push(vt.HistMsg { role: "user", content: "新问题" })
+    hist2.push(vt.HistMsg { role: "assistant", content: "新答复" })
+    let r2 = vt.prefill_recent_lines(hist2.view_of(), th, 80u64, 2u64)
+    assert r2.len() >= 2u64
+    assert r2[0].text == "${th.dim}… 1 earlier messages not shown (total 3)${th.reset}\n"
+    assert r2[1].user == 1u64
+    assert r2[1].text.contains("新问题")
 }

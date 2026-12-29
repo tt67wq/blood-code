@@ -1231,6 +1231,55 @@ pub fn prefill_lines(history: [HistMsg], th: Theme) -> Vec<Line> {
     return prefill_lines_cols(history, th, 0)
 }
 
+/// T-106: render only the last `max_msgs` visible history messages for /resume redraw.
+/// Visible messages follow prefill_lines_cols; user rail numbers keep their
+/// full-history indices; truncation prepends one dim hint line; max_msgs == 0 -> empty.
+pub fn prefill_recent_lines(history: [HistMsg], th: Theme, cols: u64, max_msgs: u64) -> Vec<Line> {
+    let out = Vec.new<Line>()
+    if max_msgs == 0u64 { return out }
+    let total: u64 = 0
+    for m in history {
+        if m.role == "user" {
+            if m.content.starts_with("[conversation summary]\n") || !m.content.is_empty() {
+                total += 1u64
+            }
+        } else if m.role == "assistant" && !m.content.is_empty() {
+            total += 1u64
+        }
+    }
+    let skipped: u64 = if total > max_msgs { total - max_msgs } else { 0u64 }
+    if total > max_msgs {
+        out.push(Line { text: "${th.dim}… ${skipped} earlier messages not shown (total ${total})${th.reset}\n", err: false })
+    }
+    let seen: u64 = 0
+    let user_n: u64 = 0
+    for m in history {
+        if m.role == "user" {
+            if m.content.starts_with("[conversation summary]\n") {
+                if seen >= skipped {
+                    let summary = m.content[23..m.content.len()]
+                    out.push(Line { text: "${th.dim}· [conversation summary] ${summary}${th.reset}\n", err: false })
+                }
+                seen += 1u64
+            } else if !m.content.is_empty() {
+                user_n += 1u64
+                if seen >= skipped {
+                    out.push(Line { text: user_line(m.content, user_n, th), err: false, user: user_n })
+                }
+                seen += 1u64
+            }
+        } else if m.role == "assistant" && !m.content.is_empty() {
+            if seen >= skipped {
+                for l in assistant_lines_cols(m.content, th, cols).view_of() {
+                    out.push(Line { text: l.text.clone(), err: l.err, table: l.table })
+                }
+            }
+            seen += 1u64
+        }
+    }
+    return out
+}
+
 /// T-79: 首绘启动块：banner 两行 + resume prefill，全部使用传入主题。
 /// raw 路径在 probe 决定 ctx.theme 之后调用；cooked 无 probe 用启动选择主题。
 pub fn startup_lines(session_id: str, history: [HistMsg], th: Theme, cols: u64) -> Vec<Line> {
@@ -1245,25 +1294,7 @@ pub fn startup_lines(session_id: str, history: [HistMsg], th: Theme, cols: u64) 
 }
 
 pub fn prefill_lines_cols(history: [HistMsg], th: Theme, cols: u64) -> Vec<Line> {
-    let out = Vec.new<Line>()
-    // T-64: 可见 user 消息按历史顺序编号 1..k（summary/空不占号）
-    let n: u64 = 0
-    for m in history {
-        if m.role == "user" {
-            if m.content.starts_with("[conversation summary]\n") {
-                let summary = m.content[23..m.content.len()]
-                out.push(Line { text: "${th.dim}· [conversation summary] ${summary}${th.reset}\n", err: false })
-            } else if !m.content.is_empty() {
-                n += 1
-                out.push(Line { text: user_line(m.content, n, th), err: false, user: n })
-            }
-        } else if m.role == "assistant" && !m.content.is_empty() {
-            for l in assistant_lines_cols(m.content, th, cols).view_of() {
-                out.push(Line { text: l.text.clone(), err: l.err, table: l.table })
-            }
-        }
-    }
-    return out
+    return prefill_recent_lines(history, th, cols, std.u64.MAX)
 }
 
 /// assistant 历史正文 → 渲染行：feed+flush 全量渲染（围栏/粗体/行内 code/标题），
