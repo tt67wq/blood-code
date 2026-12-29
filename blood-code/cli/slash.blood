@@ -34,6 +34,19 @@ pub enum Action {
     Quit,
 }
 
+/// Command names, completion and option flags share the same token boundary.
+/// Keep trailing separators until the caller decides whether they matter.
+fn slash_word_end(text: str) -> u64 {
+    return text.find_byte_from(0, { b => b == ' ' || b == '\t' }) ?? text.len()
+}
+
+/// Return the untrimmed suffix so completion can distinguish /skills from /skills with a space.
+fn after_slash_word(payload: str, flag: str) -> Option<str> {
+    let end = slash_word_end(payload)
+    if payload[0..end] != flag { return .None }
+    return .Some(payload[end..].clone())
+}
+
 /// line 以 '/' 开头且 name 非空 → Some(Slash)；否则 None（按普通文本处理）。
 /// 先把行 trim；'/' 后第一个词（到空格/tab 或行尾）为 name，其余 trim 为 payload。
 pub fn parse_slash(line: str) -> Option<Slash> {
@@ -45,16 +58,7 @@ pub fn parse_slash(line: str) -> Option<Slash> {
     if body.is_empty() {
         return .None
     }
-    let cut = body.len()
-    loop (i: u64 = 0) {
-        if i >= body.len() { break }
-        let b = body.byte(i)
-        if b == ' ' || b == '\t' {
-            cut = i
-            break
-        }
-        continue(i + 1)
-    }
+    let cut = slash_word_end(body)
     // "/" 或 "/ x"：斜杠后第一个词为空 → 不是命令
     if cut == 0 {
         return .None
@@ -206,10 +210,7 @@ fn complete_prefix(line: str) -> Option<str> {
     if !t.starts_with("/") { return .None }
     let body = t[1..]
     if body.is_empty() { return .None }
-    for i in 0..body.len() {
-        let b = body.byte(i)
-        if b == ' ' || b == '\t' { return .None }
-    }
+    if slash_word_end(body) != body.len() { return .None }
     return .Some(body.clone())
 }
 
@@ -251,19 +252,10 @@ pub fn complete_command(line: str, index: u64) -> str {
 /// 否则（不是 skills 命令、或还没进入参数区）→ None。
 /// 只取第一个参数词：payload 已有空格分隔的后续词时（如 "al b"）不补。
 fn skill_arg_prefix(line: str) -> Option<str> {
-    let t = line.trim_start()
-    if !t.starts_with("/") { return .None }
-    let sp = match t.find_byte_from(0, { b => b == ' ' || b == '\t' }) {
-        .Some(i) => i,
-        .None => return .None,
-    }
-    let name = t[1..sp]
-    if name != "skills" { return .None }
-    let rest = t[sp..].trim_start()
-    for i in 0..rest.len() {
-        let b = rest.byte(i)
-        if b == ' ' || b == '\t' { return .None }
-    }
+    let .Some(tail) = after_slash_word(line.trim_start(), "/skills") else { return .None }
+    if tail.is_empty() { return .None }
+    let rest = tail.trim_start()
+    if slash_word_end(rest) != rest.len() { return .None }
     return .Some(rest.clone())
 }
 
