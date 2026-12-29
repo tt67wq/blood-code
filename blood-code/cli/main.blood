@@ -60,6 +60,8 @@ pub struct Turn {
     pub history: Vec<gateway.ChatMessage> = Vec.new(),
     /// T-65: persisted title loaded on resume ("" = none/fresh).
     pub title: str = "",
+    /// Last discarded seq in this window. A checkpoint makes the boundary durable.
+    pub reset_seq: u64 = 0,
 }
 
 pub fn prepare_turn(args: [str]) -> Turn
