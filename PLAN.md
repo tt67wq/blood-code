@@ -136,7 +136,12 @@ bug（closed）：ISSUE-2 resume 回放历史时 Markdown 渲染丢失（T-45 �
 
 上下文压缩升级（借鉴 billion-context 机制；待排期，未派发；不改 80% 触发与 40% 保留口径 ≈ 51K ≈ 其 ~50K 工作区）：
 - [x] A（P0，小）摘要质量：`summarize_prompt` 结构化模板（任务目标/已定决策/关键事实与路径/未完成事项/关键错误与修复；保留精确标识符与路径）+ 摘要长度上限（参考其摘要中位数 185 token）；首条 user 消息固定保留不压进摘要。落点 `compactor/main.blood:73,115`、`cli/engine.blood:368`
-- [ ] B（P0，中）大工具结果外置（CCR 思路）：单个 tool 结果 > 12–16KB → 全文写会话 blob 文件，tool 消息只留头部预览 + 文件路径；模型需要细节用已有 `read_file`/`run_command` 读回。日志原始帧保留全文供审计；发请求与 resume 重建走同一截断替换，避免 resume 后重新变大
+- [ ] B（P0，中）大工具结果外置（CCR 思路）+ 会话存储内容寻址 blob（CAS，参考 fx `blobs/` 硬链接去重；待排期，未派发）：
+      ① 内容寻址共享存储：大对象按 BLAKE3 哈希存 `~/.blood-code/blobs/<blake3-hex>`（复用现有 `std.hash.Blake3`）；写入先临时文件再原子 rename，同哈希已存在则直接复用，不覆盖/不改写（immutable）；跨会话同内容只存一份（对应 fx 35MiB 会话共享后仅增 1.7MiB 的收益）。
+      ② 外置规则：单个 `tool_result` 内容 > 12–16KB（施工契约定死阈值，按 UTF-8 字符边界取头部预览，例如前 2KB）→ 全文写 blob，发请求/重建消息里只留“头部预览 + blob 路径 + 总字节数”，模型需要细节用已有 `read_file`/`run_command` 读回；阈值以下原样不动。
+      ③ 日志仍是唯一真相且只追加：`log.jsonl` 原始 tool_result 帧继续保留全文（CRC/审计不变）；发请求与 resume 的 `history_from` 走同一截断/替换纯函数，避免 resume 后消息重新变大；resume 时若 blob 缺失可回退日志原始全文（不丢数据，打 warning）；旧会话无 blob 兼容。
+      ④ session slim 联动：CAS 为全局共享目录，slim 新会话不复制 blob 文件，保留引用即可；不自动删源、也不自动 GC 未引用 blob（GC 留到需要时，红线=日志只追加、派生物可重建）。
+      测试点：超阈值 tool_result 落 blob 且消息为预览+路径；同内容两会话只产生一个 blob 文件（去重）；阈值以下不落 blob；发请求与 resume 替换结果完全一致；缺失 blob 回退原文；中文截断不破 UTF-8；旧日志/无 blob 会话正常 resume。
 - [ ] C（P0，中）摘要块化 + 多代折叠：session checkpoint 扩成摘要块列表（或新增块帧；保留 `covered_seq` 语义，兼容旧会话；`session/main.blood:114`、`cli/engine.blood:380-430`）；每次只折叠新增区间，旧块不重写；system+旧块构成稳定前缀（prompt cache 更友好）；块过多/过大时把最旧几块折成高层块
 - [ ] D（P1，小到中）可恢复 + 可观测：块头带 `id + 覆盖 seq 区间`；`/expand <块id|关键词>` 从 `~/.blood-code/sessions/v2/<id>/log.jsonl` 取原始帧、按 token 上限截断后重注入（单次上限 + 块数上限防膨胀）；`/context`（或并入 `/status`）显示 system / 各摘要块 / 最近原文 / 工具结果占用；模型可直接 codemode `grep_files`/`run_command` 搜日志，不加新工具协议
 - 不搬（记录）：MITM 代理与 20+ 客户端适配、SQLite/MySQL 会话仓储、四个顶层工具（破坏 codemode 唯一工具）、模型主动 nudge 压缩（先不做）、多代 LSM 全量实现（先块化后按需高层折叠）；MIT 代码若照抄需评估署名条款
