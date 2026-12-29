@@ -2164,13 +2164,13 @@ fn vt_turn(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, tex
                 messages.push(gateway.ChatMessage { role: m.role.clone(), content: m.content.clone(), tool_calls_json: m.tool_calls_json.clone(), tool_call_id: m.tool_call_id.clone(), images: m.images.clone() })
             }
             t.turn += 1
-            // T-38: used 优先实测 prompt_tokens（>0），否则回退估算。只改显示口径，
-            // should_compact/压缩阈值仍按 estimate 预算（本任务明确不动压缩）。
+            // T-38: used 优先实测 prompt_tokens（>0），否则回退估算。
+            // T-118: 压缩判据按同一实测口径校准；footer compact@ 显示真实触发点。
             ctx.last_prompt_tokens = out.prompt_tokens
             // T-39: 记住最近一条 assistant 最终回复原文（/copy 用，本进程内存活）
             ctx.last_reply = out.final_text.clone()
             let used = if out.prompt_tokens > 0 { out.prompt_tokens } else { compactor.estimate_tokens(messages.view_of()) }
-            emit_lines_raw([vt.Line { text: "${vt.status_line(used, budget, t.settings.context_window, ctx.theme)}\n", err: false }], raw, ctx.theme) ?? ()
+            emit_lines_raw([vt.Line { text: "${vt.status_line(used, budget, compactor.compact_trigger(budget), t.settings.context_window, ctx.theme)}\n", err: false }], raw, ctx.theme) ?? ()
         },
         .None => {
             emit_lines_raw([vt.Line { text: "warning: turn failed (gateway or session log); partial frames stay on disk\n", err: true }], raw, ctx.theme) ?? ()
