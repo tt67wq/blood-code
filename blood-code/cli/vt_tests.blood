@@ -4141,7 +4141,7 @@ test "vt t73 wiring: settings.theme fx-paper-light selects light over COLORFGBG 
         let code = vt_session("")?
         assert code == 0
         let out = std.sys.Stdio.Capture.stdout_text()?
-        assert out.contains("  \u{1b}[38;5;240mblood-code · session ")
+        assert out.contains("  \u{1b}[38;5;247mblood-code · session ")
         assert !out.contains("  \u{1b}[38;5;245mblood-code · session ")
     }
     }
@@ -4161,7 +4161,7 @@ test "vt t73 wiring: settings.theme dark selects dark over COLORFGBG light" {
         assert code == 0
         let out = std.sys.Stdio.Capture.stdout_text()?
         assert out.contains("  \u{1b}[38;5;245mblood-code · session ")
-        assert !out.contains("  \u{1b}[38;5;240mblood-code · session ")
+        assert !out.contains("  \u{1b}[38;5;247mblood-code · session ")
     }
     }
 }
@@ -4173,5 +4173,81 @@ test "vt t73 wiring: explicit theme skips OSC11 probe" {
         let out = std.sys.Stdio.Capture.stdout_text()?
         assert out == ""
         assert keys.len() == 0
+    }
+}
+
+
+// ---- T-75: fx 主题文件读取接线（红阶段先行）----
+
+fn t75_paper_light_fixture() -> str {
+    return "{\"name\":\"fx-paper-light\",\"type\":\"light\",\"colors\":{\"divider\":\"#d8d2c4\",\"hint\":\"#2b2b28\",\"statusline\":\"#8a8578\",\"tag\":{\"fg\":\"#3454d1\",\"bold\":true},\"subtitle\":{\"fg\":\"#1f3a93\",\"bold\":true},\"system_notice_label\":{\"fg\":\"#6b4fbb\",\"bold\":true},\"system_notice_text\":\"#5a5648\",\"dim\":\"#a09a8a\",\"warning\":\"#b25e09\",\"green\":\"#2e7d32\",\"red\":\"#c62828\",\"diff_added\":\"#2e7d32\",\"diff_removed\":\"#c62828\",\"diff_added_marker\":\"#2e7d32\",\"diff_removed_marker\":\"#c62828\",\"approval_button_active\":{\"fg\":\"#faf7f0\",\"bg\":\"#3454d1\",\"bold\":true},\"approval_button_inactive\":{\"fg\":\"#2b2b28\",\"bg\":\"#e8e2d4\"},\"selected_completion\":{\"fg\":\"#3454d1\",\"bold\":true},\"permission_auto\":\"#8a8578\",\"user_card_marker\":\"#3454d1\",\"user_card_accent\":\"#6b4fbb\",\"inline_code\":\"#9a3412\",\"task_completed\":\"#2e7d32\",\"tool_stdout\":\"#8a8578\",\"tool_stderr\":\"#c62828\",\"link\":\"#3454d1\"},\"syntax\":{\"keyword\":\"#3454d1\",\"string\":\"#2e7d32\",\"number\":\"#9a3412\",\"comment\":\"#a09a8a\",\"function\":\"#6b4fbb\",\"variable\":\"#0e7490\",\"operator\":\"#b25e09\"}}"
+}
+
+fn t75_minimal_theme(typ: str, dim: str) -> str {
+    return "{\"name\":\"custom\",\"type\":\"${typ}\",\"colors\":{\"dim\":\"${dim}\"}}"
+}
+
+test "vt t75 wiring: settings.theme fx-paper-light loads ~/.fx/themes JSON" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+    provide { std.sys.Stdio.Capture, std.sim.SimDisk(), std.sys.SimFs, std.sim.SimEnvStore(), std.sim.SimSysEnv } {
+        std.sys.Stdio.Capture.set_tty(true)
+        std.sim.Env.set_var("HOME", "/home")
+        std.sim.Env.set_var("COLORFGBG", "0;15")
+        std.sys.Fs.make_dir_all("/home/.blood-code")?
+        std.sys.Fs.make_dir_all("/home/.fx/themes")?
+        std.sys.write_text("/home/.blood-code/settings.json",
+            "{\"provider\":\"magpie\",\"providers\":{\"magpie\":{\"base_url\":\"http://127.0.0.1:1/v1\"}},\"models\":{\"magpie\":\"fake-model\"},\"theme\":\"fx-paper-light\"}")?
+        std.sys.write_text("/home/.fx/themes/fx-paper-light.json", t75_paper_light_fixture())?
+        std.sys.Stdio.Capture.feed_text("/quit\n")
+        let code = vt_session("")?
+        assert code == 0
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        assert out.contains("  \u{1b}[38;2;160;154;138mblood-code · session ")
+        assert !out.contains("  \u{1b}[38;5;247mblood-code · session ")
+    }
+    }
+}
+
+test "vt t75 wiring: ~/.blood-code/themes wins over ~/.fx/themes" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+    provide { std.sys.Stdio.Capture, std.sim.SimDisk(), std.sys.SimFs, std.sim.SimEnvStore(), std.sim.SimSysEnv } {
+        std.sys.Stdio.Capture.set_tty(true)
+        std.sim.Env.set_var("HOME", "/home")
+        std.sim.Env.set_var("COLORFGBG", "0;15")
+        std.sys.Fs.make_dir_all("/home/.blood-code/themes")?
+        std.sys.Fs.make_dir_all("/home/.fx/themes")?
+        std.sys.write_text("/home/.blood-code/settings.json",
+            "{\"provider\":\"magpie\",\"providers\":{\"magpie\":{\"base_url\":\"http://127.0.0.1:1/v1\"}},\"models\":{\"magpie\":\"fake-model\"},\"theme\":\"my-theme\"}")?
+        std.sys.write_text("/home/.blood-code/themes/my-theme.json", t75_minimal_theme("light", "#112233"))?
+        std.sys.write_text("/home/.fx/themes/my-theme.json", t75_minimal_theme("light", "#445566"))?
+        std.sys.Stdio.Capture.feed_text("/quit\n")
+        let code = vt_session("")?
+        assert code == 0
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        assert out.contains("  \u{1b}[38;2;17;34;51mblood-code · session ")
+        assert !out.contains("  \u{1b}[38;2;68;85;102mblood-code · session ")
+    }
+    }
+}
+
+test "vt t75 wiring: custom theme quantizes to 256 on Apple_Terminal" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+    provide { std.sys.Stdio.Capture, std.sim.SimDisk(), std.sys.SimFs, std.sim.SimEnvStore(), std.sim.SimSysEnv } {
+        std.sys.Stdio.Capture.set_tty(true)
+        std.sim.Env.set_var("HOME", "/home")
+        std.sim.Env.set_var("COLORFGBG", "0;15")
+        std.sim.Env.set_var("TERM_PROGRAM", "Apple_Terminal")
+        std.sys.Fs.make_dir_all("/home/.blood-code")?
+        std.sys.Fs.make_dir_all("/home/.fx/themes")?
+        std.sys.write_text("/home/.blood-code/settings.json",
+            "{\"provider\":\"magpie\",\"providers\":{\"magpie\":{\"base_url\":\"http://127.0.0.1:1/v1\"}},\"models\":{\"magpie\":\"fake-model\"},\"theme\":\"paper-custom\"}")?
+        std.sys.write_text("/home/.fx/themes/paper-custom.json", t75_minimal_theme("light", "#a09a8a"))?
+        std.sys.Stdio.Capture.feed_text("/quit\n")
+        let code = vt_session("")?
+        assert code == 0
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        assert out.contains("  \u{1b}[38;5;246mblood-code · session ")
+        assert !out.contains("  \u{1b}[38;2;160;154;138mblood-code · session ")
+    }
     }
 }

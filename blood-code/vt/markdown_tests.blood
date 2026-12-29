@@ -507,9 +507,9 @@ test "markdown: table output lines carry explicit table flag" {
 
 test "markdown: inline code ANSI snapshot light dark plain" {
     let sd = MarkdownStream.new(move Theme.dark())
-    assert feed_text(mut sd, "用 `code` 跑\n") == "用 \u{1b}[38;5;252;48;5;238mcode\u{1b}[0m 跑\n"
+    assert feed_text(mut sd, "用 `code` 跑\n") == "用 \u{1b}[38;5;255mcode\u{1b}[0m 跑\n"
     let sl = MarkdownStream.new(move Theme.light())
-    assert feed_text(mut sl, "用 `code` 跑\n") == "用 \u{1b}[38;5;236;48;5;254mcode\u{1b}[0m 跑\n"
+    assert feed_text(mut sl, "用 `code` 跑\n") == "用 \u{1b}[38;5;235mcode\u{1b}[0m 跑\n"
     let sp = MarkdownStream.new(move Theme.plain())
     assert feed_text(mut sp, "用 `code` 跑\n") == "用 code 跑\n"
 }

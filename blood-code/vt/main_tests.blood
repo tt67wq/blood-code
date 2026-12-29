@@ -933,13 +933,13 @@ test "vt t57: semantic 256-color palette (Theme.dark slots)" {
     let th = Theme.dark()
     assert th.dim == "\u{1b}[38;5;245m"
     assert th.bold == "\u{1b}[1m"
-    assert th.accent == "\u{1b}[1;38;5;75m"
-    assert th.green == "\u{1b}[38;5;72m"
-    assert th.red == "\u{1b}[38;5;203m"
-    assert th.yellow == "\u{1b}[38;5;220m"
+    assert th.accent == "\u{1b}[1;38;5;255m"
+    assert th.green == "\u{1b}[38;5;252m"
+    assert th.red == "\u{1b}[38;5;252m"
+    assert th.yellow == "\u{1b}[38;5;252m"
     assert th.reset == "\u{1b}[0m"
-    // S_YOU 保持 cyan；S_MD 换 256 灰
-    assert th.s_you == "\u{1b}[1;36myou:\u{1b}[0m "
+    // T-75: fx_dark 对齐：s_you 用 user_card_accent（+bold），s_md 用 statusline
+    assert th.s_you == "\u{1b}[1;38;5;252myou:\u{1b}[0m "
     assert th.s_md == "\u{1b}[38;5;245mblood-code:\u{1b}[0m "
 }
 
@@ -1057,9 +1057,11 @@ test "vt t58: wrap_margined reopens active SGR after gutter, resets at break" {
     assert b[1] == "  yyy\n"
 }
 
-test "vt t58: wrap_margined inline code background never colors gutter" {
-    // 行内 code 底色跨折行：gutter 在 SGR 之外
-    let code = "\u{1b}[38;5;252;48;5;238m"
+test "vt t58: wrap_margined inline code foreground never colors gutter" {
+    // T-75: 行内 code 无底色；样式跨折行仍不污染 gutter
+    let code = Theme.dark().code
+    assert code == "\u{1b}[38;5;255m"
+    assert !code.contains("48;")
     let a = wrap_margined("${code}${std.text.repeat("z", 12)}\u{1b}[0m\n", 10, Theme.dark())
     assert a.len() == 2
     assert a[0] == "  ${code}${std.text.repeat("z", 10)}\u{1b}[0m\n"
@@ -1127,17 +1129,26 @@ test "vt t60: Theme.dark matches legacy constants; plain empties all styles" {
     let d = Theme.dark()
     assert d.dim == "\u{1b}[38;5;245m"
     assert d.bold == "\u{1b}[1m"
-    assert d.accent == "\u{1b}[1;38;5;75m"
-    assert d.green == "\u{1b}[38;5;72m"
-    assert d.red == "\u{1b}[38;5;203m"
-    assert d.yellow == "\u{1b}[38;5;220m"
+    assert d.accent == "\u{1b}[1;38;5;255m"
+    assert d.green == "\u{1b}[38;5;252m"
+    assert d.red == "\u{1b}[38;5;252m"
+    assert d.yellow == "\u{1b}[38;5;252m"
     assert d.reset == "\u{1b}[0m"
-    assert d.prompt == "\u{1b}[1;38;5;75m❯\u{1b}[0m "
-    assert d.s_you == "\u{1b}[1;36myou:\u{1b}[0m "
+    assert d.prompt == "\u{1b}[1;38;5;255m❯\u{1b}[0m "
+    assert d.s_you == "\u{1b}[1;38;5;252myou:\u{1b}[0m "
     assert d.s_md == "\u{1b}[38;5;245mblood-code:\u{1b}[0m "
-    assert d.h1 == "\u{1b}[1;4;38;5;75m"
-    assert d.code == "\u{1b}[38;5;252;48;5;238m"
+    assert d.h1 == "\u{1b}[1;4;38;5;255m"
+    assert d.h2 == "\u{1b}[1;38;5;255m"
+    assert d.bullet == "\u{1b}[1;38;5;255m"
+    assert d.hr == "\u{1b}[38;5;240m"
+    assert d.code == "\u{1b}[38;5;255m"
     assert d.link == "\u{1b}[4;38;5;75m"
+    assert d.hl_comment == "\u{1b}[38;5;245m"
+    assert d.hl_string == "\u{1b}[38;5;250m"
+    assert d.hl_number == "\u{1b}[38;5;250m"
+    assert d.think_preview == "\u{1b}[3;38;5;245m"
+    assert d.rail == "\u{1b}[38;5;255m"
+    assert d.chip == "\u{1b}[1;7;38;5;255m"
     let p = Theme.plain()
     assert p.dim == "" && p.bold == "" && p.accent == "" && p.reset == ""
     assert p.green == "" && p.red == "" && p.yellow == "" && p.italic == ""
@@ -1428,10 +1439,10 @@ test "vt t64: theme rail/chip slots (dark/light same chip; plain empty)" {
     let d = Theme.dark()
     let l = Theme.light()
     let p = Theme.plain()
-    assert d.rail == "\u{1b}[36m"
-    assert d.chip == "\u{1b}[1;7;36m"
-    assert l.rail == "\u{1b}[36m"
-    assert l.chip == "\u{1b}[1;7;36m"
+    assert d.rail == "\u{1b}[38;5;255m"
+    assert d.chip == "\u{1b}[1;7;38;5;255m"
+    assert l.rail == "\u{1b}[38;5;235m"
+    assert l.chip == "\u{1b}[1;7;38;5;235m"
     assert p.rail == "" && p.chip == ""
 }
 
@@ -1658,26 +1669,67 @@ test "vt t73: theme_from_settings priority — NO_COLOR > explicit > settings > 
     assert theme_from_settings(.None, .None, .Some("DARK"), .Some("15;0")) is .Dark
     assert theme_from_settings(.None, .None, .Some("fx-paper-light"), .Some("0;15")) is .Light
     assert theme_from_settings(.None, .None, .Some("fx-paper-dark"), .Some("15;0")) is .Dark
-    assert theme_from_settings(.None, .Some("auto"), .Some("fx-paper-light"), .Some("0;15")) is .Light
+    // T-75: env 非空（含 auto）按主题名优先于 settings；文件缺失回退检测
+    assert theme_from_settings(.None, .Some("auto"), .Some("fx-paper-light"), .Some("0;15")) is .Dark
+    assert theme_from_settings(.None, .Some(""), .Some("fx-paper-light"), .Some("0;15")) is .Light
     assert theme_from_settings(.None, .None, .Some("auto"), .Some("15;0")) is .Light
     assert theme_from_settings(.None, .None, .Some("neon"), .Some("0;15")) is .Dark
     assert theme_from_settings(.None, .None, .Some(""), .None) is .Dark
 }
 
-test "vt t73: theme_explicit marks env/settings/no-color explicit and rejects auto/unknown" {
+test "vt t73/t75: theme_explicit marks only pins and no-color" {
     assert theme_explicit(.Some("1"), .None, .None)
     assert !theme_explicit(.Some(""), .None, .None)
-    assert theme_explicit(.None, .Some("fx-paper-light"), .None)
-    assert theme_explicit(.None, .None, .Some("fx-paper-dark"))
+    assert theme_explicit(.None, .Some("LIGHT"), .None)
+    assert theme_explicit(.None, .None, .Some("dark"))
+    assert !theme_explicit(.None, .Some("fx-paper-light"), .None)
+    assert !theme_explicit(.None, .None, .Some("fx-paper-dark"))
     assert !theme_explicit(.None, .Some("auto"), .Some("auto"))
     assert !theme_explicit(.None, .Some("neon"), .Some(""))
+    // 非空 env 主题名压过 settings pin，且不是 pin
+    assert !theme_explicit(.None, .Some("fx-paper-light"), .Some("light"))
 }
 
-test "vt t73: light inline code background never colors gutter" {
+test "vt t75: light inline code foreground never colors gutter" {
     let l = Theme.light()
-    let code = "\u{1b}[38;5;236;48;5;254m"
+    let code = l.code
+    assert code == "\u{1b}[38;5;235m"
+    assert !code.contains("48;")
     let a = wrap_margined("${code}${std.text.repeat("z", 12)}\u{1b}[0m\n", 10, l)
     assert a.len() == 2
     assert a[0] == "  ${code}${std.text.repeat("z", 10)}\u{1b}[0m\n"
     assert a[1] == "  ${code}zz\u{1b}[0m\n"
+}
+
+
+// ---- T-75: fx 内置色板与主题选择（红阶段先行）----
+
+test "vt t75: Theme.light matches fx_light palette and builtins have no background" {
+    let l = Theme.light()
+    assert l.reset == "\u{1b}[0m"
+    assert l.bold == "\u{1b}[1m"
+    assert l.italic == "\u{1b}[3m"
+    assert l.dim == "\u{1b}[38;5;247m"
+    assert l.accent == "\u{1b}[1;38;5;235m"
+    assert l.green == "\u{1b}[38;5;238m"
+    assert l.red == "\u{1b}[38;5;238m"
+    assert l.yellow == "\u{1b}[38;5;238m"
+    assert l.h1 == "\u{1b}[1;4;38;5;235m"
+    assert l.h2 == "\u{1b}[1;38;5;235m"
+    assert l.bullet == "\u{1b}[1;38;5;235m"
+    assert l.hr == "\u{1b}[38;5;250m"
+    assert l.code == "\u{1b}[38;5;235m"
+    assert l.link == "\u{1b}[4;38;5;25m"
+    assert l.hl_comment == "\u{1b}[38;5;243m"
+    assert l.hl_string == "\u{1b}[38;5;241m"
+    assert l.hl_number == "\u{1b}[38;5;241m"
+    assert l.think_preview == "\u{1b}[3;38;5;247m"
+    assert l.prompt == "\u{1b}[1;38;5;235m❯\u{1b}[0m "
+    assert l.s_you == "\u{1b}[1;38;5;238myou:\u{1b}[0m "
+    assert l.s_md == "\u{1b}[38;5;241mblood-code:\u{1b}[0m "
+    assert l.rail == "\u{1b}[38;5;235m"
+    assert l.chip == "\u{1b}[1;7;38;5;235m"
+    let d = Theme.dark()
+    let all = "${d.dim}${d.accent}${d.green}${d.red}${d.yellow}${d.h1}${d.h2}${d.bullet}${d.hr}${d.code}${d.link}${d.hl_comment}${d.hl_string}${d.hl_number}${d.think_preview}${d.prompt}${d.s_you}${d.s_md}${d.rail}${d.chip}${l.dim}${l.accent}${l.green}${l.red}${l.yellow}${l.h1}${l.h2}${l.bullet}${l.hr}${l.code}${l.link}${l.hl_comment}${l.hl_string}${l.hl_number}${l.think_preview}${l.prompt}${l.s_you}${l.s_md}${l.rail}${l.chip}"
+    assert !all.contains("48;5;")
 }
