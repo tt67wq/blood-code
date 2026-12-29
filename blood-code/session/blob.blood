@@ -1,0 +1,98 @@
+namespace session
+
+/// T-81: tool_result content above this many UTF-8 bytes is offloaded to a
+/// content-addressed blob; at or below it stays verbatim.
+pub const TOOL_OFFLOAD_THRESHOLD_BYTES: u64 = 16_384u64
+
+/// T-81: preview shown in place of an offloaded result (UTF-8 char-boundary safe).
+pub const TOOL_OFFLOAD_PREVIEW_BYTES: u64 = 2_048u64
+
+/// Lowercase 64-char BLAKE3 hex digest of the UTF-8 content bytes.
+pub fn blake3_hex(content: str) -> str {
+    let hasher = std.hash.Blake3.new()
+    hasher.update(std.bytes.of_str(content).view_of())
+    let digest = hasher.finish()
+    let out = std.bytes.Bytes.new()
+    for b in digest {
+        out.push_hex(b.to_u64(), 2u64, .Lower)
+    }
+    return out.to_str() ?? ""
+}
+
+/// Content-addressed blob path shared by all sessions under this home.
+pub fn blob_path(home: str, hex: str) -> str {
+    return "${home}/.blood-code/blobs/${hex}"
+}
+
+/// Store `content` under its BLAKE3 identity. Existing blobs are immutable and
+/// reused untouched; writes go through a sibling temp + atomic rename. Any IO
+/// failure returns None so callers can fall back to the original content.
+pub fn store_blob(home: str, content: str) -> Option<str> needs { std.sys.Fs } {
+    if home.is_empty() { return .None }
+    let hex = blake3_hex(content)
+    let path = blob_path(home, hex)
+    let existed = try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false }
+    if existed { return .Some(path) }
+    let dir = std.path.parent(path) ?? ""
+    let wrote = try {
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.Fs.write_atomic(path, std.bytes.of_str(content).view_of())?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    if wrote { return .Some(path) }
+    return .None
+}
+
+/// Prefix of `s` up to `limit` UTF-8 bytes, backing off so no multi-byte char
+/// is split. Returns a clone of the whole string when it already fits.
+pub fn utf8_prefix_bytes(s: str, limit: u64) -> str {
+    if s.len() <= limit { return s.clone() }
+    let at = limit
+    while at > 0u64 {
+        let b = s.byte(at)
+        if (b & 192u8) != 128u8 { break }
+        at -= 1u64
+    }
+    return s[0u64..at].clone()
+}
+
+/// Pure offload message format: preview + total bytes + absolute blob path.
+pub fn format_offloaded_tool_result(content: str, path: str) -> str {
+    let preview = utf8_prefix_bytes(content, TOOL_OFFLOAD_PREVIEW_BYTES)
+    return "${preview}\n\n[... tool result offloaded: ${content.len()} bytes; full content at ${path}]"
+}
+
+/// Offload `content` when its UTF-8 length exceeds the threshold. At/below the
+/// threshold returns the original content clone; storage failures also fall
+/// back to the original clone so the turn never fails on blob IO.
+pub fn offload_tool_result(home: str, content: str) -> str needs { std.sys.Fs } {
+    if home.is_empty() || content.len() <= TOOL_OFFLOAD_THRESHOLD_BYTES {
+        return content.clone()
+    }
+    match store_blob(home, content) {
+        .Some(path) => return format_offloaded_tool_result(content, path),
+        .None => return content.clone(),
+    }
+}
+
+/// Whether the content-addressed blob for `content` already exists under home.
+pub fn blob_exists(home: str, content: str) -> bool needs { std.sys.Fs } {
+    if home.is_empty() { return false }
+    let path = blob_path(home, blake3_hex(content))
+    return try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false }
+}
+
+/// Recover home from `${home}/.blood-code/sessions/v2/<id>`; anything else
+/// (including empty test dirs) yields "", which disables resume offloading.
+pub fn home_from_session_dir(dir: str) -> str {
+    let marker = "/.blood-code/sessions/v2/"
+    let at = try { dir.find(marker)? } catch { std.NotFound { .. } => return "" }
+    if at == 0u64 { return "" }
+    let rest_start = at + marker.len()
+    if rest_start >= dir.len() { return "" }
+    let rest = dir[rest_start..dir.len()]
+    if rest.contains("/") { return "" }
+    return dir[0u64..at].clone()
+}

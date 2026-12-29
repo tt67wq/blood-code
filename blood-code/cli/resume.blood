@@ -88,7 +88,7 @@ pub fn history(path: str) -> Vec<gateway.ChatMessage> needs { std.sys.Fs } fails
 /// in for every message with seq <= covers_through_seq; later frames replay
 /// verbatim. Other unknown item types are still skipped (forward compatible).
 // shortcut: 二进制缓存不做, M5 再说; 现在每次 resume 全文 replay + 摘要顶替
-pub fn history_from(dir: str, frames: [session.Frame]) -> Vec<gateway.ChatMessage> {
+pub fn history_from(dir: str, frames: [session.Frame]) -> Vec<gateway.ChatMessage> needs { std.sys.Fs } {
     return history_in(dir, frames)
 }
 
@@ -104,7 +104,8 @@ fn first_user_index(frames: [session.Frame], covers: u64) -> u64 {
 
 /// T-43: same rebuild with the session dir for image filename resolution
 /// ("" = unknown dir, image names pass through as stored).
-fn history_in(dir: str, frames: [session.Frame]) -> Vec<gateway.ChatMessage> {
+fn history_in(dir: str, frames: [session.Frame]) -> Vec<gateway.ChatMessage> needs { std.sys.Fs } {
+    let blob_home = session.home_from_session_dir(dir)
     let cp_at = frames.len()
     let covers = 0u64
     let summary = ""
@@ -156,7 +157,16 @@ fn history_in(dir: str, frames: [session.Frame]) -> Vec<gateway.ChatMessage> {
         } else if f.item_type == "assistant" {
             out.push(gateway.ChatMessage { role: "assistant", content: f.text.clone(), tool_calls_json: f.tool_calls_json.clone() })
         } else if f.item_type == "tool_result" {
-            out.push(gateway.ChatMessage { role: "tool", content: f.text.clone(), tool_call_id: f.tool_call_id.clone() })
+            // T-81: same offload formatter as live turns; if the blob is missing
+            // (or dir has no derivable home), fall back to the raw log full text.
+            let tool_text = if blob_home.is_empty() || f.text.len() <= session.TOOL_OFFLOAD_THRESHOLD_BYTES {
+                f.text.clone()
+            } else if session.blob_exists(blob_home, f.text) {
+                session.offload_tool_result(blob_home, f.text)
+            } else {
+                f.text.clone()
+            }
+            out.push(gateway.ChatMessage { role: "tool", content: tool_text, tool_call_id: f.tool_call_id.clone() })
         }
     }
     return out

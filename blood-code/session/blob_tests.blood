@@ -1,0 +1,91 @@
+namespace session
+
+test "t81 blob: blake3 hex standard vectors and path layout" {
+    assert session.blake3_hex("") == "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262"
+    assert session.blake3_hex("abc") == "6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85"
+    let hex = session.blake3_hex("abc")
+    assert hex.len() == 64u64
+    assert session.blob_path("/home", hex) == "/home/.blood-code/blobs/${hex}"
+}
+
+test "t81 blob: store writes bytes, dedups repeated calls, and never overwrites" {
+    provide { std.sim.SimDisk(), std.sys.SimFs } {
+        let home = "/home"
+        let content = "blob content 中文"
+        let expected = session.blob_path(home, session.blake3_hex(content))
+        let stored = match session.store_blob(home, content) {
+            .Some(p) => p,
+            .None => "",
+        }
+        assert stored == expected
+        assert std.sys.Fs.read_text(expected)? == content
+        let entries = std.sys.Fs.list("${home}/.blood-code/blobs")?
+        assert entries.len() == 1u64
+
+        // Same content again in another session context: same path, no new file.
+        for i in 0..10u64 {
+            let again = match session.store_blob(home, content) {
+                .Some(p) => p,
+                .None => "",
+            }
+            assert again == expected
+        }
+        assert std.sys.Fs.list("${home}/.blood-code/blobs")?.len() == 1u64
+        assert std.sys.Fs.read_text(expected)? == content
+
+        // Existing target is immutable: pre-seeded bytes must remain untouched.
+        let other = "immutable target test"
+        let target = session.blob_path(home, session.blake3_hex(other))
+        std.sys.write_text(target, "SENTINEL")?
+        let reused = match session.store_blob(home, other) {
+            .Some(p) => p,
+            .None => "",
+        }
+        assert reused == target
+        assert std.sys.Fs.read_text(target)? == "SENTINEL"
+    }
+}
+
+test "t81 offload: threshold boundary, preview/path/bytes, no blob below threshold" {
+    provide { std.sim.SimDisk(), std.sys.SimFs } {
+        let home = "/home"
+        let exact = std.text.repeat("a", 16_384u64)
+        assert session.offload_tool_result(home, exact) == exact
+        assert !std.sys.Fs.exists(session.blob_path(home, session.blake3_hex(exact)))?
+
+        let small = "tiny result"
+        assert session.offload_tool_result(home, small) == small
+        assert !std.sys.Fs.exists(session.blob_path(home, session.blake3_hex(small)))?
+
+        let big = std.text.repeat("a", 16_385u64)
+        let live = session.offload_tool_result(home, big)
+        let path = session.blob_path(home, session.blake3_hex(big))
+        let preview = std.text.repeat("a", 2_048u64)
+        assert live == "${preview}\n\n[... tool result offloaded: 16385 bytes; full content at ${path}]"
+        assert live.contains("16385 bytes")
+        assert live.contains(path)
+        assert std.sys.Fs.read_text(path)? == big
+
+        let explicit = session.format_offloaded_tool_result(big, path)
+        assert explicit == live
+    }
+}
+
+test "t81 offload: preview backs off to a UTF-8 character boundary" {
+    let big = std.text.repeat("中", 700u64) // 2100 bytes
+    let preview = session.utf8_prefix_bytes(big, 2_048u64)
+    assert preview.len() == 2_046u64
+    assert preview.len() <= 2_048u64
+    assert (std.bytes.of_str(preview).to_str() ?? "") == preview
+    assert preview == std.text.repeat("中", 682u64)
+    // Boundary at 1 byte inside a 3-byte char backs off to empty.
+    assert session.utf8_prefix_bytes("中", 1u64) == ""
+    assert session.utf8_prefix_bytes("a中", 2u64) == "a"
+}
+
+test "t81 offload: session dir home derivation" {
+    assert session.home_from_session_dir("/Users/me/.blood-code/sessions/v2/abc") == "/Users/me"
+    assert session.home_from_session_dir("/home/.blood-code/sessions/v2/abc") == "/home"
+    assert session.home_from_session_dir("") == ""
+    assert session.home_from_session_dir("/tmp/plain") == ""
+}

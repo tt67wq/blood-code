@@ -1815,3 +1815,65 @@ test "engine t55: pre-cancelled turn still pushes empty assistant message aligne
         assert frames[2].text == last.content
     }
 }
+
+test "engine t81: large tool_result offloaded in messages, raw in log and ToolDone, same on resume" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+        let port: u16 = 39994
+        let big = std.text.repeat("中", 6000u64) // 18000 bytes
+        let script_args = "{\"script\": \"text(string.rep('中', 6000))\"}"
+        let replies = [
+            sse_reply([tool_chunk("call_big", script_args), finish_chunk()], true),
+            sse_reply([delta_chunk("完成")], true),
+        ]
+        let td = std.r#test.TempDir.with_prefix("t81e")?
+        defer td.close()?
+        let home = td.join("home")?
+        let dir = "${home}/.blood-code/sessions/v2/t81e"
+        std.sys.Fs.make_dir_all(dir)?
+        let log = session.Log.create(dir, "t81e", "/ws")?
+        log.append_user(1u64, "q")?
+        let t0 = Turn { msg: "q", settings: settings_for(port), home: home.clone(), id: "t81e", dir: dir.clone(), log: log }
+        let src = std.tasks.CancelSource.new()
+        defer src.close()
+        scope {
+            let server = fork { fake_gateway(port, replies, src.token())? }
+            try {
+                let t = t0
+                let events = Vec.new<str>()
+                let outcome: Option<TurnOutcome> = try run_turn(settings_for(port), mut t, mut base_messages(), 128_000, .None, { ev => events.push(event_line(ev)) })
+                src.cancel()
+                let poke: Option<std.os.Fd> = try { .Some(std.sys.Net.connect(.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f00_0001 }, port: port }, .None)?) } catch { std.sys.IoError { .. } => .None }
+                match poke { .Some(pfd) => std.sys.Net.close_quiet(move pfd), .None => () }
+                let served = server.join()?
+                let .Some(out) = outcome else { fail std.sys.IoError { path: "run_turn failed", kind: .Other { code: 1 } } }
+                assert served == 2
+                assert events.len() == 3
+                assert events[0] == "S:codemode:call_big"
+                assert events[1] == "T:call_big:${big}"
+                assert events[2] == "D:完成"
+                let path = session.blob_path(home, session.blake3_hex(big))
+                let preview = std.text.repeat("中", 682u64)
+                let expected = "${preview}\n\n[... tool result offloaded: 18000 bytes; full content at ${path}]"
+                // Messages sent on the next round carry the offloaded tool result.
+                assert out.messages.len() == 5
+                assert out.messages[2].role == "assistant"
+                assert out.messages[3].role == "tool"
+                assert out.messages[3].tool_call_id == "call_big"
+                assert out.messages[3].content == expected
+                assert out.messages[3].content != big
+                assert std.sys.Fs.read_text(path)? == big
+                // Log still holds the full raw result; CRC replay succeeds as usual.
+                let frames = session.replay("${dir}/log.jsonl")?
+                assert frames.len() == 5
+                assert frames[3].item_type == "tool_result"
+                assert frames[3].text == big
+                // Resume rebuild is byte-identical to the live message.
+                let resumed = ""
+                for m in history_from(dir, frames.view_of()) {
+                    if m.role == "tool" { resumed = m.content.clone() }
+                }
+                assert resumed == expected
+            } catch { e => { src.cancel(); fail e } }
+        }
+    }
+}

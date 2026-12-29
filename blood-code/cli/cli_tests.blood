@@ -413,3 +413,60 @@ test "history ignores title frames (title is metadata only)" {
         assert hist[0].role == "user" && hist[0].content == "q"
     }
 }
+
+test "t81 resume: large tool_result matches live offload and falls back when blob missing" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sim.SimClockStore(), std.sim.SimClock } {
+        let home = "/home"
+        let id = "big1"
+        let dir = cli.resume_dir(home, id)
+        std.sys.Fs.make_dir_all(dir)?
+        let log = session.Log.create(dir, id, "/ws")?
+        log.append_user(1, "run big tool")?
+        let big = std.text.repeat("中", 6000u64) // 18000 bytes
+        log.append_tool_result(1, "call_big", big)?
+        let frames = session.replay("${dir}/log.jsonl")?
+        let expected = session.offload_tool_result(home, big)
+        let path = session.blob_path(home, session.blake3_hex(big))
+        assert expected.contains("18000 bytes")
+        assert expected.contains(path)
+        assert std.sys.Fs.exists(path)?
+        assert std.sys.Fs.read_text(path)? == big
+
+        let got = ""
+        for m in history_from(dir, frames.view_of()) {
+            if m.role == "tool" { got = m.content.clone() }
+        }
+        assert got == expected
+        assert got != big
+
+        // Empty/unknown dir never offloads, even with the blob present.
+        let bare = ""
+        for m in history_from("", frames.view_of()) {
+            if m.role == "tool" { bare = m.content.clone() }
+        }
+        assert bare == big
+
+        // Missing blob: resume falls back to the original log content.
+        std.sys.Fs.remove(path)?
+        assert !std.sys.Fs.exists(path)?
+        let fallback = ""
+        for m in history_from(dir, frames.view_of()) {
+            if m.role == "tool" { fallback = m.content.clone() }
+        }
+        assert fallback == big
+
+        // Old/small logs pass through unchanged with no blob directory needed.
+        let sid2 = "small1"
+        let dir2 = cli.resume_dir(home, sid2)
+        std.sys.Fs.make_dir_all(dir2)?
+        let log2 = session.Log.create(dir2, sid2, "/ws")?
+        log2.append_user(1, "hi")?
+        log2.append_tool_result(1, "call_small", "small ok")?
+        let frames2 = session.replay("${dir2}/log.jsonl")?
+        let old = ""
+        for m in history_from(dir2, frames2.view_of()) {
+            if m.role == "tool" { old = m.content.clone() }
+        }
+        assert old == "small ok"
+    }
+}
