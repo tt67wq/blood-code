@@ -422,15 +422,40 @@ fn copy_to_clipboard(text: str) -> bool needs { std.sys.Process } {
     return false
 }
 
-/// T-39: /copy 的提示行（纯决策，fx 文案）：无回复优先，其次成败。
-fn copy_result_line(last_reply: str, copied: bool) -> str {
+/// T-92: temp directory for /copy output; TMPDIR with trailing slashes trimmed.
+fn copy_tmp_dir() -> str needs { std.sys.Env } {
+    let raw = std.sys.Env.var("TMPDIR") ?? ""
+    if raw.is_empty() { return "/tmp" }
+    let dir = raw
+    while dir.len() > 1u64 && dir.ends_with("/") {
+        dir = dir[0..dir.len() - 1u64].clone()
+    }
+    return dir.clone()
+}
+
+fn copy_file_path(dir: str, id: str) -> str {
+    return "${dir}/blood-code-copy-${id}.md"
+}
+
+fn write_copy_file(path: str, text: str) -> bool needs { std.sys.Fs } {
+    let ok = try { std.sys.write_text(path, text)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    return ok
+}
+
+/// T-39/T-92: /copy 的提示行（纯决策）。
+fn copy_result_line(last_reply: str, path: str, wrote: bool, clipboard_ok: bool) -> str {
     if last_reply.is_empty() {
         return "No assistant reply to copy."
     }
-    if copied {
-        return "Copied to clipboard."
+    if !wrote {
+        return "Failed to write ${path}"
     }
-    return "Failed to copy to clipboard."
+    if clipboard_ok {
+        return "Copied to ${path} (path on clipboard)"
+    }
+    return "Copied to ${path} (clipboard copy failed)"
 }
 
 // ---- T-43: 剪贴板图片粘贴（macOS osascript；/paste 与 raw Cmd+V 共用） ----
@@ -1273,13 +1298,20 @@ pub fn dispatch_slash(s: Slash, mut t: Turn, mut messages: Vec<gateway.ChatMessa
             return out
         },
         .Copy => {
-            // T-39: 只用本进程的 last_reply（不翻历史帧）；payload 忽略。
+            // T-92: 只用本进程的 last_reply（不翻历史帧）；payload 忽略。
             if ctx.last_reply.is_empty() {
-                out.line(copy_result_line("", false))
+                out.line(copy_result_line("", "", false, false))
                 return out
             }
-            let copied = copy_to_clipboard(ctx.last_reply)
-            out.line(copy_result_line(ctx.last_reply, copied))
+            let dir = copy_tmp_dir()
+            let path = copy_file_path(dir, t.id)
+            let wrote = write_copy_file(path, ctx.last_reply)
+            if !wrote {
+                out.line("Failed to write ${path}")
+                return out
+            }
+            let clip = copy_to_clipboard(path)
+            out.line(copy_result_line(ctx.last_reply, path, wrote, clip))
             return out
         },
         .Paste => {

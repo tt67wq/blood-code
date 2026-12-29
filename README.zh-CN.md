@@ -110,7 +110,7 @@ blood-code --model <name> ...      # 覆盖本次运行的模型（不写回 set
 | `/context`、`/context --source [关键词]` | 查看上下文占用，或只读查看当前摘要覆盖的最近 8 条原文片段。可按关键词精确匹配，区分大小写。不会发给模型或回填对话。 |
 | `/effort [level]` | 查看/切换当前模型的推理力度 |
 | `/skills [name]` | 列出 skills；带名启用注入 |
-| `/copy` | 复制最后一条 assistant 回复到系统剪贴板（pbcopy/xclip） |
+| `/copy` | 把最后一条 assistant 回复写到临时 `.md` 文件，并把文件路径复制到系统剪贴板（pbcopy/xclip） |
 | `/paste` | 取剪贴板图片挂到下条消息 |
 | `/image <path>`（别名 `/img`） | 按路径挂图到下条消息 |
 | `/compact` | 立即压缩上下文 |

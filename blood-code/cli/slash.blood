@@ -102,7 +102,7 @@ pub fn help_lines() -> Vec<str> {
     out.push(help_line("/expand <block id|keyword>", "expand original frames from a summary block or keyword"))
     out.push(help_line("/effort [level]", "choose the reasoning effort for the current model"))
     out.push(help_line("/skills", "list available skills"))
-    out.push(help_line("/copy", "copy the last assistant response"))
+    out.push(help_line("/copy", "write the last reply to a temp .md file and copy its path"))
     out.push(help_line("/paste", "attach a clipboard image to the next message"))
     out.push(help_line("/image <path>", "attach an image by path"))
     out.push(help_line("/compact", "summarize context into a fresh window"))
