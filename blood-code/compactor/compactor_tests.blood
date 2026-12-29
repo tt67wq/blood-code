@@ -117,7 +117,7 @@ test "summarize_prompt asks in Chinese and carries every message" {
         tool_result("c1", "修好了"),
     ]
     let p = summarize_prompt(messages[..])
-    assert p.contains("请把以下对话压缩成要点摘要")
+    assert p.contains("结构化摘要")
     assert p.contains("帮我修个 bug")
     assert p.contains("[{\"id\":\"c1\"}]")
     assert p.contains("修好了")
@@ -242,4 +242,51 @@ test "t43: image messages estimate a flat 1000 tokens per image on top of text" 
     // 长文本仍按 chars/4 计，图片是加项不是替换
     let long = [gateway.ChatMessage { role: "user", content: repeat_a(4000), images: imgs }]
     assert estimate_tokens(long[..]) == 2000
+}
+
+// ---- 压缩升级 A：结构化摘要模板 + 长度上限 + 首条 user 固定保留 ----
+
+test "summarize_prompt A: structured template names all five sections and caps length" {
+    let messages = [
+        msg("user", "帮我修个 bug"),
+        assistant_calls("[{\"id\":\"c1\"}]"),
+        tool_result("c1", "修好了"),
+    ]
+    let p = summarize_prompt(messages[..])
+    // 五个结构化小节，各带一行说明
+    assert p.contains("## 任务目标")
+    assert p.contains("## 已定决策")
+    assert p.contains("## 关键事实与路径")
+    assert p.contains("## 未完成事项")
+    assert p.contains("## 关键错误与修复")
+    // 长度上限（参考摘要中位数 ~185 token，给到约 300 token ≈ 1200 字）
+    assert p.contains("1200")
+    // 保留精确标识符与路径
+    assert p.contains("保留精确的标识符") || p.contains("标识符")
+    // 消息照旧全量带上
+    assert p.contains("帮我修个 bug")
+    assert p.contains("修好了")
+}
+
+test "compact_plan A: first user message is excluded from summarize_prompt prefix" {
+    // plan.keep_from/through 不变；engine 喂摘要的 prefix 从首条 user 之后开始
+    let long = std.text.repeat("这是一段很长的历史消息内容用来把预算撑爆，", 40)
+    let messages = Vec.new<gateway.ChatMessage>()
+    messages.push(gateway.ChatMessage { role: "system", content: "sys" })
+    messages.push(gateway.ChatMessage { role: "user", content: "第一条：代号紫罗兰" })
+    messages.push(gateway.ChatMessage { role: "user", content: long.clone() })
+    messages.push(gateway.ChatMessage { role: "assistant", content: long.clone() })
+    messages.push(gateway.ChatMessage { role: "user", content: "最新问题" })
+    let p = compactor.plan(messages.view_of(), 200)
+    let s = compactor.summarize_start(messages.view_of(), p)
+    assert s == 2
+}
+
+test "summarize_start A: no leading user message keeps index 1" {
+    let messages = Vec.new<gateway.ChatMessage>()
+    messages.push(gateway.ChatMessage { role: "system", content: "sys" })
+    messages.push(gateway.ChatMessage { role: "assistant", content: "a" })
+    messages.push(gateway.ChatMessage { role: "assistant", content: "b" })
+    let p = compactor.plan(messages.view_of(), 200)
+    assert compactor.summarize_start(messages.view_of(), p) == 1
 }
