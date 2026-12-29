@@ -1231,6 +1231,19 @@ pub fn prefill_lines(history: [HistMsg], th: Theme) -> Vec<Line> {
     return prefill_lines_cols(history, th, 0)
 }
 
+/// T-79: 首绘启动块：banner 两行 + resume prefill，全部使用传入主题。
+/// raw 路径在 probe 决定 ctx.theme 之后调用；cooked 无 probe 用启动选择主题。
+pub fn startup_lines(session_id: str, history: [HistMsg], th: Theme, cols: u64) -> Vec<Line> {
+    let out = Vec.new<Line>()
+    out.push(Line { text: "${th.dim}blood-code · session ${session_id}${th.reset}\n", err: false })
+    out.push(Line { text: "${th.dim}Enter 发送 · /help 查看命令 · q 退出${th.reset}\n", err: false })
+    let prefill = prefill_lines_cols(history, th, cols)
+    for l in prefill.view_of() {
+        out.push(Line { text: l.text.clone(), err: l.err, user: l.user, table: l.table })
+    }
+    return out
+}
+
 pub fn prefill_lines_cols(history: [HistMsg], th: Theme, cols: u64) -> Vec<Line> {
     let out = Vec.new<Line>()
     // T-64: 可见 user 消息按历史顺序编号 1..k（summary/空不占号）

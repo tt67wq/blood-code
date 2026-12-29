@@ -1773,3 +1773,41 @@ test "vt t77: strip_osc11_reply removes color-scheme replies and keeps user byte
     let kept2 = strip_osc11_reply(half.view_of())
     assert (kept2.to_str() ?? "") == "x\u{1b}[?997;2"
 }
+
+
+// ---- T-79: 首绘启动块（banner + prefill）主题与顺序 ----
+
+test "vt t79: startup_lines emits banner then prefill with passed theme" {
+    let l = Theme.light()
+    let d = Theme.dark()
+    let fresh = startup_lines("sid-fresh", [], l, 80)
+    assert fresh.len() == 2
+    assert fresh[0].text == "${l.dim}blood-code · session sid-fresh${l.reset}\n"
+    assert fresh[1].text == "${l.dim}Enter 发送 · /help 查看命令 · q 退出${l.reset}\n"
+    let hist = [
+        HistMsg { role: "user", content: "问" },
+        HistMsg { role: "assistant", content: "答 `code` 完" },
+    ]
+    let lines = startup_lines("sid-resume", hist, l, 80)
+    assert lines.len() == 4
+    assert lines[0].text.starts_with("${l.dim}")
+    assert lines[1].text.contains("Enter 发送")
+    assert lines[2].user == 1
+    assert lines[2].text == user_line("问", 1, l)
+    assert lines[3].text.contains(l.s_md)
+    assert lines[3].text.contains("${l.code}code${l.reset}")
+    assert !lines[3].text.contains("${d.code}code")
+}
+
+test "vt t79: 997;2n probe reply resolves light prefill (not just prompt)" {
+    let scheme = parse_color_scheme_reply("\u{1b}[?997;2n")
+    let decided = probe_light_from_replies(scheme, parse_osc11_reply(""))
+    assert decided is .Some(true)
+    let th = if decided is .Some(true) { Theme.light() } else { Theme.dark() }
+    let hist = [HistMsg { role: "assistant", content: "用 `code` 跑\n" }]
+    let lines = startup_lines("sid-light", hist, th, 80)
+    assert lines.len() == 3
+    assert lines[0].text.starts_with("${Theme.light().dim}")
+    assert lines[2].text.contains("${Theme.light().code}code${Theme.light().reset}")
+    assert !lines[2].text.contains("${Theme.dark().code}code")
+}
