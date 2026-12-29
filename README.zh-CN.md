@@ -101,7 +101,7 @@ blood-code --effort <level> ...     # 任意模式可加；level 须在模型 re
 | `/clear` | 清屏 |
 | `/new` | 新建会话 |
 | `/reset` | 清空当前会话上下文（messages 只留 system；日志不删） |
-| `/resume [number\|id]` | 列当前路径的会话编号列表，输编号/id 进程内切换；带参直切 |
+| `/resume [number\|id]`、`/resume --find <关键词>` | 列出当前目录的会话，或用编号、ID 直接切换。`--find` 搜索标题和首问前 60 个字符，按时间从新到旧列出最多 20 条匹配，输入编号或 ID 切换。 |
 | `/status` | 显示运行配置与会话 ID |
 | `/effort [level]` | 查看/切换当前模型的推理力度 |
 | `/skills [name]` | 列出 skills；带名启用注入 |

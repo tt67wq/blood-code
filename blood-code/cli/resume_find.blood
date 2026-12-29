@@ -1,0 +1,24 @@
+namespace cli
+
+/// Only a standalone --find starts a search. Keep spaces inside the keyword.
+fn resume_find_query(arg: str) -> Option<str> {
+    let end = arg.find_byte_from(0, { b => b == ' ' || b == '\t' }) ?? arg.len()
+    if arg[0..end] != "--find" { return .None }
+    return .Some(std.text.lower(arg[end..].trim()))
+}
+
+/// Load each candidate once. For a search, project just the matching field
+/// onto the menu row so a title cannot hide a match in the first question.
+fn resume_menu_row(home: str, header: SessionInfo, query: Option<str>) -> Option<SessionInfo> needs { std.sys.Fs } {
+    let row = header.clone()
+    load_labels(home, mut row)
+    let .Some(q) = query else { return .Some(row) }
+    let matched = if std.text.lower(row.title).contains(q) {
+        row.title
+    } else if std.text.lower(row.preview).contains(q) {
+        row.preview
+    } else { return .None }
+    let hit = header.clone()
+    hit.preview = vt.sanitize_title(matched)
+    return .Some(hit)
+}

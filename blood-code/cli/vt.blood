@@ -1234,13 +1234,27 @@ pub fn dispatch_slash(s: Slash, mut t: Turn, mut messages: Vec<gateway.ChatMessa
             if s.name == "resume" {
                 // T-49: 列当前路径会话供选择；/resume <n|id> 直切。
                 let cwd = std.sys.Env.var("PWD") ?? ""
-                let cands = Vec.new<SessionInfo>()
-                for e in sessions_in_workspace(t.home, cwd)?.view_of() {
-                    if e.id == t.id { continue }
-                    cands.push(e.clone())
+                let payload = s.payload.trim()
+                let query = resume_find_query(payload)
+                if query is .Some(q) && q.is_empty() {
+                    ctx.resume_pick = .None
+                    out.line("usage: /resume --find <keyword>")
+                    return out
                 }
-                let n = std.num.min(cands.len(), 20u64)
-                let arg = s.payload.trim()
+                let arg = if query is .None { payload } else { "" }
+                let limit = 20u64
+                let cands = Vec.new<SessionInfo>()
+                for h in sessions_in_workspace(t.home, cwd, false)?.view_of() {
+                    if h.id == t.id { continue }
+                    if !arg.is_empty() {
+                        cands.push(h.clone())
+                        continue
+                    }
+                    let .Some(row) = resume_menu_row(t.home, h, query) else { continue }
+                    cands.push(row)
+                    if cands.len() == limit { break }
+                }
+                let n = std.num.min(cands.len(), limit)
                 if !arg.is_empty() {
                     let ids = Vec.new<str>()
                     for i in 0..n { ids.push(cands[i].id.clone()) }
@@ -1253,7 +1267,7 @@ pub fn dispatch_slash(s: Slash, mut t: Turn, mut messages: Vec<gateway.ChatMessa
                 }
                 if n == 0 {
                     ctx.resume_pick = .None
-                    out.line("no sessions in this path")
+                    out.line(if query is .None { "no sessions in this path" } else { "no matching sessions in this path" })
                     return out
                 }
                 let pick = Vec.new<str>()

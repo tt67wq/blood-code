@@ -1,0 +1,99 @@
+namespace cli
+
+test "resume find: title and first question in this workspace feed the same numbered picker" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+        provide { std.sim.SimDisk(), std.sys.SimFs, std.sim.SimClockStore(), std.sim.SimClock, std.sys.Stdio.Capture, std.sys.Env.Fixed(std.sys.EnvMap.from([("PWD", "/ws")])?) } {
+            let t = slash_turn_for(resume_dir("/home", "active"), "active", "fake")?
+            t.log.append_user(1, "API 排查")?
+            let _ = record_turn(t.home, "other", "/else", "API 排查", "a")?
+            let noise = open_log(t.home, "noise", "/ws")?
+            noise.append_title("API 排查")?
+            noise.append_title("已改名")?
+            noise.append_user(1, "无关")?
+            noise.append_assistant(1, "API 排查")?
+            noise.append_user(2, "API 排查")?
+            let a = open_log(t.home, "a", "/ws")?
+            a.append_user(1, "请做 API 排查")?
+            a.append_title("其他标题")?
+            let b = open_log(t.home, "b", "/ws")?
+            b.append_user(1, "第一问")?
+            b.append_title("跟进 Api 排查")?
+            let messages = slash_messages()
+            let ctx = VtContext {}
+            let out = dispatch_slash(slash_req("/resume --find\t  api 排查  "), mut t, mut messages, 128_000, mut ctx)?
+            assert out.lines.len() == 3
+            assert out.lines[0].text.starts_with("  1  b ") && out.lines[0].text.contains("跟进 Api 排查")
+            assert out.lines[1].text.starts_with("  2  a ") && out.lines[1].text.contains("请做 API 排查")
+            assert out.lines[2].text.contains("enter a number or id to resume")
+            assert t.id == "active" && messages.len() == 1
+            let next = submit_slash_or_text("2", mut t, mut messages, 128_000, true, mut ctx)?
+            assert next is .Handled && ctx.resume_pick is .None
+            assert t.id == "a" && messages[1].content == "请做 API 排查"
+        }
+    }
+}
+
+test "resume find: filter before numbering the 20 most recent matches" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+        provide { std.sim.SimDisk(), std.sys.SimFs, std.sim.SimClockStore(), std.sim.SimClock, std.sys.Stdio.Null, std.sys.Env.Fixed(std.sys.EnvMap.from([("PWD", "/ws")])?) } {
+            let t = slash_turn_for(resume_dir("/home", "active"), "active", "fake")?
+            // SimFs mtime ties sort by descending id: 20 newer misses, then 21 hits.
+            for i in 10..31 {
+                let _ = record_turn(t.home, "a${i}", "/ws", "needle", "a")?
+            }
+            for i in 10..30 {
+                let _ = record_turn(t.home, "z${i}", "/ws", "other", "a")?
+            }
+            let messages = slash_messages()
+            let ctx = VtContext {}
+            let out = dispatch_slash(slash_req("/resume --find needle"), mut t, mut messages, 128_000, mut ctx)?
+            assert out.lines.len() == 21
+            assert out.lines[0].text.starts_with("  1  a30 ")
+            assert out.lines[19].text.starts_with("  20  a11 ")
+            let .Some(ids) = ctx.resume_pick else { fail NotFound {} }
+            assert ids.len() == 20 && ids[0] == "a30" && ids[19] == "a11"
+            let next = submit_slash_or_text("a30", mut t, mut messages, 128_000, true, mut ctx)?
+            assert next is .Handled && t.id == "a30" && ctx.resume_pick is .None
+        }
+    }
+}
+
+test "resume find: empty queries and no matches clear pending picks, similar prefixes remain exact ids" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+        provide { std.sim.SimDisk(), std.sys.SimFs, std.sim.SimClockStore(), std.sim.SimClock, std.sys.Stdio.Null, std.sys.Env.Fixed(std.sys.EnvMap.from([("PWD", "/ws")])?) } {
+            let t = slash_turn_for(resume_dir("/home", "active"), "active", "fake")?
+            let _ = record_turn(t.home, "--finder", "/ws", "hello", "a")?
+            let messages = slash_messages()
+            let ctx = VtContext {}
+            let _ = dispatch_slash(slash_req("/resume"), mut t, mut messages, 128_000, mut ctx)?
+            assert ctx.resume_pick is .Some(_)
+            let empty = dispatch_slash(slash_req("/resume --find  \t"), mut t, mut messages, 128_000, mut ctx)?
+            assert slash_text(empty) == "usage: /resume --find <keyword>\n"
+            assert ctx.resume_pick is .None
+            let _ = dispatch_slash(slash_req("/resume --find hell"), mut t, mut messages, 128_000, mut ctx)?
+            assert ctx.resume_pick is .Some(_) && t.id == "active"
+            let miss = dispatch_slash(slash_req("/resume --find finder"), mut t, mut messages, 128_000, mut ctx)?
+            assert slash_text(miss) == "no matching sessions in this path\n"
+            assert ctx.resume_pick is .None && t.id == "active"
+            let exact = dispatch_slash(slash_req("/resume --finder"), mut t, mut messages, 128_000, mut ctx)?
+            assert slash_text(exact).contains("resumed --finder")
+        }
+    }
+}
+
+test "resume find: match the shared preview and keep search labels on one line" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+        provide { std.sim.SimDisk(), std.sys.SimFs, std.sim.SimClockStore(), std.sim.SimClock, std.sys.Stdio.Null, std.sys.Env.Fixed(std.sys.EnvMap.from([("PWD", "/ws")])?) } {
+            let t = slash_turn_for(resume_dir("/home", "active"), "active", "fake")?
+            let log = open_log(t.home, "saved", "/ws")?
+            log.append_user(1, "${std.text.repeat("问", 60)}suffix")?
+            log.append_title("Title\n续名\x1b")?
+            let messages = slash_messages()
+            let ctx = VtContext {}
+            let found = dispatch_slash(slash_req("/resume --find title"), mut t, mut messages, 128_000, mut ctx)?
+            assert found.lines[0].text.ends_with("  Title续名\n")
+            let missed = dispatch_slash(slash_req("/resume --find suffix"), mut t, mut messages, 128_000, mut ctx)?
+            assert ctx.resume_pick is .None && missed.lines.len() == 1
+        }
+    }
+}

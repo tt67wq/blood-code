@@ -92,7 +92,7 @@ pub fn help_lines() -> Vec<str> {
     out.push(help_line("/clear", "start a fresh conversation while keeping managed processes"))
     out.push(help_line("/new", "start a fresh session"))
     out.push(help_line("/reset", "reset the current session context"))
-    out.push(help_line("/resume [number|id]", "resume a saved session"))
+    out.push(help_line("/resume [number|id]", "resume a saved session or search with --find <keyword>"))
     out.push(help_line("/status", "show runtime configuration and the session ID"))
     out.push(help_line("/context", "show context usage breakdown (system / summary / recent / tool)"))
     out.push(help_line("/effort [level]", "choose the reasoning effort for the current model"))

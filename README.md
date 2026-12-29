@@ -101,7 +101,7 @@ During a turn, ESC / Ctrl+C only interrupt that turn and return to the prompt; t
 | `/clear` | Clear the screen |
 | `/new` | Start a new session |
 | `/reset` | Clear the current conversation context (only the system message remains; the log is kept) |
-| `/resume [number\|id]` | List sessions for the current directory numbered, switch in-process by number/id; switch directly with an argument |
+| `/resume [number\|id]`, `/resume --find <keyword>` | List sessions in the current directory or switch directly by number or ID. Search titles and the first 60 characters of the first user message, then choose from the 20 most recent matches. |
 | `/status` | Show current configuration and session ID |
 | `/effort [level]` | Show or switch the reasoning effort for the current model |
 | `/skills [name]` | List skills; pass a name to activate and inject it |
