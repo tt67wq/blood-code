@@ -54,7 +54,18 @@ blood-code/            # 仓库根：PLAN.md fixtures/ Makefile bin/(gitignore)
 ## 7. 里程碑台账
 
 M0–M5 + T-16..T-87 全部完成（详情见 git log 与 .agents/tasks/）；当前 639 测试绿，blood 0.0.26。
-**PLAN 无未完成项**（2026-12-29）。已完成项见 §8 留档。
+已完成项见 §8 留档。
+
+### 未完成
+
+- [ ] **支持 `--model <name>` 参数**（S，低风险，2026-12-29 新增）：现在模型只能来自 settings.json 的
+  `models.<provider>`，命令行只有 `--resume/--list/--slim/--effort`，`--model` 会被当 unknown flag 拒。
+  需求：`--model <name>` 任意位置可给（ask/resume/vt，同 `--effort`），覆盖本次进程的 `settings.model`；
+  重复/缺值 → BadArgs；校验模型存在（provider 的 `model_metadata` 有该模型）并联动 `--effort`（efforts 表按覆盖后的模型取）
+  与 `context_window`；`/status` 显示新模型；不写回 settings.json、不改 `prompt_suggestions.model`。
+  落点：`cli/resume.blood`（parse_args/parse_mode/check_effort）、`cli/main.blood`（dispatch/usage）、
+  `config/main.blood`（load 接受覆盖或 load 后按新模型重算 efforts/context_window）；测试：解析/覆盖生效/非法模型报错/
+  --effort 跟随/settings 不变。
 
 ## 8. 速查与活页
 
