@@ -106,6 +106,7 @@ In raw mode you can edit a draft while the model is responding or a tool is runn
 | `/reset` | Clear the current conversation context (only the system message remains; the log is kept) |
 | `/resume [number\|id]` | List sessions for the current directory numbered, switch in-process by number/id; switch directly with an argument |
 | `/status` | Show current configuration and session ID |
+| `/context`, `/context --source [keyword]` | Show context usage or inspect up to eight recent log excerpts covered by the active summary. Optional literal search is case-sensitive. No messages are sent or restored. |
 | `/effort [level]` | Show or switch the reasoning effort for the current model |
 | `/skills [name]` | List skills; pass a name to activate and inject it |
 | `/copy` | Copy the last assistant reply to the system clipboard (pbcopy/xclip) |

@@ -1084,6 +1084,10 @@ pub fn dispatch_slash(s: Slash, mut t: Turn, mut messages: Vec<gateway.ChatMessa
                 return out
             }
             if s.name == "context" {
+                if after_slash_word(s.payload, "--source") is .Some(keyword) {
+                    for line in context_sources(t, messages.view_of(), keyword.trim()).view_of() { out.line(line) }
+                    return out
+                }
                 let window = if t.settings.context_window == 0 { budget } else { t.settings.context_window }
                 for line in context_lines(messages.view_of(), budget, window).view_of() {
                     out.line(line)

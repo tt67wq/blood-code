@@ -127,7 +127,7 @@ test "slash help_lines lists fx commands in fx order with padded columns" {
         "reset the current session context",
         "resume a saved session",
         "show runtime configuration and the session ID",
-        "show context usage breakdown (system / summary / recent / tool)",
+        "show context usage or inspect summary sources with --source [keyword]",
         "choose the reasoning effort for the current model",
         "list available skills",
         "copy the last assistant response",
