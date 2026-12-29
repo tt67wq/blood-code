@@ -58,14 +58,14 @@ M0–M5 + T-16..T-90 全部完成（详情见 git log 与 .agents/tasks/）；�
 
 ### 未完成
 
-- [ ] **`/copy` 改为写入临时 md 文件**（S，低风险，2026-12-29 新增）：现在 `/copy`（`cli/vt.blood` `.Copy` 分支）
+- [ ] **`/copy` 改为写入临时 md 文件（路径进剪贴板）**（S，低风险，2026-12-29 新增）：现在 `/copy`（`cli/vt.blood` `.Copy` 分支）
   把 `ctx.last_reply` 经 `copy_to_clipboard`（macOS `pbcopy` / Linux `xclip`）写进系统剪贴板，提示
   `Copied to clipboard.` / `Failed to copy to clipboard.` / `No assistant reply to copy.`（`copy_result_line`）。
-  需求：`/copy` 不再用剪贴板，把最后一条 assistant 回复（`ctx.last_reply`）写到一个临时 `.md` 文件（如
-  `${TMPDIR}/blood-code-reply-<id>.md` 或固定 `$TMPDIR/blood-code-last-reply.md`——契约定死路径规则与覆盖/唯一策略），
-  输出该文件路径（如 `Copied to <path>`）；无回复仍 `No assistant reply to copy.`；写失败给出失败提示不崩溃。
-  落点：`cli/vt.blood`（`.Copy` 分支、`copy_to_clipboard`/`copy_result_line`）、`cli/slash.blood`（help 文案 `/copy`）、
-  README 快捷键/命令说明；测试：写入内容 == last_reply、路径输出、无回复/写失败分支、不再调用 pbcopy/xclip。
+  需求：`/copy` 不再把正文写剪贴板，改为把最后一条 assistant 回复（`ctx.last_reply`）写入临时 `.md` 文件
+  （`${TMPDIR or /tmp}/blood-code-copy-<session id>.md`，覆盖写），再把该**文件路径**经 `copy_to_clipboard` 写进剪贴板；
+  输出含路径的提示（如 `Copied to <path>` + 剪贴板成败）；无回复仍 `No assistant reply to copy.`；写失败给出失败提示不崩溃。
+  落点：`cli/vt.blood`（`.Copy` 分支、`copy_result_line`、路径/写文件 helper）、`cli/slash.blood`（help 文案 `/copy`）、
+  README 命令表；测试：写文件内容 == last_reply、路径输出、剪贴板收到路径、无回复/写失败分支、覆盖写。
 
 来自 PR 巡检（T-89，表在 `.agents/tasks/T-89/triage.md`；**高/中价值**候选；低价值/不收见该文档）——未合并，待排期：
 
