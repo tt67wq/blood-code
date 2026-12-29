@@ -50,12 +50,14 @@ test "session contract: resume sends the compacted tool turn and attached follow
         assert body == gateway.request_body("m", working.view_of())?
         assert t.turn == 5 && ctx.title == "构建配置"
         let wire = std.json.decode<std.json.Value>(body)?.get("messages")?
-        assert wire.len() == 8
-        assert (wire.at(1)?.get("content")?.as_str() ?? "") == compactor.summary_message(summary).content
-        assert wire.at(3)?.get("content")?.is_null()
-        assert (wire.at(3)?.get("tool_calls")?.at(0)?.get("id")?.as_str() ?? "") == "call_cfg"
-        assert (wire.at(4)?.get("tool_call_id")?.as_str() ?? "") == "call_cfg"
-        let parts = wire.at(6)?.get("content")?
+        // system, pinned first user, summary, retained turns
+        assert wire.len() == 9
+        assert (wire.at(1)?.get("content")?.as_str() ?? "") == "检查构建"
+        assert (wire.at(2)?.get("content")?.as_str() ?? "") == compactor.summary_message(summary).content
+        assert wire.at(4)?.get("content")?.is_null()
+        assert (wire.at(4)?.get("tool_calls")?.at(0)?.get("id")?.as_str() ?? "") == "call_cfg"
+        assert (wire.at(5)?.get("tool_call_id")?.as_str() ?? "") == "call_cfg"
+        let parts = wire.at(7)?.get("content")?
         assert (parts.at(0)?.get("text")?.as_str() ?? "") == "核对截图"
         assert (parts.at(1)?.get("image_url")?.get("url")?.as_str() ?? "") == "data:image/png;base64,iVBORw0KGgo="
 
@@ -63,7 +65,7 @@ test "session contract: resume sends the compacted tool turn and attached follow
         let next = prepare_resume(first.id, ["继续"])?
         assert next.turn == t.turn && next.title == ctx.title
         assert gateway.request_body("m", next.history.view_of())? == gateway.request_body("m", working.view_of()[1..working.len()])?
-        assert next.history[5].images[0] == "${t.dir}/images/1.png"
+        assert next.history[6].images[0] == "${t.dir}/images/1.png"
         let saved = session.replay(path)?
         assert saved[frames.len()].covers_through_seq == prefix_end
         assert saved[image_seq - 1].images[0] == "images/1.png"
