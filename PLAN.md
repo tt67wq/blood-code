@@ -143,7 +143,7 @@ bug（closed）：ISSUE-2 resume 回放历史时 Markdown 渲染丢失（T-45 �
       ④ session slim 联动：CAS 为全局共享目录，slim 新会话不复制 blob 文件，保留引用即可；不自动删源、也不自动 GC 未引用 blob（GC 留到需要时，红线=日志只追加、派生物可重建）。
       测试点：超阈值 tool_result 落 blob 且消息为预览+路径；同内容两会话只产生一个 blob 文件（去重）；阈值以下不落 blob；发请求与 resume 替换结果完全一致；缺失 blob 回退原文；中文截断不破 UTF-8；旧日志/无 blob 会话正常 resume。
 - [ ] C（P0，中）摘要块化 + 多代折叠：session checkpoint 扩成摘要块列表（或新增块帧；保留 `covered_seq` 语义，兼容旧会话；`session/main.blood:114`、`cli/engine.blood:380-430`）；每次只折叠新增区间，旧块不重写；system+旧块构成稳定前缀（prompt cache 更友好）；块过多/过大时把最旧几块折成高层块
-- [ ] D（P1，小到中）可恢复 + 可观测：块头带 `id + 覆盖 seq 区间`；`/expand <块id|关键词>` 从 `~/.blood-code/sessions/v2/<id>/log.jsonl` 取原始帧、按 token 上限截断后重注入（单次上限 + 块数上限防膨胀）；`/context`（或并入 `/status`）显示 system / 各摘要块 / 最近原文 / 工具结果占用；模型可直接 codemode `grep_files`/`run_command` 搜日志，不加新工具协议
+- [~] D（P1，小到中）可恢复 + 可观测：块头带 `id + 覆盖 seq 区间`；`/expand <块id|关键词>` 从 `~/.blood-code/sessions/v2/<id>/log.jsonl` 取原始帧、按 token 上限截断后重注入（单次上限 + 块数上限防膨胀）；`/context`（或并入 `/status`）显示 system / 各摘要块 / 最近原文 / 工具结果占用；模型可直接 codemode `grep_files`/`run_command` 搜日志，不加新工具协议。**已落 `/context`**（cli/vt.blood `context_breakdown`/`context_lines`，`cli/slash.blood` 加 `/context` 命令/帮助/补全；tests：cli/slash_tests 与 cli/vt_tests）；`/expand` 与块头 id/seq 仍待做（依赖 C 的块化）
 - 不搬（记录）：MITM 代理与 20+ 客户端适配、SQLite/MySQL 会话仓储、四个顶层工具（破坏 codemode 唯一工具）、模型主动 nudge 压缩（先不做）、多代 LSM 全量实现（先块化后按需高层折叠）；MIT 代码若照抄需评估署名条款
 
 VT 外观升级（外貌协会全量；T-56..T-60 全部完成）：

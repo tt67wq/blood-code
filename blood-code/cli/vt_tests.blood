@@ -472,6 +472,52 @@ test "vt t27b slash: /status reports session id, model, provider, effort and con
     }
 }
 
+test "vt d slash: /context reports system, summary, recent, tool and images breakdown" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+        provide { std.sys.Stdio.Capture } {
+            let td = std.r#test.TempDir.with_prefix("tctxs")?
+            defer td.close()?
+            let dir = td.join("s1")?
+            let t0 = slash_turn_for(dir, "sid-context-7", "dewu/context-model")?
+            let settings = config.Settings { provider: "magpie", base_url: "http://127.0.0.1:1/v1", model: "dewu/context-model", context_window: 128_000 }
+            let t = Turn { msg: "", settings: settings, home: t0.home, id: t0.id, dir: t0.dir, log: t0.log }
+            let messages = slash_messages()           // system "sys": 3 chars -> 0 tokens
+            messages.push(gateway.ChatMessage { role: "user", content: std.text.repeat("a", 40) })                 // recent 10
+            messages.push(gateway.ChatMessage { role: "user", content: "[conversation summary]\n${std.text.repeat("b", 40)}" }) // summary (prefix 23 + 40 = 63 -> 15)
+            messages.push(gateway.ChatMessage { role: "assistant", content: std.text.repeat("c", 20) })             // recent +5
+            messages.push(gateway.ChatMessage { role: "tool", content: std.text.repeat("d", 80), tool_call_id: "c1" }) // tool 20
+            messages.push(gateway.ChatMessage { role: "user", content: "look", images: ["/tmp/x.png"] })  // recent 1 + image 1000
+            let next = submit_slash_or_text("/context", mut t, mut messages, 128_000, false, mut VtContext {})?
+            assert next is .Handled
+            let out = std.sys.Stdio.Capture.stdout_text()?
+            // system 0 + summary 15 + recent (10 + 5 + 1 + 1000 image) + tool 20 = 1051
+            assert out.contains("context: 1051 used / 128000 window / 128000 budget tokens")
+            assert out.contains("breakdown: system 0 / summary 15 (1) / recent 1016 / tool 20 (1) / images 1000")
+            assert out.contains("messages: 6")
+        }
+    }
+}
+
+test "vt d: context_breakdown sums to estimate_tokens and images is a subset not an addend" {
+    let m = Vec.new<gateway.ChatMessage>()
+    m.push(gateway.ChatMessage { role: "system", content: std.text.repeat("x", 400) })              // 100
+    m.push(gateway.ChatMessage { role: "user", content: "[conversation summary]\n${std.text.repeat("y", 200)}" }) // 23+200=223 -> 55
+    m.push(gateway.ChatMessage { role: "user", content: std.text.repeat("z", 40), images: ["a.png", "b.png"] })   // 10 + 2000
+    m.push(gateway.ChatMessage { role: "assistant", content: std.text.repeat("w", 80) })            // 20
+    m.push(gateway.ChatMessage { role: "tool", content: std.text.repeat("t", 160), tool_call_id: "i" }) // 40
+    let b = cli.context_breakdown(m.view_of())
+    assert b.system == 100
+    assert b.summary == 55
+    assert b.summaries_n == 1
+    assert b.recent == 20 + 2010
+    assert b.tool_results == 40
+    assert b.tool_n == 1
+    assert b.images == 2000
+    assert b.messages_n == 5
+    // 分类互斥且合计等于 compactor 的估算（不重复计 images）
+    assert b.system + b.summary + b.recent + b.tool_results == compactor.estimate_tokens(m.view_of())
+}
+
 test "vt t27b slash: unknown /zzz prints unknown and never reaches engine; plain text routes to engine" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
         provide { std.sys.Stdio.Capture } {
