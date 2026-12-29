@@ -128,6 +128,8 @@ bug（closed）：ISSUE-2 resume 回放历史时 Markdown 渲染丢失（T-45 �
       测试点：有 checkpoint 的会话 slim 后源字节 < 新字节、源不变且可 resume、副本 `history_from` 与源等价（含工具轮/多代 checkpoint 只取最新）、resume 续聊 turn 号接续；无 checkpoint 拒绝且零残留；被保留图片复制、未引用图片不复制；坏日志/缺失摘要/缺失图片拒绝不发布；`--list` 含新 id；源 `--resume` 不受影响。
       非目标：不自动删源（节省 SSD 再配合 JSONL 治理/手动删旧）；不替代压缩策略（A-D 仍是压缩本身升级）。
 
+- [ ] 清理冗余 `--tui` flag（小，待排期，未派发）：VT 纯终端已是唯一交互模式，无参 `blood-code` 和 `--resume <id>`（不带消息）本来就进 VT 交互，`--tui` 只是历史别名。① `cli/resume.blood` parse_mode 删 `--tui` 分支（按 unknown flag 拒绝）；② `cli/main.blood` usage 文案删 `--tui`；③ Makefile `tui` 目标去掉命令里的 `--tui`（目标名可留）；④ `cli/vt_tests.blood` 的 `--tui` 解析断言改为拒绝（或删冗余用例）；⑤ 中英文 README 用法删 `blood-code --tui` / `--tui --resume <id>` 两行，`--resume <id>` 注释写清“续会话进 VT 交互（预填历史）”。行为不变（无参仍交互）；旧脚本带 `--tui` 会报 unknown flag（个人自用可接受）。
+
 上下文压缩升级（借鉴 billion-context 机制；待排期，未派发；不改 80% 触发与 40% 保留口径 ≈ 51K ≈ 其 ~50K 工作区）：
 - [x] A（P0，小）摘要质量：`summarize_prompt` 结构化模板（任务目标/已定决策/关键事实与路径/未完成事项/关键错误与修复；保留精确标识符与路径）+ 摘要长度上限（参考其摘要中位数 185 token）；首条 user 消息固定保留不压进摘要。落点 `compactor/main.blood:73,115`、`cli/engine.blood:368`
 - [ ] B（P0，中）大工具结果外置（CCR 思路）：单个 tool 结果 > 12–16KB → 全文写会话 blob 文件，tool 消息只留头部预览 + 文件路径；模型需要细节用已有 `read_file`/`run_command` 读回。日志原始帧保留全文供审计；发请求与 resume 重建走同一截断替换，避免 resume 后重新变大
