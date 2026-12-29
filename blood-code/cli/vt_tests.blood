@@ -1460,12 +1460,13 @@ test "vt path Tab: ghost, slash and skills keep priority" {
         assert vt.Editor.text(ed) == "/skills alpha"
         idx = 0
         ed.line.input.set_text("/c")
-        complete_tab(mut ed, "/home", mut idx, mut origin)
-        assert vt.Editor.text(ed) == "/context"
-        complete_tab(mut ed, "/home", mut idx, mut origin)
-        assert vt.Editor.text(ed) == "/copy"
-        complete_tab(mut ed, "/home", mut idx, mut origin)
-        assert vt.Editor.text(ed) == "/compact"
+        // 由命令本身决定候选顺序与参数空格。此处只验证路径分支不接管轮换。
+        let n = complete_count("/c")
+        assert n >= 2
+        for i in 0..(n + 1) {
+            complete_tab(mut ed, "/home", mut idx, mut origin)
+            assert vt.Editor.text(ed) == complete_command("/c", i)
+        }
         // T-51: 多行消息首行的 / 不进入 slash 分派。
         idx = 0
         ed.line.input.set_text("/help\n看：@a")
