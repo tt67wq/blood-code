@@ -1,0 +1,265 @@
+namespace vt
+
+// ---- T-75: fx 主题解析与选择测试 ----
+
+fn t75_fixture() -> str {
+    return "{\"name\":\"fx-paper-light\",\"type\":\"light\",\"colors\":{\"divider\":\"#d8d2c4\",\"hint\":\"#2b2b28\",\"statusline\":\"#8a8578\",\"tag\":{\"fg\":\"#3454d1\",\"bold\":true},\"subtitle\":{\"fg\":\"#1f3a93\",\"bold\":true},\"system_notice_label\":{\"fg\":\"#6b4fbb\",\"bold\":true},\"system_notice_text\":\"#5a5648\",\"dim\":\"#a09a8a\",\"warning\":\"#b25e09\",\"green\":\"#2e7d32\",\"red\":\"#c62828\",\"diff_added\":\"#2e7d32\",\"diff_removed\":\"#c62828\",\"diff_added_marker\":\"#2e7d32\",\"diff_removed_marker\":\"#c62828\",\"approval_button_active\":{\"fg\":\"#faf7f0\",\"bg\":\"#3454d1\",\"bold\":true},\"approval_button_inactive\":{\"fg\":\"#2b2b28\",\"bg\":\"#e8e2d4\"},\"selected_completion\":{\"fg\":\"#3454d1\",\"bold\":true},\"permission_auto\":\"#8a8578\",\"user_card_marker\":\"#3454d1\",\"user_card_accent\":\"#6b4fbb\",\"inline_code\":\"#9a3412\",\"task_completed\":\"#2e7d32\",\"tool_stdout\":\"#8a8578\",\"tool_stderr\":\"#c62828\",\"link\":\"#3454d1\"},\"syntax\":{\"keyword\":\"#3454d1\",\"string\":\"#2e7d32\",\"number\":\"#9a3412\",\"comment\":\"#a09a8a\",\"function\":\"#6b4fbb\",\"variable\":\"#0e7490\",\"operator\":\"#b25e09\"}}"
+}
+
+test "vt t75: parse_hex_color supports #rgb/#rrggbb/#rrggbbaa and rejects bad input" {
+    let .Some(h3) = parse_hex_color("#abc") else { fail std.NotFound {} }
+    assert h3.rgb.r == 170 && h3.rgb.g == 187 && h3.rgb.b == 204 && h3.alpha == 255
+    let .Some(h6) = parse_hex_color("#9a3412") else { fail std.NotFound {} }
+    assert h6.rgb.r == 154 && h6.rgb.g == 52 && h6.rgb.b == 18 && h6.alpha == 255
+    let .Some(h8) = parse_hex_color("#9a3412ff") else { fail std.NotFound {} }
+    assert h8.rgb.r == 154 && h8.rgb.g == 52 && h8.rgb.b == 18 && h8.alpha == 255
+    let .Some(h8a) = parse_hex_color("#9a341280") else { fail std.NotFound {} }
+    assert h8a.alpha == 128
+    assert parse_hex_color("9a3412") is .None
+    assert parse_hex_color("#12") is .None
+    assert parse_hex_color("#12345") is .None
+    assert parse_hex_color("#gggggg") is .None
+}
+
+test "vt t75: rgb_to_ansi256 matches fx algorithm for fixture colors" {
+    assert rgb_to_ansi256(154, 52, 18) == 94
+    assert rgb_to_ansi256(160, 154, 138) == 246
+    assert rgb_to_ansi256(52, 84, 209) == 62
+    assert rgb_to_ansi256(31, 58, 147) == 24
+    assert rgb_to_ansi256(46, 125, 50) == 238
+    assert rgb_to_ansi256(138, 133, 120) == 244
+    assert rgb_to_ansi256(216, 210, 196) == 188
+    assert rgb_to_ansi256(178, 94, 9) == 130
+    assert rgb_to_ansi256(198, 40, 40) == 160
+    assert rgb_to_ansi256(107, 79, 187) == 61
+    assert rgb_to_ansi256(0, 0, 0) == 16
+    assert rgb_to_ansi256(255, 255, 255) == 231
+}
+
+test "vt t75: truecolor_supported matches fx protocol rules" {
+    assert truecolor_supported(.Some("truecolor"), .Some("Apple_Terminal"))
+    assert truecolor_supported(.Some("24bit"), .None)
+    assert !truecolor_supported(.Some("xterm"), .Some("Apple_Terminal"))
+    assert !truecolor_supported(.None, .Some("Apple_Terminal"))
+    assert truecolor_supported(.None, .Some("ghostty"))
+    assert truecolor_supported(.None, .None)
+}
+
+test "vt t75: valid_theme_name accepts safe names and rejects traversal/long/invalid" {
+    assert valid_theme_name("fx-paper-light")
+    assert valid_theme_name("a.b_c-1")
+    assert valid_theme_name(std.text.repeat("a", 64))
+    assert !valid_theme_name("")
+    assert !valid_theme_name(".")
+    assert !valid_theme_name("..")
+    assert !valid_theme_name("../x")
+    assert !valid_theme_name("a/b")
+    assert !valid_theme_name("has space")
+    assert !valid_theme_name(std.text.repeat("a", 65))
+}
+
+test "vt t75: sibling_name swaps variants and preserves case" {
+    let .Some(s1) = sibling_name("cursor-dark", true) else { fail std.NotFound {} }
+    assert s1 == "cursor-light"
+    let .Some(s2) = sibling_name("cursor-light", false) else { fail std.NotFound {} }
+    assert s2 == "cursor-dark"
+    let .Some(s3) = sibling_name("GitHub_Light", false) else { fail std.NotFound {} }
+    assert s3 == "GitHub_Dark"
+    let .Some(s4) = sibling_name("GitHub_dark", true) else { fail std.NotFound {} }
+    assert s4 == "GitHub_light"
+    assert sibling_name("cursor-dark", false) is .None
+    assert sibling_name("monokai", true) is .None
+    assert sibling_name("-dark", true) is .None
+}
+
+test "vt t75: fx-paper-light fixture parses truecolor with fx mapping" {
+    let .Some(th) = parse_theme_json(t75_fixture(), true) else { fail std.NotFound {} }
+    assert th.light
+    assert th.dim == "\u{1b}[38;2;160;154;138m"
+    assert th.hr == "\u{1b}[38;2;216;210;196m"
+    assert th.accent == "\u{1b}[1;38;2;52;84;209m"
+    assert th.bullet == "\u{1b}[1;38;2;52;84;209m"
+    assert th.prompt == "\u{1b}[1;38;2;52;84;209m❯\u{1b}[0m "
+    assert th.h2 == "\u{1b}[1;38;2;31;58;147m"
+    assert th.h1 == "\u{1b}[1;4;38;2;31;58;147m"
+    assert th.yellow == "\u{1b}[38;2;178;94;9m"
+    assert th.green == "\u{1b}[38;2;46;125;50m"
+    assert th.red == "\u{1b}[38;2;198;40;40m"
+    assert th.link == "\u{1b}[4;38;2;52;84;209m"
+    assert th.s_md == "\u{1b}[38;2;138;133;120mblood-code:\u{1b}[0m "
+    assert th.rail == "\u{1b}[38;2;52;84;209m"
+    assert th.chip == "\u{1b}[1;7;38;2;52;84;209m"
+    assert th.s_you == "\u{1b}[1;38;2;107;79;187myou:\u{1b}[0m "
+    assert th.code == "\u{1b}[38;2;154;52;18m"
+    assert th.hl_comment == "\u{1b}[38;2;160;154;138m"
+    assert th.hl_string == "\u{1b}[38;2;46;125;50m"
+    assert th.hl_number == "\u{1b}[38;2;154;52;18m"
+    assert th.think_preview == "\u{1b}[3;38;2;160;154;138m"
+    assert !th.code.contains("48;")
+    assert !th.code.contains(";1;")
+    assert !th.code.contains(";3;")
+}
+
+test "vt t75: fx-paper-light fixture parses 256 fallback with fx mapping" {
+    let .Some(th) = parse_theme_json(t75_fixture(), false) else { fail std.NotFound {} }
+    assert th.light
+    assert th.dim == "\u{1b}[38;5;246m"
+    assert th.hr == "\u{1b}[38;5;188m"
+    assert th.accent == "\u{1b}[1;38;5;62m"
+    assert th.bullet == "\u{1b}[1;38;5;62m"
+    assert th.prompt == "\u{1b}[1;38;5;62m❯\u{1b}[0m "
+    assert th.h2 == "\u{1b}[1;38;5;24m"
+    assert th.h1 == "\u{1b}[1;4;38;5;24m"
+    assert th.yellow == "\u{1b}[38;5;130m"
+    assert th.green == "\u{1b}[38;5;238m"
+    assert th.red == "\u{1b}[38;5;160m"
+    assert th.link == "\u{1b}[4;38;5;62m"
+    assert th.s_md == "\u{1b}[38;5;244mblood-code:\u{1b}[0m "
+    assert th.rail == "\u{1b}[38;5;62m"
+    assert th.chip == "\u{1b}[1;7;38;5;62m"
+    assert th.s_you == "\u{1b}[1;38;5;61myou:\u{1b}[0m "
+    assert th.code == "\u{1b}[38;5;94m"
+    assert th.hl_comment == "\u{1b}[38;5;246m"
+    assert th.hl_string == "\u{1b}[38;5;238m"
+    assert th.hl_number == "\u{1b}[38;5;94m"
+    assert th.think_preview == "\u{1b}[3;38;5;246m"
+    assert !th.code.contains("48;")
+}
+
+test "vt t75: inline code snapshot for true hex theme truecolor and 256" {
+    let .Some(th) = parse_theme_json(t75_fixture(), true) else { fail std.NotFound {} }
+    let md = MarkdownStream.new(th.clone())
+    let rows = md.feed("`code`\n")
+    assert rows.len() == 1
+    assert rows[0].text == "\u{1b}[38;2;154;52;18mcode\u{1b}[0m\n"
+    assert !rows[0].text.contains("48;")
+    let .Some(th2) = parse_theme_json(t75_fixture(), false) else { fail std.NotFound {} }
+    let md2 = MarkdownStream.new(th2.clone())
+    let rows2 = md2.feed("`code`\n")
+    assert rows2.len() == 1
+    assert rows2[0].text == "\u{1b}[38;5;94mcode\u{1b}[0m\n"
+    assert !rows2[0].text.contains("48;")
+}
+
+test "vt t75: native parser handles type/base/partial/unknown/bad input" {
+    let .Some(light_only) = parse_theme_json("{\"type\":\"light\"}", true) else { fail std.NotFound {} }
+    assert light_only.light
+    assert light_only.code == Theme.light().code
+    assert light_only.dim == Theme.light().dim
+    assert light_only.chip == Theme.light().chip
+    assert light_only.think_preview == Theme.light().think_preview
+    let .Some(dark_default) = parse_theme_json("{}", true) else { fail std.NotFound {} }
+    assert !dark_default.light
+    assert dark_default.code == Theme.dark().code
+    let .Some(partial) = parse_theme_json("{\"type\":\"light\",\"colors\":{\"dim\":\"#abc\"}}", true) else { fail std.NotFound {} }
+    assert partial.dim == "\u{1b}[38;2;170;187;204m"
+    assert partial.code == Theme.light().code
+    let .Some(syn_off) = parse_theme_json("{\"type\":\"light\",\"syntax\":false,\"colors\":{\"unknown\":{\"fg\":\"#102030\",\"bg\":\"#ffffff\"}}}", true) else { fail std.NotFound {} }
+    assert syn_off.code == Theme.light().code
+    let .Some(code_only) = parse_theme_json("{\"colors\":{\"inline_code\":{\"fg\":\"#9a3412\",\"bg\":\"#ffffff\",\"bold\":true,\"italic\":true}}}", true) else { fail std.NotFound {} }
+    assert code_only.code == "\u{1b}[38;2;154;52;18m"
+    assert parse_theme_json("not json", true) is .None
+    assert parse_theme_json("[]", true) is .None
+    assert parse_theme_json("{\"type\":\"neon\"}", true) is .None
+    assert parse_theme_json("{\"type\":123}", true) is .None
+    assert parse_theme_json("{\"name\":\"\"}", true) is .None
+    assert parse_theme_json("{\"colors\":{\"dim\":123}}", true) is .None
+    assert parse_theme_json("{\"colors\":{\"dim\":\"#12345680\"}}", true) is .None
+    assert parse_theme_json("{\"colors\":{\"dim\":\"#12345\"}}", true) is .None
+    assert parse_theme_json("{\"colors\":{\"unknown\":\"not-hex\"}}", true) is .None
+    assert parse_theme_json("{\"syntax\":123}", true) is .None
+}
+
+test "vt t75: named theme load order and failure fallbacks" {
+    provide { std.sim.SimDisk(), std.sys.SimFs } {
+        assert resolve_named_theme("/home", "missing-theme", ResolveMode { light: true, truecolor: true }) is .None
+        assert resolve_named_theme("/home", "../x", ResolveMode { light: true, truecolor: true }) is .None
+        std.sys.Fs.make_dir_all("/home/.blood-code/themes")?
+        std.sys.Fs.make_dir_all("/home/.fx/themes")?
+        std.sys.write_text("/home/.blood-code/themes/my-theme.json", "{\"type\":\"light\",\"colors\":{\"dim\":\"#112233\"}}")?
+        std.sys.write_text("/home/.fx/themes/my-theme.json", "{\"type\":\"light\",\"colors\":{\"dim\":\"#445566\"}}")?
+        let .Some(first) = resolve_named_theme("/home", "my-theme", ResolveMode { light: true, truecolor: true }) else { fail std.NotFound {} }
+        assert first.dim == "\u{1b}[38;2;17;34;51m"
+        std.sys.write_text("/home/.fx/themes/bad-json.json", "{not json")?
+        assert resolve_named_theme("/home", "bad-json", ResolveMode { light: true, truecolor: true }) is .None
+        std.sys.write_text("/home/.fx/themes/bad-type.json", "{\"type\":\"light\",\"colors\":{\"dim\":7}}")?
+        assert resolve_named_theme("/home", "bad-type", ResolveMode { light: true, truecolor: true }) is .None
+    }
+}
+
+test "vt t75: resolve_named_theme swaps sibling by detected light" {
+    provide { std.sim.SimDisk(), std.sys.SimFs } {
+        std.sys.Fs.make_dir_all("/home/.fx/themes")?
+        std.sys.write_text("/home/.fx/themes/xx-dark.json", "{\"type\":\"dark\",\"colors\":{\"dim\":\"#112233\"}}")?
+        std.sys.write_text("/home/.fx/themes/xx-light.json", "{\"type\":\"light\",\"colors\":{\"dim\":\"#445566\"}}")?
+        let .Some(swapped) = resolve_named_theme("/home", "xx-dark", ResolveMode { light: true, truecolor: true }) else { fail std.NotFound {} }
+        assert swapped.light
+        assert swapped.dim == "\u{1b}[38;2;68;85;102m"
+        let .Some(orig) = resolve_named_theme("/home", "xx-light", ResolveMode { light: false, truecolor: true }) else { fail std.NotFound {} }
+        assert !orig.light
+        assert orig.dim == "\u{1b}[38;2;17;34;51m"
+        std.sys.write_text("/home/.fx/themes/yy-dark.json", "{\"type\":\"dark\",\"colors\":{\"dim\":\"#112233\"}}")?
+        assert resolve_named_theme("/home", "yy-dark", ResolveMode { light: true, truecolor: true }) is .None
+        std.sys.write_text("/home/.fx/themes/zz-dark.json", "{\"type\":\"dark\"}")?
+        std.sys.write_text("/home/.fx/themes/zz-light.json", "{\"type\":\"dark\"}")?
+        assert resolve_named_theme("/home", "zz-dark", ResolveMode { light: true, truecolor: true }) is .None
+    }
+}
+
+test "vt t75: select_theme pins, custom files, auto/unknown fallback and NO_COLOR" {
+    provide { std.sim.SimDisk(), std.sys.SimFs } {
+        std.sys.Fs.make_dir_all("/home/.fx/themes")?
+        std.sys.write_text("/home/.fx/themes/fx-paper-light.json", t75_fixture())?
+        let sl = select_theme(.None, .None, .Some("LIGHT"), .Some("0;15"), "/home", true)
+        assert sl.explicit
+        assert sl.theme.dim == "\u{1b}[38;5;247m"
+        assert sl.theme_name is .None
+        let sd = select_theme(.None, .None, .Some("dark"), .Some("15;0"), "/home", true)
+        assert sd.explicit
+        assert sd.theme.dim == "\u{1b}[38;5;245m"
+        // env pin 压过 settings 自定义名，且不读文件
+        let env_pin = select_theme(.None, .Some("LIGHT"), .Some("fx-paper-light"), .Some("0;15"), "/home", true)
+        assert env_pin.explicit
+        assert env_pin.theme.code == Theme.light().code
+        assert env_pin.theme_name is .None
+        let custom = select_theme(.None, .None, .Some("fx-paper-light"), .Some("15;0"), "/home", true)
+        assert !custom.explicit
+        assert custom.theme.dim == "\u{1b}[38;2;160;154;138m"
+        assert custom.theme_name is .Some("fx-paper-light")
+        // 文件缺失：fx-paper-light 回退 contains Light（即使检测为 dark）
+        let fallback_name = select_theme(.None, .None, .Some("fx-paper-light"), .Some("0;15"), "/tmp", true)
+        assert !fallback_name.explicit
+        assert fallback_name.theme.dim == "\u{1b}[38;5;247m"
+        assert fallback_name.theme_name is .Some("fx-paper-light")
+        // auto/未知无文件 → 回退检测（15;0→Light；0;15→Dark）
+        let auto_light = select_theme(.None, .None, .Some("auto"), .Some("15;0"), "/home", true)
+        assert !auto_light.explicit
+        assert auto_light.theme.dim == "\u{1b}[38;5;247m"
+        assert auto_light.theme_name is .Some("auto")
+        let auto_dark = select_theme(.None, .None, .Some("auto"), .Some("0;15"), "/home", true)
+        assert auto_dark.theme.dim == "\u{1b}[38;5;245m"
+        let neon = select_theme(.None, .None, .Some("neon"), .Some("15;0"), "/home", true)
+        assert neon.theme.dim == "\u{1b}[38;5;247m"
+        assert neon.theme_name is .Some("neon")
+        let plain = select_theme(.Some("1"), .None, .Some("fx-paper-light"), .Some("15;0"), "/home", true)
+        assert plain.explicit
+        assert plain.theme.prompt == "❯ "
+        assert plain.theme_name is .None
+    }
+}
+
+test "vt t75: OSC11 re-resolves named theme for new light/dark (or builtin fallback)" {
+    provide { std.sim.SimDisk(), std.sys.SimFs } {
+        std.sys.Fs.make_dir_all("/home/.fx/themes")?
+        std.sys.write_text("/home/.fx/themes/xx-dark.json", "{\"type\":\"dark\",\"colors\":{\"dim\":\"#112233\"}}")?
+        std.sys.write_text("/home/.fx/themes/xx-light.json", "{\"type\":\"light\",\"colors\":{\"dim\":\"#445566\"}}")?
+        let l = theme_for_osc11("/home", .Some("xx-dark"), ResolveMode { light: true, truecolor: true })
+        assert l.dim == "\u{1b}[38;2;68;85;102m"
+        let d = theme_for_osc11("/home", .Some("xx-dark"), ResolveMode { light: false, truecolor: true })
+        assert d.dim == "\u{1b}[38;2;17;34;51m"
+        let missing = theme_for_osc11("/home", .Some("gone"), ResolveMode { light: true, truecolor: true })
+        assert missing.code == Theme.light().code
+        let builtin_dark = theme_for_osc11("/home", .None, ResolveMode { light: false, truecolor: true })
+        assert builtin_dark.code == Theme.dark().code
+    }
+}

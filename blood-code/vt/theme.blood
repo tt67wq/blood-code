@@ -1,0 +1,514 @@
+namespace vt
+
+// T-75: fx 主题系统对齐 —— 内置色板由 fx_dark/fx_light 对齐，
+// native theme JSON 解析/量化/命名解析均按 fx 的 theme.zig 语义实现。
+
+@derive(std.Eq, Copy)
+pub struct Rgb {
+    pub r: u8,
+    pub g: u8,
+    pub b: u8,
+}
+
+@derive(std.Eq, Copy)
+pub struct HexColor {
+    pub rgb: Rgb,
+    pub alpha: u8,
+}
+
+fn hex_digit(b: u8) -> Option<u8> {
+    if b >= 48 && b <= 57 { return .Some(b - 48u8) }
+    if b >= 97 && b <= 102 { return .Some(b - 97u8 + 10u8) }
+    if b >= 65 && b <= 70 { return .Some(b - 65u8 + 10u8) }
+    return .None
+}
+
+/// T-75: 解析 #rgb / #rrggbb / #rrggbbaa。
+pub fn parse_hex_color(s: str) -> Option<HexColor> {
+    if s.len() < 2 { return .None }
+    if s.byte(0) != 35 { return .None }
+    let n = s.len() - 1u64
+    if n == 3 {
+        let .Some(rn) = hex_digit(s.byte(1)) else { return .None }
+        let .Some(gn) = hex_digit(s.byte(2)) else { return .None }
+        let .Some(bn) = hex_digit(s.byte(3)) else { return .None }
+        return .Some(HexColor {
+            rgb: Rgb { r: rn * 17u8, g: gn * 17u8, b: bn * 17u8 },
+            alpha: 255u8,
+        })
+    }
+    if n == 6 || n == 8 {
+        let .Some(rh) = hex_digit(s.byte(1)) else { return .None }
+        let .Some(rl) = hex_digit(s.byte(2)) else { return .None }
+        let .Some(gh) = hex_digit(s.byte(3)) else { return .None }
+        let .Some(gl) = hex_digit(s.byte(4)) else { return .None }
+        let .Some(bh) = hex_digit(s.byte(5)) else { return .None }
+        let .Some(bl) = hex_digit(s.byte(6)) else { return .None }
+        let alpha: u8 = if n == 8 {
+            let .Some(ah) = hex_digit(s.byte(7)) else { return .None }
+            let .Some(al) = hex_digit(s.byte(8)) else { return .None }
+            ah * 16u8 + al
+        } else {
+            255u8
+        }
+        return .Some(HexColor {
+            rgb: Rgb { r: rh * 16u8 + rl, g: gh * 16u8 + gl, b: bh * 16u8 + bl },
+            alpha: alpha,
+        })
+    }
+    return .None
+}
+
+const CUBE_LEVELS: [u8; 6] = [0u8, 95u8, 135u8, 175u8, 215u8, 255u8]
+
+fn cube_level_index(v: u8) -> u8 {
+    let best: u8 = 0u8
+    let best_dist: u64 = 0xffff_ffffu64
+    let i: u8 = 0u8
+    while i < 6u8 {
+        let level = CUBE_LEVELS[i.to_u64()]
+        let d: u64 = if level >= v { (level - v).to_u64() } else { (v - level).to_u64() }
+        if d < best_dist {
+            best_dist = d
+            best = i
+        }
+        i += 1u8
+    }
+    return best
+}
+
+fn channel_diff(a: u64, b: u64) -> u64 {
+    return if a >= b { a - b } else { b - a }
+}
+
+fn color_distance(r1: u64, g1: u64, b1: u64, r2: u64, g2: u64, b2: u64) -> u64 {
+    let dr = channel_diff(r1, r2)
+    let dg = channel_diff(g1, g2)
+    let db = channel_diff(b1, b2)
+    return dr * dr + dg * dg + db * db
+}
+
+/// T-75: RGB → 最近 xterm-256 索引：6x6x6 cube(16-231) 与灰度(232-255) 取近。
+pub fn rgb_to_ansi256(r: u8, g: u8, b: u8) -> u8 {
+    let ri = cube_level_index(r)
+    let gi = cube_level_index(g)
+    let bi = cube_level_index(b)
+    let cube_dist = color_distance(
+        r.to_u64(), g.to_u64(), b.to_u64(),
+        CUBE_LEVELS[ri.to_u64()].to_u64(), CUBE_LEVELS[gi.to_u64()].to_u64(), CUBE_LEVELS[bi.to_u64()].to_u64(),
+    )
+    let avg: u64 = (r.to_u64() + g.to_u64() + b.to_u64()) / 3u64
+    let gray_idx: u64 = if avg < 8u64 { 0u64 } else {
+        let raw = (avg - 8u64) / 10u64
+        if raw > 23u64 { 23u64 } else { raw }
+    }
+    let gray_level: u64 = 8u64 + gray_idx * 10u64
+    let gray_dist = color_distance(
+        r.to_u64(), g.to_u64(), b.to_u64(),
+        gray_level, gray_level, gray_level,
+    )
+    if gray_dist < cube_dist {
+        return (232u64 + gray_idx).to_u8()
+    }
+    return (16u64 + 36u64 * ri.to_u64() + 6u64 * gi.to_u64() + bi.to_u64()).to_u8()
+}
+
+/// T-75: 同 fx theme_protocol.truecolorSupportedForValues。
+pub fn truecolor_supported(colorterm: Option<str>, term_program: Option<str>) -> bool {
+    if colorterm is .Some(v) {
+        if v.contains("truecolor") { return true }
+        if v.contains("24bit") { return true }
+    }
+    if term_program is .Some(v) {
+        if v == "Apple_Terminal" { return false }
+    }
+    return true
+}
+
+/// T-75: 1..64 ASCII 字母数字 - _ .；拒绝 "." / ".." 与路径分隔符。
+pub fn valid_theme_name(name: str) -> bool {
+    if name.len() == 0 || name.len() > 64 { return false }
+    if name == "." || name == ".." { return false }
+    let i: u64 = 0
+    while i < name.len() {
+        let b = name.byte(i)
+        let ok = (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 45 || b == 95 || b == 46
+        if !ok { return false }
+        i += 1
+    }
+    return true
+}
+
+fn ascii_lower(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for b in std.bytes.of_str(s).view_of() {
+        if b >= 65 && b <= 90 {
+            out.push_byte(b + 32u8)
+        } else {
+            out.push_byte(b)
+        }
+    }
+    return out.to_str() ?? ""
+}
+
+/// T-75: 同 fx classifyValue：空 → Empty；light/dark（大小写不敏感）→ pin；
+/// 其它非空 → Named（作为主题文件名解析）。
+@derive(std.Eq, Copy)
+pub enum ThemeValueKind { Empty, PinLight, PinDark, Named }
+
+pub fn classify_theme_value(value: str) -> ThemeValueKind {
+    if value.is_empty() { return .Empty }
+    let l = ascii_lower(value)
+    if l == "light" { return .PinLight }
+    if l == "dark" { return .PinDark }
+    return .Named
+}
+
+pub fn is_pin_theme(value: str) -> bool {
+    match classify_theme_value(value) {
+        .PinLight => return true,
+        .PinDark => return true,
+        _ => return false,
+    }
+}
+
+/// T-75: 同 fx siblingName：-dark/-light、_dark/_light 互换，保留大小写风格。
+pub fn sibling_name(name: str, want_light: bool) -> Option<str> {
+    let suffixes: [str; 4] = ["-dark", "-light", "_dark", "_light"]
+    for suffix in suffixes {
+        if name.len() <= suffix.len() { continue }
+        let tail = name[name.len() - suffix.len()..name.len()]
+        if ascii_lower(tail) != suffix { continue }
+        let is_light_suffix = suffix.contains("light")
+        if is_light_suffix == want_light { return .None }
+        let base = name[0u64..name.len() - suffix.len()]
+        let upper = tail.byte(1) >= 65 && tail.byte(1) <= 90
+        let repl = if want_light {
+            if upper { "Light" } else { "light" }
+        } else {
+            if upper { "Dark" } else { "dark" }
+        }
+        return .Some("${base}${suffix[0..1]}${repl}")
+    }
+    return .None
+}
+
+@derive(std.Eq, Copy)
+struct SlotSpec {
+    fg: Option<Rgb> = .None,
+    bg: Option<Rgb> = .None,
+    bold: bool = false,
+    italic: bool = false,
+}
+
+fn parse_color_hex(s: str) -> Option<Rgb> {
+    let .Some(h) = parse_hex_color(s) else { return .None }
+    if h.alpha != 255 { return .None }
+    return .Some(h.rgb)
+}
+
+fn parse_slot_spec(c: std.json.Cursor) -> Option<SlotSpec> fails { std.json.Bad } {
+    let k = c.kind()?
+    if k == .Str {
+        let fg = parse_color_hex(c.as_str()?)
+        if fg is .None { return .None }
+        let .Some(rgb) = fg else { return .None }
+        return .Some(SlotSpec { fg: .Some(rgb) })
+    }
+    if k != .Object { return .None }
+    let it = c
+    let fg: Option<Rgb> = .None
+    let bg: Option<Rgb> = .None
+    let bold = false
+    let italic = false
+    loop {
+        let mf = it.next_field()?
+        let .Some(field) = mf else { break }
+        if field.key_eq("fg") {
+            let col = parse_color_hex(field.value.as_str()?)
+            if col is .None { return .None }
+            let .Some(rgb) = col else { return .None }
+            fg = .Some(rgb)
+        } else if field.key_eq("bg") {
+            let col = parse_color_hex(field.value.as_str()?)
+            if col is .None { return .None }
+            let .Some(rgb) = col else { return .None }
+            bg = .Some(rgb)
+        } else if field.key_eq("bold") {
+            bold = field.value.as_bool()?
+        } else if field.key_eq("italic") {
+            italic = field.value.as_bool()?
+        }
+    }
+    if fg is .None && bg is .None { return .None }
+    return .Some(SlotSpec { fg: fg, bg: bg, bold: bold, italic: italic })
+}
+
+fn push_color(mut out: std.bytes.Bytes, prefix: str, rgb: Rgb, truecolor: bool) {
+    out.push_str(prefix)
+    if truecolor {
+        out.push_str(";2;")
+        out.push_u64(rgb.r.to_u64())
+        out.push_str(";")
+        out.push_u64(rgb.g.to_u64())
+        out.push_str(";")
+        out.push_u64(rgb.b.to_u64())
+    } else {
+        out.push_str(";5;")
+        out.push_u64(rgb_to_ansi256(rgb.r, rgb.g, rgb.b).to_u64())
+    }
+}
+
+priv fn build_style(fg: Option<Rgb>, bg: Option<Rgb>, bold: bool, italic: bool, underline: bool, reverse: bool, truecolor: bool) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("\u{1b}[")
+    let first = true
+    if bold {
+        if !first { out.push_str(";") }
+        out.push_str("1")
+        first = false
+    }
+    if italic {
+        if !first { out.push_str(";") }
+        out.push_str("3")
+        first = false
+    }
+    if underline {
+        if !first { out.push_str(";") }
+        out.push_str("4")
+        first = false
+    }
+    if reverse {
+        if !first { out.push_str(";") }
+        out.push_str("7")
+        first = false
+    }
+    if fg is .Some(rgb) {
+        if !first { out.push_str(";") }
+        push_color(mut out, "38", rgb, truecolor)
+        first = false
+    }
+    if bg is .Some(rgb) {
+        if !first { out.push_str(";") }
+        push_color(mut out, "48", rgb, truecolor)
+        first = false
+    }
+    out.push_str("m")
+    return out.to_str() ?? ""
+}
+
+priv fn slot_style(s: SlotSpec, truecolor: bool, underline: bool, force_bold: bool) -> str {
+    let bold = if force_bold { true } else { s.bold }
+    return build_style(s.fg, s.bg, bold, s.italic, underline, false, truecolor)
+}
+
+fn fg_only_style(rgb: Rgb, truecolor: bool) -> str {
+    return build_style(.Some(rgb), .None, false, false, false, false, truecolor)
+}
+
+struct NativeSlots {
+    dim: Option<SlotSpec> = .None,
+    divider: Option<SlotSpec> = .None,
+    tag: Option<SlotSpec> = .None,
+    subtitle: Option<SlotSpec> = .None,
+    warning: Option<SlotSpec> = .None,
+    green: Option<SlotSpec> = .None,
+    red: Option<SlotSpec> = .None,
+    link: Option<SlotSpec> = .None,
+    statusline: Option<SlotSpec> = .None,
+    marker: Option<SlotSpec> = .None,
+    accent: Option<SlotSpec> = .None,
+    inline_code: Option<SlotSpec> = .None,
+    syn_comment: Option<SlotSpec> = .None,
+    syn_string: Option<SlotSpec> = .None,
+    syn_number: Option<SlotSpec> = .None,
+}
+
+fn apply_slots(theme: Theme, slots: NativeSlots, truecolor: bool) -> Theme {
+    let out = theme.clone()
+    let reset = "\u{1b}[0m"
+    if slots.dim is .Some(s) {
+        out.dim = slot_style(s, truecolor, false, false)
+        out.think_preview = build_style(s.fg, .None, false, true, false, false, truecolor)
+    }
+    if slots.divider is .Some(s) { out.hr = slot_style(s, truecolor, false, false) }
+    if slots.tag is .Some(s) {
+        let st = slot_style(s, truecolor, false, true)
+        out.accent = st.clone()
+        out.bullet = st.clone()
+        out.prompt = "${st}❯${reset} "
+    }
+    if slots.subtitle is .Some(s) {
+        out.h2 = slot_style(s, truecolor, false, true)
+        out.h1 = slot_style(s, truecolor, true, true)
+    }
+    if slots.warning is .Some(s) { out.yellow = slot_style(s, truecolor, false, false) }
+    if slots.green is .Some(s) { out.green = slot_style(s, truecolor, false, false) }
+    if slots.red is .Some(s) { out.red = slot_style(s, truecolor, false, false) }
+    if slots.link is .Some(s) { out.link = slot_style(s, truecolor, true, false) }
+    if slots.statusline is .Some(s) {
+        let st = slot_style(s, truecolor, false, false)
+        out.s_md = "${st}blood-code:${reset} "
+    }
+    if slots.marker is .Some(s) {
+        out.rail = slot_style(s, truecolor, false, false)
+        if s.fg is .Some(rgb) {
+            out.chip = build_style(.Some(rgb), .None, true, false, false, true, truecolor)
+        } else {
+            out.chip = build_style(.None, .None, true, false, false, true, truecolor)
+        }
+    }
+    if slots.accent is .Some(s) {
+        let st = slot_style(s, truecolor, false, true)
+        out.s_you = "${st}you:${reset} "
+    }
+    if slots.inline_code is .Some(s) {
+        if s.fg is .Some(rgb) { out.code = fg_only_style(rgb, truecolor) }
+    }
+    if slots.syn_comment is .Some(s) { out.hl_comment = slot_style(s, truecolor, false, false) }
+    if slots.syn_string is .Some(s) { out.hl_string = slot_style(s, truecolor, false, false) }
+    if slots.syn_number is .Some(s) { out.hl_number = slot_style(s, truecolor, false, false) }
+    return out
+}
+
+fn parse_theme_impl(text: str, truecolor: bool) -> Option<Theme> fails { std.json.Bad } {
+    let _validated = std.json.decode<std.json.Value>(text)?
+    let root = std.json.Cursor.new(text)
+    if root.kind()? != .Object { return .None }
+
+    let light = false
+    let type_opt = root.get_field("type")?
+    if type_opt is .Some(tc) {
+        let ts = tc.as_str()?
+        let l = ascii_lower(ts)
+        if l == "light" { light = true } else if l == "dark" { light = false } else { return .None }
+    }
+    let name_opt = root.get_field("name")?
+    if name_opt is .Some(nc) {
+        let ns = nc.as_str()?
+        if ns.is_empty() { return .None }
+    }
+
+    let slots = NativeSlots {}
+    let colors_opt = root.get_field("colors")?
+    if colors_opt is .Some(cc) {
+        if cc.kind()? != .Object { return .None }
+        let it = cc
+        loop {
+            let mf = it.next_field()?
+            let .Some(field) = mf else { break }
+            let spec_opt = parse_slot_spec(field.value)?
+            let .Some(spec) = spec_opt else { return .None }
+            if field.key_eq("dim") { slots.dim = .Some(spec) }
+            else if field.key_eq("divider") { slots.divider = .Some(spec) }
+            else if field.key_eq("tag") { slots.tag = .Some(spec) }
+            else if field.key_eq("subtitle") { slots.subtitle = .Some(spec) }
+            else if field.key_eq("warning") { slots.warning = .Some(spec) }
+            else if field.key_eq("green") { slots.green = .Some(spec) }
+            else if field.key_eq("red") { slots.red = .Some(spec) }
+            else if field.key_eq("link") { slots.link = .Some(spec) }
+            else if field.key_eq("statusline") { slots.statusline = .Some(spec) }
+            else if field.key_eq("user_card_marker") { slots.marker = .Some(spec) }
+            else if field.key_eq("user_card_accent") { slots.accent = .Some(spec) }
+            else if field.key_eq("inline_code") { slots.inline_code = .Some(spec) }
+            // other fx slots / unknown keys: validated spec ignored
+        }
+    }
+    let syntax_opt = root.get_field("syntax")?
+    if syntax_opt is .Some(sc) {
+        let sk = sc.kind()?
+        if sk == .Object {
+            let it = sc
+            loop {
+                let mf = it.next_field()?
+                let .Some(field) = mf else { break }
+                let spec_opt = parse_slot_spec(field.value)?
+                let .Some(spec) = spec_opt else { return .None }
+                if field.key_eq("comment") { slots.syn_comment = .Some(spec) }
+                else if field.key_eq("string") { slots.syn_string = .Some(spec) }
+                else if field.key_eq("number") { slots.syn_number = .Some(spec) }
+                // keyword does not override accent (stays tag); other syntax ignored
+            }
+        } else if sk == .Bool {
+            let _enabled = sc.as_bool()?
+        } else {
+            return .None
+        }
+    }
+
+    let base = if light { Theme.light() } else { Theme.dark() }
+    return .Some(apply_slots(base, slots, truecolor))
+}
+
+/// T-75: 解析 native theme JSON；坏 JSON/类型不对/乱码 → None（不 panic）。
+pub fn parse_theme_json(text: str, truecolor: bool) -> Option<Theme> {
+    return try { parse_theme_impl(text, truecolor)? } catch { std.json.Bad { .. } => .None }
+}
+
+const MAX_THEME_BYTES: u64 = 1_048_576u64
+
+fn load_theme_path(path: str, truecolor: bool) -> Option<Theme> needs { std.sys.Fs } {
+    let read = try { std.sys.Fs.read_regular_bounded(path, MAX_THEME_BYTES)? } catch {
+        std.sys.IoError { .. } => return .None,
+    }
+    let text = try { read.to_str()? } catch {
+        std.Malformed { .. } => return .None,
+    }
+    return parse_theme_json(text, truecolor)
+}
+
+fn join_theme_path(home: str, dir: str, name: str) -> str {
+    let base = if home.len() > 0 && home.byte(home.len() - 1u64) == 47u8 {
+        home[0u64..home.len() - 1u64]
+    } else {
+        home
+    }
+    return "${base}/${dir}/${name}.json"
+}
+
+/// T-75: 查找顺序 ~/.blood-code/themes/<name>.json → ~/.fx/themes/<name>.json。
+pub fn load_named_theme(home: str, name: str, truecolor: bool) -> Option<Theme> needs { std.sys.Fs } {
+    if !valid_theme_name(name) { return .None }
+    if home.is_empty() { return .None }
+    let first = load_theme_path(join_theme_path(home, ".blood-code/themes", name), truecolor)
+    if first is .Some(t) { return .Some(t) }
+    return load_theme_path(join_theme_path(home, ".fx/themes", name), truecolor)
+}
+
+@derive(std.Eq, Copy)
+pub struct ResolveMode {
+    pub light: bool = false,
+    pub truecolor: bool = true,
+}
+
+/// T-75: 同 fx resolveNamed：type 与终端明暗一致直接用；否则按 sibling 名再加载；
+/// 仍不符/加载失败 → None（调用方回退 builtin）。
+pub fn resolve_named_theme(home: str, name: str, mode: ResolveMode) -> Option<Theme> needs { std.sys.Fs } {
+    let base_opt = load_named_theme(home, name, mode.truecolor)
+    let base = match base_opt {
+        .Some(t) => t,
+        .None => return .None,
+    }
+    if base.light == mode.light { return .Some(base) }
+    let sib_opt = sibling_name(name, mode.light)
+    if sib_opt is .Some(sib_name) {
+        let sib_theme = load_named_theme(home, sib_name, mode.truecolor)
+        if sib_theme is .Some(t) {
+            if t.light == mode.light { return .Some(t) }
+        }
+    }
+    return .None
+}
+
+
+/// T-75: raw OSC 11 探测得到新的明暗后，按保存的主题名重新 resolve；
+/// 无名称/解析失败回退对应明暗的 builtin。
+pub fn theme_for_osc11(home: str, theme_name: Option<str>, mode: ResolveMode) -> Theme needs { std.sys.Fs } {
+    if theme_name is .Some(name) {
+        if !home.is_empty() {
+            let resolved = resolve_named_theme(home, name, mode)
+            if resolved is .Some(t) { return t }
+        }
+    }
+    return if mode.light { Theme.light() } else { Theme.dark() }
+}

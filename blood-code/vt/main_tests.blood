@@ -23,27 +23,27 @@ test "vt t19: status_line window known — denominator=window, pct=used/window, 
     assert status_line(164000, 128000, 1000000, Theme.dark()) == "${d}ctx ▱▱▱▱▱ 164k/1000k (16%) · compact@128k\u{1b}[0m"
     assert status_line(0, 128000, 1000000, Theme.dark()) == "${d}ctx ▱▱▱▱▱ 0/1000k (0%) · compact@128k\u{1b}[0m"
     // 100% → 满格 + RED
-    assert status_line(1000000, 128000, 1000000, Theme.dark()) == "\u{1b}[38;5;203mctx ▰▰▰▰▰ 1000k/1000k (100%) · compact@128k\u{1b}[0m"
+    assert status_line(1000000, 128000, 1000000, Theme.dark()) == "\u{1b}[38;5;252mctx ▰▰▰▰▰ 1000k/1000k (100%) · compact@128k\u{1b}[0m"
     // 小数缩写：<100k 一位小数；进度条 floor(pct*5/100)
     assert status_line(3400, 128000, 128000, Theme.dark()) == "${d}ctx ▱▱▱▱▱ 3.4k/128k (3%) · compact@128k\u{1b}[0m"
     assert status_line(51200, 128000, 128000, Theme.dark()) == "${d}ctx ▰▰▱▱▱ 51.2k/128k (40%) · compact@128k\u{1b}[0m"
 }
 
 test "vt t19: status_line window known over-window — pct capped at 100" {
-    assert status_line(1500000, 128000, 1000000, Theme.dark()) == "\u{1b}[38;5;203mctx ▰▰▰▰▰ 1500k/1000k (100%) · compact@128k\u{1b}[0m"
+    assert status_line(1500000, 128000, 1000000, Theme.dark()) == "\u{1b}[38;5;252mctx ▰▰▰▰▰ 1500k/1000k (100%) · compact@128k\u{1b}[0m"
 }
 
 test "vt t19: status_line window 0 — fallback keeps legacy budget-denominator form" {
     // window 未知：分母=budget、pct 不封顶、compact@=budget；>=70 YELLOW、>=90 RED
     assert status_line(169420, 1000000, 0, Theme.dark()) == "\u{1b}[38;5;245mctx ▱▱▱▱▱ 169k/1000k (17%) · compact@1000k\u{1b}[0m"
     assert status_line(0, 128000, 0, Theme.dark()) == "\u{1b}[38;5;245mctx ▱▱▱▱▱ 0/128k (0%) · compact@128k\u{1b}[0m"
-    assert status_line(128000, 128000, 0, Theme.dark()) == "\u{1b}[38;5;203mctx ▰▰▰▰▰ 128k/128k (100%) · compact@128k\u{1b}[0m"
+    assert status_line(128000, 128000, 0, Theme.dark()) == "\u{1b}[38;5;252mctx ▰▰▰▰▰ 128k/128k (100%) · compact@128k\u{1b}[0m"
     // 回退路径超预算不封顶（156.25% -> 156）；进度条 clamp 到 5 格
-    assert status_line(200000, 128000, 0, Theme.dark()) == "\u{1b}[38;5;203mctx ▰▰▰▰▰ 200k/128k (156%) · compact@128k\u{1b}[0m"
+    assert status_line(200000, 128000, 0, Theme.dark()) == "\u{1b}[38;5;252mctx ▰▰▰▰▰ 200k/128k (156%) · compact@128k\u{1b}[0m"
     // 预算 0 不除零
     assert status_line(5, 0, 0, Theme.dark()) == "\u{1b}[38;5;245mctx ▱▱▱▱▱ 5/0 (0%) · compact@0\u{1b}[0m"
     // 70% 边界 YELLOW
-    assert status_line(70000, 100000, 0, Theme.dark()) == "\u{1b}[38;5;220mctx ▰▰▰▱▱ 70k/100k (70%) · compact@100k\u{1b}[0m"
+    assert status_line(70000, 100000, 0, Theme.dark()) == "\u{1b}[38;5;252mctx ▰▰▰▱▱ 70k/100k (70%) · compact@100k\u{1b}[0m"
 }
 
 test "vt: classify_line q / blank / text / trim" {
@@ -108,7 +108,7 @@ test "vt: event_lines maps all five events append-only" {
     assert d[0] == Line { text: "流式", err: false }
     let s = event_lines(Ev.ToolStart { name: "codemode", id: "c1" }, Theme.dark())
     assert s.len() == 1
-    assert s[0].text == "\u{1b}[38;5;245m╭─ \u{1b}[1;38;5;75mcodemode\u{1b}[0m \u{1b}[38;5;245m${std.text.repeat("─", 28)}\u{1b}[0m\n" && !s[0].err
+    assert s[0].text == "\u{1b}[38;5;245m╭─ \u{1b}[1;38;5;255mcodemode\u{1b}[0m \u{1b}[38;5;245m${std.text.repeat("─", 28)}\u{1b}[0m\n" && !s[0].err
     let t = event_lines(Ev.ToolDone { id: "c1", result: "ok" }, Theme.dark())
     assert t.len() == 2
     assert t[0].text == "\u{1b}[38;5;245m│\u{1b}[0m ok\n" && !t[0].err
@@ -122,14 +122,14 @@ test "vt: event_lines maps all five events append-only" {
     assert c[0].text == "\u{1b}[38;5;245m↻ context compacted (history summarized)\u{1b}[0m\n" && !c[0].err
     let w = event_lines(Ev.Warning { text: "warning: x" }, Theme.dark())
     assert w.len() == 1
-    assert w[0] == Line { text: "\u{1b}[38;5;220m⚠ warning: x\u{1b}[0m\n", err: true }
+    assert w[0] == Line { text: "\u{1b}[38;5;252m⚠ warning: x\u{1b}[0m\n", err: true }
 }
 
 test "vt t34: codemode left-bar card shows header, previews, nested calls and Took" {
     // 头部 visible 宽 40：宽 12 的 "╭─ codemode " + 28 个 ─
     let s = event_lines(Ev.ToolStart { name: "codemode", id: "c1", script: "local a = 1\nreturn a" }, Theme.dark())
     assert s.len() == 3
-    assert s[0].text == "\u{1b}[38;5;245m╭─ \u{1b}[1;38;5;75mcodemode\u{1b}[0m \u{1b}[38;5;245m${std.text.repeat("─", 28)}\u{1b}[0m\n"
+    assert s[0].text == "\u{1b}[38;5;245m╭─ \u{1b}[1;38;5;255mcodemode\u{1b}[0m \u{1b}[38;5;245m${std.text.repeat("─", 28)}\u{1b}[0m\n"
     assert s[1].text == "\u{1b}[38;5;245m│\u{1b}[0m local a = 1\n"
     assert s[2].text == "\u{1b}[38;5;245m│\u{1b}[0m return a\n"
     // 超过 10 行折叠成暗色提示
@@ -142,7 +142,7 @@ test "vt t34: codemode left-bar card shows header, previews, nested calls and To
     calls.push(NestedCall { name: "read_file", args: "{\"path\":\"a.md\"}", ok: true, ms: 3 })
     let t = event_lines(Ev.ToolDone { id: "c1", result: "out", calls: calls, ms: 120 }, Theme.dark())
     assert t.len() == 3
-    assert t[0].text == "\u{1b}[38;5;245m│\u{1b}[0m \u{1b}[38;5;72m✓\u{1b}[0m \u{1b}[1mread_file\u{1b}[0m {\"path\":\"a.md\"} \u{1b}[38;5;245m3ms\u{1b}[0m\n"
+    assert t[0].text == "\u{1b}[38;5;245m│\u{1b}[0m \u{1b}[38;5;252m✓\u{1b}[0m \u{1b}[1mread_file\u{1b}[0m {\"path\":\"a.md\"} \u{1b}[38;5;245m3ms\u{1b}[0m\n"
     assert t[1].text == "\u{1b}[38;5;245m│\u{1b}[0m out\n"
     assert t[2].text == "\u{1b}[38;5;245m╰${std.text.repeat("─", 27)} Took 120ms \u{1b}[0m\n"
     // 失败嵌套调用红 ✗；>=1s 显示秒；尾行 RED、Took 右对齐（" Took 52ms " 宽 11 → 28 个 ─）
@@ -150,8 +150,8 @@ test "vt t34: codemode left-bar card shows header, previews, nested calls and To
     bad.push(NestedCall { name: "run_command", args: "{}", ok: false, ms: 1234 })
     let tb = event_lines(Ev.ToolDone { id: "c2", result: "(script ran ok; no text() output)", calls: bad, ms: 52 }, Theme.dark())
     assert tb.len() == 2
-    assert tb[0].text == "\u{1b}[38;5;245m│\u{1b}[0m \u{1b}[38;5;203m✗\u{1b}[0m \u{1b}[1mrun_command\u{1b}[0m {} \u{1b}[38;5;245m1.2s\u{1b}[0m\n"
-    assert tb[1].text == "\u{1b}[38;5;203m╰${std.text.repeat("─", 28)} Took 52ms \u{1b}[0m\n"
+    assert tb[0].text == "\u{1b}[38;5;245m│\u{1b}[0m \u{1b}[38;5;252m✗\u{1b}[0m \u{1b}[1mrun_command\u{1b}[0m {} \u{1b}[38;5;245m1.2s\u{1b}[0m\n"
+    assert tb[1].text == "\u{1b}[38;5;252m╰${std.text.repeat("─", 28)} Took 52ms \u{1b}[0m\n"
 }
 
 test "vt: prefill_lines prints summary + user/assistant rows, skips tools" {
@@ -172,7 +172,7 @@ test "vt: prefill_lines prints summary + user/assistant rows, skips tools" {
     assert rows.len() == 3
     assert rows[0].text == "\u{1b}[38;5;245m· [conversation summary] 前两轮要点\u{1b}[0m\n"
     // T-64: user 行 = OSC133 A + rail + 反色 you #N + OSC133 B + 正文
-    assert rows[1].text == "\u{1b}]133;A\u{7}\u{1b}[36m▌\u{1b}[0m \u{1b}[1;7;36m you #1 \u{1b}[0m\u{1b}]133;B\u{7}第三问\n"
+    assert rows[1].text == "\u{1b}]133;A\u{7}\u{1b}[38;5;255m▌\u{1b}[0m \u{1b}[1;7;38;5;255m you #1 \u{1b}[0m\u{1b}]133;B\u{7}第三问\n"
     assert rows[2].text == "\u{1b}[38;5;245mblood-code:\u{1b}[0m 第三答\n"
     assert !joined.contains("工具结果不上屏")
     // 空 assistant（tool_calls 帧）不成行
@@ -189,11 +189,11 @@ test "vt t45: prefill renders assistant markdown (heading/bold/inline code/fence
     let rows = prefill_lines(hist, Theme.dark())
     // T-56: 首行 = dim 前缀 + H1（粗+下划线+蓝）；围栏卡片化出 头/│/尾 三行
     assert rows.len() == 6
-    assert rows[0].text == "\u{1b}[38;5;245mblood-code:\u{1b}[0m \u{1b}[1;4;38;5;75m标题\u{1b}[0m\n"
+    assert rows[0].text == "\u{1b}[38;5;245mblood-code:\u{1b}[0m \u{1b}[1;4;38;5;255m标题\u{1b}[0m\n"
     // 后续渲染行不再加前缀（择一：只首行加前缀，测试锁定）
-    assert rows[1].text == "\u{1b}[1m粗\u{1b}[0m 和 \u{1b}[38;5;252;48;5;238mcode\u{1b}[0m\n"
+    assert rows[1].text == "\u{1b}[1m粗\u{1b}[0m 和 \u{1b}[38;5;255mcode\u{1b}[0m\n"
     assert rows[2].text == "\u{1b}[38;5;245m╭─ json ${std.text.repeat("─", 16)}\u{1b}[0m\n"
-    assert rows[3].text == "\u{1b}[38;5;245m│\u{1b}[0m {\u{1b}[38;5;179m\"a\"\u{1b}[0m: \u{1b}[38;5;75m1\u{1b}[0m}\n"
+    assert rows[3].text == "\u{1b}[38;5;245m│\u{1b}[0m {\u{1b}[38;5;250m\"a\"\u{1b}[0m: \u{1b}[38;5;250m1\u{1b}[0m}\n"
     assert rows[4].text == "\u{1b}[38;5;245m╰${std.text.repeat("─", 23)}\u{1b}[0m\n"
     assert rows[5].text == "尾行\n"
     for r in rows.view_of() { assert !r.err }
@@ -202,7 +202,7 @@ test "vt t45: prefill renders assistant markdown (heading/bold/inline code/fence
 test "vt t45: user_line cyan bold prefix shared by realtime and prefill; style consts" {
     let th = Theme.dark()
     // T-64: OSC133 A + rail + 反色 you #N 徽标 + OSC133 B + 正文
-    assert user_line("hi", 1, th) == "\u{1b}]133;A\u{7}\u{1b}[36m▌\u{1b}[0m \u{1b}[1;7;36m you #1 \u{1b}[0m\u{1b}]133;B\u{7}hi\n"
+    assert user_line("hi", 1, th) == "\u{1b}]133;A\u{7}\u{1b}[38;5;255m▌\u{1b}[0m \u{1b}[1;7;38;5;255m you #1 \u{1b}[0m\u{1b}]133;B\u{7}hi\n"
     assert th.s_md == "\u{1b}[38;5;245mblood-code:\u{1b}[0m "
     // prefill 与实时 user 行同一形式
     let rows = prefill_lines([HistMsg { role: "user", content: "hi" }], Theme.dark())
@@ -220,11 +220,11 @@ fn rows_to_texts(rows: [Line]) -> Vec<str> {
 
 test "vt: redraw_seq stays on one row (CR, clear-to-EOL, cursor back)" {
     let seq = redraw_seq("hi", 2, 80, Theme.dark()).to_str()?
-    assert seq.starts_with("\r  \u{1b}[1;38;5;75m❯\u{1b}[0m hi")
+    assert seq.starts_with("\r  \u{1b}[1;38;5;255m❯\u{1b}[0m hi")
     assert seq.contains("\u{1b}[K")
     // 光标停在输入末尾：行内不需要回跳（caret 在末尾）
     let mid = redraw_seq("hello", 2, 80, Theme.dark()).to_str()?
-    assert mid.starts_with("\r  \u{1b}[1;38;5;75m❯\u{1b}[0m hello")
+    assert mid.starts_with("\r  \u{1b}[1;38;5;255m❯\u{1b}[0m hello")
     assert mid.contains("\u{1b}[3D")
 }
 
@@ -278,7 +278,7 @@ test "vt t17: backspace mid-caret deletes previous cluster" {
 test "vt t17: redraw_seq caret column counts display width for hanzi" {
     // 你好世 = 6 列，光标在「世」前（caret_cells=4）→ 回跳 2 列
     let seq = redraw_seq("你好世", 4, 80, Theme.dark()).to_str()?
-    assert seq.starts_with("\r  \u{1b}[1;38;5;75m❯\u{1b}[0m 你好世")
+    assert seq.starts_with("\r  \u{1b}[1;38;5;255m❯\u{1b}[0m 你好世")
     assert seq.contains("\u{1b}[K")
     assert seq.contains("\u{1b}[2D")
     // 光标在末尾不回跳
@@ -295,7 +295,7 @@ test "vt t17: byte wiring — hanzi + one 0x7f redraws exactly the surviving tex
     // 决策数只计 Submit/Quit/Clear（Continue 不入队）；退格效果看文本
     assert evs == 0
     let seq = Editor.redraw(mut ed).to_str()?
-    assert seq.starts_with("\r  \u{1b}[1;38;5;75m❯\u{1b}[0m 你")
+    assert seq.starts_with("\r  \u{1b}[1;38;5;255m❯\u{1b}[0m 你")
     assert seq.contains("\u{1b}[K")
     assert ed.line.input.text() == "你"
     // 再按一下删空
@@ -345,7 +345,7 @@ test "vt t17: byte wiring — arrow keys move caret, redraw jumps by width" {
     let _ = Editor.feed_bytes(mut ed, "你好", 1_000_000)
     let _ = Editor.feed_bytes(mut ed, b"\x1b[D", 2_000_000)
     let seq = Editor.redraw(mut ed).to_str()?
-    assert seq.starts_with("\r  \u{1b}[1;38;5;75m❯\u{1b}[0m 你好")
+    assert seq.starts_with("\r  \u{1b}[1;38;5;255m❯\u{1b}[0m 你好")
     assert seq.contains("\u{1b}[2D")
     // 退格删前一簇（你），剩「好」
     let _ = Editor.feed_bytes(mut ed, b"\x7f", 3_000_000)
@@ -757,33 +757,33 @@ test "vt t51: redraw_seq multiline — two rows, caret mid second row (hanzi wid
     // 光标在「乙」前（字节偏移 4 = "甲\n" 后）：row1 缩进后 col2；
     // 块尾 row1 col6（2 缩进 + 乙丙 4 列）→ 同行回跳 4 列
     let seq = redraw_seq("甲\n乙丙", 4, 80, Theme.dark()).to_str()?
-    assert seq == "\r  \u{1b}[1;38;5;75m❯\u{1b}[0m 甲\u{1b}[K\n\r    乙丙\u{1b}[K\u{1b}[4D"
+    assert seq == "\r  \u{1b}[1;38;5;255m❯\u{1b}[0m 甲\u{1b}[K\n\r    乙丙\u{1b}[K\u{1b}[4D"
 }
 
 test "vt t51: redraw_seq multiline — three rows, caret back up to first row" {
     // 光标在第一行行尾（字节偏移 3）：row0 col5（"> "2 + abc3）；
     // 块尾 row2 col3（"  "2 + f1）→ 上移 2 行 + 右移 2 列
     let seq = redraw_seq("abc\nde\nf", 3, 80, Theme.dark()).to_str()?
-    assert seq == "\r  \u{1b}[1;38;5;75m❯\u{1b}[0m abc\u{1b}[K\n\r    de\u{1b}[K\n\r    f\u{1b}[K\u{1b}[2A\u{1b}[2C"
+    assert seq == "\r  \u{1b}[1;38;5;255m❯\u{1b}[0m abc\u{1b}[K\n\r    de\u{1b}[K\n\r    f\u{1b}[K\u{1b}[2A\u{1b}[2C"
 }
 
 test "vt t51: redraw_seq multiline — caret at end needs no move; empty lines keep indent" {
     let end = redraw_seq("a\nb", 3, 80, Theme.dark()).to_str()?
-    assert end == "\r  \u{1b}[1;38;5;75m❯\u{1b}[0m a\u{1b}[K\n\r    b\u{1b}[K"
+    assert end == "\r  \u{1b}[1;38;5;255m❯\u{1b}[0m a\u{1b}[K\n\r    b\u{1b}[K"
     // 连续换行：空行也有缩进 + 清尾；光标在中间空行（row1 缩进后 col2）
     let mid = redraw_seq("a\n\nb", 2, 80, Theme.dark()).to_str()?
-    assert mid == "\r  \u{1b}[1;38;5;75m❯\u{1b}[0m a\u{1b}[K\n\r    \u{1b}[K\n\r    b\u{1b}[K\u{1b}[1A\u{1b}[1D"
+    assert mid == "\r  \u{1b}[1;38;5;255m❯\u{1b}[0m a\u{1b}[K\n\r    \u{1b}[K\n\r    b\u{1b}[K\u{1b}[1A\u{1b}[1D"
 }
 
 test "vt t51: Editor.redraw multiline via Ctrl+J bytes; submit_clear_seq wipes whole block" {
     let ed = Editor.new(80, move Theme.dark())
     let _ = Editor.feed_bytes(mut ed, b"ab\ncd", 1_000_000)
     let seq = Editor.redraw(mut ed).to_str()?
-    assert seq == "\r  \u{1b}[1;38;5;75m❯\u{1b}[0m ab\u{1b}[K\n\r    cd\u{1b}[K"
+    assert seq == "\r  \u{1b}[1;38;5;255m❯\u{1b}[0m ab\u{1b}[K\n\r    cd\u{1b}[K"
     // 光标左移一簇到「d」前：T-54 二次重绘从上次 caret（块尾 row1 col4）
     // 回块顶再画，落点 row1 col3 → 同行回跳 1
     let _ = Editor.feed_bytes(mut ed, b"\x1b[D", 2_000_000)
-    assert Editor.redraw(mut ed).to_str()? == "\u{1b}[1A\r  \u{1b}[1;38;5;75m❯\u{1b}[0m ab\u{1b}[K\n\r    cd\u{1b}[K\u{1b}[1D"
+    assert Editor.redraw(mut ed).to_str()? == "\u{1b}[1A\r  \u{1b}[1;38;5;255m❯\u{1b}[0m ab\u{1b}[K\n\r    cd\u{1b}[K\u{1b}[1D"
     // 提交清块（原文重建）：光标在块尾 → 先上移一行，逐行 \r ESC[K，收在块顶
     assert submit_clear_seq("ab\ncd", 80).to_str()? == "\u{1b}[1A\r\u{1b}[K\n\r\u{1b}[K\u{1b}[1A"
     // 三行块：上移 2 行、清 3 行、回块顶
@@ -796,8 +796,8 @@ test "vt t51: Editor.redraw multiline via Ctrl+J bytes; submit_clear_seq wipes w
 test "vt t51: single-line redraw byte shape unchanged" {
     let ed = Editor.new(80, move Theme.dark())
     let _ = Editor.feed_bytes(mut ed, b"hi", 1_000_000)
-    assert Editor.redraw(mut ed).to_str()? == "\r  \u{1b}[1;38;5;75m❯\u{1b}[0m hi\u{1b}[K"
-    assert redraw_seq("", 0, 80, Theme.dark()).to_str()? == "\r  \u{1b}[1;38;5;75m❯\u{1b}[0m \u{1b}[K"
+    assert Editor.redraw(mut ed).to_str()? == "\r  \u{1b}[1;38;5;255m❯\u{1b}[0m hi\u{1b}[K"
+    assert redraw_seq("", 0, 80, Theme.dark()).to_str()? == "\r  \u{1b}[1;38;5;255m❯\u{1b}[0m \u{1b}[K"
 }
 // ---- T-54: 输出折行 + 提示符块渲染几何（红阶段先行）----
 // enter_seq 恢复 DECAWM（长行终端自然折行）；块渲染带几何状态：
@@ -809,14 +809,14 @@ fn long_hanzi(n: u64) -> str {
 
 test "vt t54: block_render first draw — single fits keeps fast bytes, multiline keeps t51 shape" {
     let a = block_render("hi", 2, 80, .None, Theme.dark())
-    assert a.seq.to_str()? == "\r  \u{1b}[1;38;5;75m❯\u{1b}[0m hi\u{1b}[K"
+    assert a.seq.to_str()? == "\r  \u{1b}[1;38;5;255m❯\u{1b}[0m hi\u{1b}[K"
     assert a.geom == (BlockGeom { caret_row: 0, caret_col: 6, total: 1 })
     let b = block_render("abc\nde\nf", 3, 80, .None, Theme.dark())
-    assert b.seq.to_str()? == "\r  \u{1b}[1;38;5;75m❯\u{1b}[0m abc\u{1b}[K\n\r    de\u{1b}[K\n\r    f\u{1b}[K\u{1b}[2A\u{1b}[2C"
+    assert b.seq.to_str()? == "\r  \u{1b}[1;38;5;255m❯\u{1b}[0m abc\u{1b}[K\n\r    de\u{1b}[K\n\r    f\u{1b}[K\u{1b}[2A\u{1b}[2C"
     assert b.geom == (BlockGeom { caret_row: 0, caret_col: 7, total: 3 })
     // 两行 caret 在行中（t51 口径：块尾同行回跳）
     let c = block_render("甲\n乙丙", 4, 80, .None, Theme.dark())
-    assert c.seq.to_str()? == "\r  \u{1b}[1;38;5;75m❯\u{1b}[0m 甲\u{1b}[K\n\r    乙丙\u{1b}[K\u{1b}[4D"
+    assert c.seq.to_str()? == "\r  \u{1b}[1;38;5;255m❯\u{1b}[0m 甲\u{1b}[K\n\r    乙丙\u{1b}[K\u{1b}[4D"
     assert c.geom == (BlockGeom { caret_row: 1, caret_col: 4, total: 2 })
 }
 
@@ -824,11 +824,11 @@ test "vt t54: block_render long single line wraps — caret row/col by display w
     // cols=10：unit=12，gutter2+❯2+8汉16 = 20 列 → 2 物理行；画完停 (1,8)，
     // caret 在第 4 汉前（字节 12，绝对列 12 → 物理 (1,0)）→ 左移 8
     let s = block_render(long_hanzi(8), 12, 10, .None, Theme.dark())
-    assert s.seq.to_str()? == "\r  \u{1b}[1;38;5;75m❯\u{1b}[0m ${long_hanzi(8)}\u{1b}[K\u{1b}[8D"
+    assert s.seq.to_str()? == "\r  \u{1b}[1;38;5;255m❯\u{1b}[0m ${long_hanzi(8)}\u{1b}[K\u{1b}[8D"
     assert s.geom == (BlockGeom { caret_row: 1, caret_col: 0, total: 2 })
     // caret 在块尾：无需移动
     let e = block_render(long_hanzi(8), 24, 10, .None, Theme.dark())
-    assert e.seq.to_str()? == "\r  \u{1b}[1;38;5;75m❯\u{1b}[0m ${long_hanzi(8)}\u{1b}[K"
+    assert e.seq.to_str()? == "\r  \u{1b}[1;38;5;255m❯\u{1b}[0m ${long_hanzi(8)}\u{1b}[K"
     assert e.geom == (BlockGeom { caret_row: 1, caret_col: 8, total: 2 })
     // 600 列中文行 cols=100：unit=98，行宽 604 → 7 物理行，caret 块尾 604%98=16
     let big = block_render(long_hanzi(300), 900, 100, .None, Theme.dark())
@@ -838,11 +838,11 @@ test "vt t54: block_render long single line wraps — caret row/col by display w
 test "vt t54: exact cols boundary — last char at final column stays (pending wrap cleared), no extra row" {
     // cols=10："> " + 4 汉 = 10 恰整列宽 → 1 物理行，画完停末列 col9（非下一行 col0）
     let s = block_render(long_hanzi(4), 12, 10, .None, Theme.dark())
-    assert s.seq.to_str()? == "\r  \u{1b}[1;38;5;75m❯\u{1b}[0m ${long_hanzi(4)}\u{1b}[K"
+    assert s.seq.to_str()? == "\r  \u{1b}[1;38;5;255m❯\u{1b}[0m ${long_hanzi(4)}\u{1b}[K"
     assert s.geom == (BlockGeom { caret_row: 0, caret_col: 11, total: 1 })
     // caret 在第 2 汉前（列 2+2=4）：末列 col9 → 左移 5
     let mid = block_render(long_hanzi(4), 3, 10, .None, Theme.dark())
-    assert mid.seq.to_str()? == "\r  \u{1b}[1;38;5;75m❯\u{1b}[0m ${long_hanzi(4)}\u{1b}[K\u{1b}[5D"
+    assert mid.seq.to_str()? == "\r  \u{1b}[1;38;5;255m❯\u{1b}[0m ${long_hanzi(4)}\u{1b}[K\u{1b}[5D"
     assert mid.geom == (BlockGeom { caret_row: 0, caret_col: 6, total: 1 })
 }
 
@@ -850,15 +850,15 @@ test "vt t54: second redraw returns from last caret to block top; shrink wipes l
     // 两行 caret 在首行（row0 col5）→ 第二次重绘无需上移，直接 \r 画块
     let prev = BlockGeom { caret_row: 0, caret_col: 7, total: 2 }
     let two = block_render("abc\nde", 3, 80, .Some(prev), Theme.dark())
-    assert two.seq.to_str()? == "\r  \u{1b}[1;38;5;75m❯\u{1b}[0m abc\u{1b}[K\n\r    de\u{1b}[K\u{1b}[1A\u{1b}[1C"
+    assert two.seq.to_str()? == "\r  \u{1b}[1;38;5;255m❯\u{1b}[0m abc\u{1b}[K\n\r    de\u{1b}[K\u{1b}[1A\u{1b}[1C"
     // 缩成一行：画完清掉旧块多出的 1 物理行，再回新 caret（row0 col5）
     let one = block_render("abc", 3, 80, .Some(prev), Theme.dark())
-    assert one.seq.to_str()? == "\r  \u{1b}[1;38;5;75m❯\u{1b}[0m abc\u{1b}[K\n\r\u{1b}[K\u{1b}[1A\r\u{1b}[7C"
+    assert one.seq.to_str()? == "\r  \u{1b}[1;38;5;255m❯\u{1b}[0m abc\u{1b}[K\n\r\u{1b}[K\u{1b}[1A\r\u{1b}[7C"
     assert one.geom == (BlockGeom { caret_row: 0, caret_col: 7, total: 1 })
     // caret 在第二行（row1 col2）→ 先 ESC[1A 回块顶再画（T-51 重绘错位修复）
     let prev2 = BlockGeom { caret_row: 1, caret_col: 4, total: 2 }
     let keep = block_render("甲\n乙", 4, 80, .Some(prev2), Theme.dark())
-    assert keep.seq.to_str()? == "\u{1b}[1A\r  \u{1b}[1;38;5;75m❯\u{1b}[0m 甲\u{1b}[K\n\r    乙\u{1b}[K\u{1b}[2D"
+    assert keep.seq.to_str()? == "\u{1b}[1A\r  \u{1b}[1;38;5;255m❯\u{1b}[0m 甲\u{1b}[K\n\r    乙\u{1b}[K\u{1b}[2D"
     assert keep.geom == (BlockGeom { caret_row: 1, caret_col: 4, total: 2 })
 }
 
@@ -866,10 +866,10 @@ test "vt t54: wrapped block redraw — caret in wrapped row returns up; long lin
     // cols=10 长单行 caret (1,0) → ESC[1A 回块顶重画（unit=12）
     let prev = BlockGeom { caret_row: 1, caret_col: 0, total: 2 }
     let s = block_render(long_hanzi(8), 12, 10, .Some(prev), Theme.dark())
-    assert s.seq.to_str()? == "\u{1b}[1A\r  \u{1b}[1;38;5;75m❯\u{1b}[0m ${long_hanzi(8)}\u{1b}[K\u{1b}[8D"
+    assert s.seq.to_str()? == "\u{1b}[1A\r  \u{1b}[1;38;5;255m❯\u{1b}[0m ${long_hanzi(8)}\u{1b}[K\u{1b}[8D"
     // 长行删到短行：清掉旧块多出的 1 物理行
     let short = block_render("hi", 2, 10, .Some(prev), Theme.dark())
-    assert short.seq.to_str()? == "\u{1b}[1A\r  \u{1b}[1;38;5;75m❯\u{1b}[0m hi\u{1b}[K\n\r\u{1b}[K\u{1b}[1A\r\u{1b}[6C"
+    assert short.seq.to_str()? == "\u{1b}[1A\r  \u{1b}[1;38;5;255m❯\u{1b}[0m hi\u{1b}[K\n\r\u{1b}[K\u{1b}[1A\r\u{1b}[6C"
     assert short.geom == (BlockGeom { caret_row: 0, caret_col: 6, total: 1 })
     // 多行含折行首行：汉*8 首行 20/12 → 2 物理行 + 乙行 1 → 总 3；
     // caret 在首行行尾（字节 24，列 20 → 物理 (1,8)）
@@ -894,10 +894,10 @@ test "vt t54: Editor.redraw carries geometry across redraws; submit_clear resets
     let ed = Editor.new(80, move Theme.dark())
     let _ = Editor.feed_bytes(mut ed, b"ab\ncd", 1_000_000)
     // 首绘与 t51 形态一致，几何入状态
-    assert Editor.redraw(mut ed).to_str()? == "\r  \u{1b}[1;38;5;75m❯\u{1b}[0m ab\u{1b}[K\n\r    cd\u{1b}[K"
+    assert Editor.redraw(mut ed).to_str()? == "\r  \u{1b}[1;38;5;255m❯\u{1b}[0m ab\u{1b}[K\n\r    cd\u{1b}[K"
     assert ed.geom == .Some(BlockGeom { caret_row: 1, caret_col: 6, total: 2 })
     // 再绘（文本不变）：从上次 caret 回块顶（T-51 错位修复）
-    assert Editor.redraw(mut ed).to_str()? == "\u{1b}[1A\r  \u{1b}[1;38;5;75m❯\u{1b}[0m ab\u{1b}[K\n\r    cd\u{1b}[K"
+    assert Editor.redraw(mut ed).to_str()? == "\u{1b}[1A\r  \u{1b}[1;38;5;255m❯\u{1b}[0m ab\u{1b}[K\n\r    cd\u{1b}[K"
     // 提交清块：按几何从 caret 清整块回块顶；几何置空
     assert Editor.submit_clear(mut ed, "ab\ncd").to_str()? == "\u{1b}[1A\r\u{1b}[K\n\r\u{1b}[K\u{1b}[1A\n\r"
     assert ed.geom is .None
@@ -905,7 +905,7 @@ test "vt t54: Editor.redraw carries geometry across redraws; submit_clear resets
     // 提交走真实语义：feed 的 Submit 已清空输入，这里同步清空
     ed.line.input.clear()
     let _ = Editor.feed_bytes(mut ed, b"hi", 2_000_000)
-    assert Editor.redraw(mut ed).to_str()? == "\r  \u{1b}[1;38;5;75m❯\u{1b}[0m hi\u{1b}[K"
+    assert Editor.redraw(mut ed).to_str()? == "\r  \u{1b}[1;38;5;255m❯\u{1b}[0m hi\u{1b}[K"
     ed.line.input.clear()
     // 单行 fits 提交清块：清行 + 下一新行
     assert Editor.submit_clear(mut ed, "hi").to_str()? == "\r\u{1b}[K\n\r"
@@ -915,11 +915,11 @@ test "vt t54: Editor.redraw carries geometry across redraws; submit_clear resets
 test "vt t54: long single line via Editor goes wrap geometry, not single-line fast path" {
     let ed = Editor.new(10, move Theme.dark())
     let _ = Editor.feed_bytes(mut ed, std.bytes.of_str(long_hanzi(8)).view_of(), 1_000_000)
-    assert Editor.redraw(mut ed).to_str()? == "\r  \u{1b}[1;38;5;75m❯\u{1b}[0m ${long_hanzi(8)}\u{1b}[K"
+    assert Editor.redraw(mut ed).to_str()? == "\r  \u{1b}[1;38;5;255m❯\u{1b}[0m ${long_hanzi(8)}\u{1b}[K"
     assert ed.geom == .Some(BlockGeom { caret_row: 1, caret_col: 8, total: 2 })
     // 逐键退格一簇：从上次 caret (1,8) 回块顶重画 7 汉（4+14=18 → 仍 2 行）
     let _ = Editor.feed_bytes(mut ed, b"\x7f", 2_000_000)
-    assert Editor.redraw(mut ed).to_str()? == "\u{1b}[1A\r  \u{1b}[1;38;5;75m❯\u{1b}[0m ${long_hanzi(7)}\u{1b}[K"
+    assert Editor.redraw(mut ed).to_str()? == "\u{1b}[1A\r  \u{1b}[1;38;5;255m❯\u{1b}[0m ${long_hanzi(7)}\u{1b}[K"
     assert ed.geom == .Some(BlockGeom { caret_row: 1, caret_col: 6, total: 2 })
     // 提交清掉折行块（2 物理行）
     assert Editor.submit_clear(mut ed, long_hanzi(7)).to_str()? == "\u{1b}[1A\r\u{1b}[K\n\r\u{1b}[K\u{1b}[1A\n\r"
@@ -947,12 +947,12 @@ test "vt t57: tool card width adapts to content, clamped 40..72" {
     // 长脚本行撑宽卡片：│ + 空格 + 50 x = 52 列 → 头尾补到 52
     let long = std.text.repeat("x", 50)
     let s = event_lines(Ev.ToolStart { name: "codemode", id: "c1", script: long.clone() }, Theme.dark())
-    assert s[0].text == "\u{1b}[38;5;245m╭─ \u{1b}[1;38;5;75mcodemode\u{1b}[0m \u{1b}[38;5;245m${std.text.repeat("─", 40)}\u{1b}[0m\n"
+    assert s[0].text == "\u{1b}[38;5;245m╭─ \u{1b}[1;38;5;255mcodemode\u{1b}[0m \u{1b}[38;5;245m${std.text.repeat("─", 40)}\u{1b}[0m\n"
     assert s[1].text == "\u{1b}[38;5;245m│\u{1b}[0m ${long}\n"
     // 超过 72 clamp：80 y 行内容原样（不截断），头尾 72
     let huge = std.text.repeat("y", 80)
     let sh = event_lines(Ev.ToolStart { name: "codemode", id: "c2", script: huge }, Theme.dark())
-    assert sh[0].text == "\u{1b}[38;5;245m╭─ \u{1b}[1;38;5;75mcodemode\u{1b}[0m \u{1b}[38;5;245m${std.text.repeat("─", 60)}\u{1b}[0m\n"
+    assert sh[0].text == "\u{1b}[38;5;245m╭─ \u{1b}[1;38;5;255mcodemode\u{1b}[0m \u{1b}[38;5;245m${std.text.repeat("─", 60)}\u{1b}[0m\n"
     // ToolDone 长输出行同样撑宽；尾行 dim、Took 右对齐到 52
     let t = event_lines(Ev.ToolDone { id: "c1", result: long.clone(), ms: 7 }, Theme.dark())
     assert t[1].text == "\u{1b}[38;5;245m╰${std.text.repeat("─", 41)} Took 7ms \u{1b}[0m\n"
@@ -965,7 +965,7 @@ test "vt t57: prompt glyph is one display column" {
 test "vt t57: idle empty prompt renders dim placeholder, typing hides it" {
     let ed = Editor.new(80, move Theme.dark())
     let seq = Editor.redraw_hint(mut ed, "", true).to_str()?
-    assert seq == "\r  \u{1b}[1;38;5;75m❯\u{1b}[0m \u{1b}[38;5;245m输入消息，/help 查看命令\u{1b}[0m\u{1b}[K\u{1b}[24D"
+    assert seq == "\r  \u{1b}[1;38;5;255m❯\u{1b}[0m \u{1b}[38;5;245m输入消息，/help 查看命令\u{1b}[0m\u{1b}[K\u{1b}[24D"
     // placeholder 不是输入内容
     assert Editor.text(ed) == ""
     // 有输入：不显示 placeholder
@@ -1091,10 +1091,10 @@ test "vt t58: prompt block renders gutter + ❯, continuation aligns with body" 
     // 块顶 = 2 空格 + ❯ + 空格；续行 = 4 空格（与正文首字对齐）
     let ed = Editor.new(80, move Theme.dark())
     let _ = Editor.feed_bytes(mut ed, b"hi", 1_000_000)
-    assert Editor.redraw(mut ed).to_str()? == "\r  \u{1b}[1;38;5;75m❯\u{1b}[0m hi\u{1b}[K"
+    assert Editor.redraw(mut ed).to_str()? == "\r  \u{1b}[1;38;5;255m❯\u{1b}[0m hi\u{1b}[K"
     let m = Editor.new(80, move Theme.dark())
     let _ = Editor.feed_bytes(mut m, b"ab\ncd", 1_000_000)
-    assert Editor.redraw(mut m).to_str()? == "\r  \u{1b}[1;38;5;75m❯\u{1b}[0m ab\u{1b}[K\n\r    cd\u{1b}[K"
+    assert Editor.redraw(mut m).to_str()? == "\r  \u{1b}[1;38;5;255m❯\u{1b}[0m ab\u{1b}[K\n\r    cd\u{1b}[K"
 }
 
 test "vt t58: prompt geometry wraps at usable (cols-4), CJK caret intact" {
@@ -1102,7 +1102,7 @@ test "vt t58: prompt geometry wraps at usable (cols-4), CJK caret intact" {
     let ed = Editor.new(14, move Theme.dark())
     let _ = Editor.feed_bytes(mut ed, std.bytes.of_str("汉汉汉汉").view_of(), 1_000_000)
     let seq = Editor.redraw(mut ed).to_str()?
-    assert seq == "\r  \u{1b}[1;38;5;75m❯\u{1b}[0m 汉汉汉汉\u{1b}[K"
+    assert seq == "\r  \u{1b}[1;38;5;255m❯\u{1b}[0m 汉汉汉汉\u{1b}[K"
     assert ed.geom == .Some(BlockGeom { caret_row: 0, caret_col: 11, total: 1 })
     // 5 汉：2+10=12 > 10 → 2 物理行；caret 块尾绝对列 14 → (1,4)
     let e2 = Editor.new(14, move Theme.dark())
@@ -1118,7 +1118,7 @@ test "vt t58: placeholder clips to usable-2 and sits after gutter" {
     // cols=14 → usable=10 → placeholder 截 8 列（4 汉）
     let ed = Editor.new(14, move Theme.dark())
     let seq = Editor.redraw_hint(mut ed, "", true).to_str()?
-    assert seq.starts_with("\r  \u{1b}[1;38;5;75m❯\u{1b}[0m \u{1b}[38;5;245m输入消息\u{1b}[0m")
+    assert seq.starts_with("\r  \u{1b}[1;38;5;255m❯\u{1b}[0m \u{1b}[38;5;245m输入消息\u{1b}[0m")
     assert !seq.contains("，")
     assert ed.geom == .Some(BlockGeom { caret_row: 0, caret_col: 4, total: 1 })
 }
@@ -1212,7 +1212,7 @@ test "vt t60: light theme markdown uses light palette values" {
     let md = MarkdownStream.new(l.clone())
     let out = feed_all(mut md, "# 标题\n")
     assert out == "${l.h1}标题${l.reset}\n"
-    assert out != "\u{1b}[1;4;38;5;75m标题\u{1b}[0m\n"
+    assert out != "\u{1b}[1;4;38;5;255m标题\u{1b}[0m\n"
 }
 
 test "vt t60: theme_from_env priority — NO_COLOR > explicit > COLORFGBG > default" {
