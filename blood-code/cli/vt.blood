@@ -1622,10 +1622,15 @@ fn redraw_prompt(mut ed: vt.Editor, images: [str]) -> std.bytes.Bytes {
     return vt.Editor.redraw_hint(mut ed, image_placeholder(images), true)
 }
 
-/// T-60: OSC 11 背景色探测（raw enter 后、首绘前；cooked fallback 不探测）。
-/// NO_COLOR / exact light|dark pin → 跳过；自定义主题名保留探测并按回复重解析。发 ESC]11;?ESC\，最多等 ~150ms；
-/// 回复判亮度改 ctx.theme；窗口内用户键入的其它字节剥离回复后原序返回
+/// T-60/T-77: 主题背景探测（raw enter 后、首绘前；cooked fallback 不探测）。
+/// NO_COLOR / exact light|dark pin → 跳过；发 OSC 11（ESC]11;?ESC\）与
+/// color-scheme 查询（ESC[?996n），最多等 ~150ms；回复优先 997;1n/2n，
+/// 否则 OSC 11 亮度；窗口内用户键入的其它字节剥离回复后原序返回
 /// （调用方喂回编辑器，不丢不乱序）。无回复/超时 → 保持现主题。
+fn theme_probe_queries() -> str {
+    return "\u{1b}]11;?\u{1b}\\\u{1b}[?996n"
+}
+
 fn probe_osc11_theme(mut ctx: VtContext) -> std.bytes.Bytes
     needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.os.Libc }
 {
@@ -1634,7 +1639,7 @@ fn probe_osc11_theme(mut ctx: VtContext) -> std.bytes.Bytes
     if (std.sys.Env.var("NO_COLOR") ?? "") != "" { return leftover }
     let explicit = std.sys.Env.var("BLOOD_CODE_THEME") ?? ""
     if vt.is_pin_theme(explicit) { return leftover }
-    std.sys.Stdio.write_out(std.bytes.of_str("\u{1b}]11;?\u{1b}\\").view_of()) ?? ()
+    std.sys.Stdio.write_out(std.bytes.of_str(theme_probe_queries()).view_of()) ?? ()
     let acc = std.bytes.Bytes.new()
     let scratch: [u8; 256] = [0; 256]
     let deadline = std.perf.now_ns() + 150_000_000
@@ -1648,8 +1653,11 @@ fn probe_osc11_theme(mut ctx: VtContext) -> std.bytes.Bytes
         let n = try { std.os.Libc.read(0, mut scratch)? } catch { std.os.Errno { .. } => 0 }
         if n == 0 { break }
         acc.push_bytes(scratch[0..n.to_u64()])
-        if vt.parse_osc11_reply(acc.to_str() ?? "") is .Some(rgb) {
-            let want_light = vt.osc11_is_light(rgb)
+        let reply_text = acc.to_str() ?? ""
+        let scheme = vt.parse_color_scheme_reply(reply_text)
+        let osc11 = vt.parse_osc11_reply(reply_text)
+        let decided = vt.probe_light_from_replies(scheme, osc11)
+        if decided is .Some(want_light) {
             let wanted: Option<str> = match ctx.theme_name {
                 .Some(n) => .Some(n.clone()),
                 .None => .None,

@@ -871,14 +871,15 @@ fn hex_val(b: u8) -> u64 {
     return 0
 }
 
-/// 从输入字节剥离完整 OSC 11 回复（含前导 ESC]11; 到 BEL/ST）；
-/// 其余字节原序保留。半截回复不剥（等下一片收完再剥）。
+/// 从输入字节剥离完整 OSC 11 回复（含前导 ESC]11; 到 BEL/ST）与
+/// 颜色方案回复（ESC[?997;<digits>n）；其余字节原序保留。
+/// 半截回复不剥（等下一片收完再剥）。
 pub fn strip_osc11_reply(bs: [u8]) -> std.bytes.Bytes {
     let out = std.bytes.Bytes.new()
     let n = bs.len()
     let i: u64 = 0
     while i < n {
-        // 找 ESC ] 1 1 ;
+        // OSC 11: ESC ] 1 1 ;
         if bs[i] == 27 && i + 4 < n && bs[i + 1] == 93 && bs[i + 2] == 49 && bs[i + 3] == 49 && bs[i + 4] == 59 {
             // 找终结符
             let j = i + 5
@@ -893,10 +894,40 @@ pub fn strip_osc11_reply(bs: [u8]) -> std.bytes.Bytes {
                 continue
             }
         }
+        // 颜色方案回复: ESC [ ? 9 9 7 ; <digits> n
+        if bs[i] == 27 && i + 6 < n && bs[i + 1] == 91 && bs[i + 2] == 63 && bs[i + 3] == 57 && bs[i + 4] == 57 && bs[i + 5] == 55 && bs[i + 6] == 59 {
+            let j = i + 7
+            if j < n && bs[j] >= 48 && bs[j] <= 57 {
+                let k = j
+                while k < n && bs[k] >= 48 && bs[k] <= 57 { k += 1 }
+                if k < n && bs[k] == 110 {
+                    i = k + 1
+                    continue
+                }
+            }
+        }
         out.push_byte(bs[i])
         i += 1
     }
     return out
+}
+
+/// T-77: 颜色方案查询回复（CSI ?997;1n=dark / 2n=light）解析。
+/// 允许前后噪声（与 parse_osc11_reply 同口径）；半截/错值 → None。
+pub fn parse_color_scheme_reply(s: str) -> Option<bool> {
+    let missing = 0xffff_ffff_ffff_ffffu64
+    let dark_at = try { s.find("\u{1b}[?997;1n")? } catch { std.NotFound { .. } => missing }
+    let light_at = try { s.find("\u{1b}[?997;2n")? } catch { std.NotFound { .. } => missing }
+    if dark_at == missing && light_at == missing { return .None }
+    if dark_at <= light_at { return .Some(false) }
+    return .Some(true)
+}
+
+/// T-77: 探测回复判定：scheme（997;1n/2n）优先；无 scheme 时用 OSC 11 亮度；两者皆无 → None。
+pub fn probe_light_from_replies(scheme: Option<bool>, osc11_rgb: Option<str>) -> Option<bool> {
+    if scheme is .Some(light) { return .Some(light) }
+    if osc11_rgb is .Some(rgb) { return .Some(osc11_is_light(rgb)) }
+    return .None
 }
 
 /// T-60: 色板移入 Theme（dark 构造锁定原值）。

@@ -4251,3 +4251,12 @@ test "vt t75 wiring: custom theme quantizes to 256 on Apple_Terminal" {
     }
     }
 }
+
+
+// ---- T-77: 探测查询包含 OSC 11 与 color-scheme ----
+
+test "vt t77 wiring: theme probe sends OSC11 and color-scheme queries" {
+    let q = theme_probe_queries()
+    assert q.contains("\u{1b}]11;?")
+    assert q.contains("\u{1b}[?996n")
+}
