@@ -1588,3 +1588,25 @@ test "vt t69: 20-col CJK table falls back to key-value list through wrap_margine
         }
     }
 }
+
+// ---- T-71: ISSUE-5 普通 box 起始正文不再被当表格跳过折行 ----
+
+test "vt t71: ordinary box-prefixed prose wraps at 20 cols" {
+    let cols: u64 = 20
+    let a = wrap_margined("┌${std.text.repeat("x", 30)}\n", cols, Theme.dark())
+    assert a.len() > 1
+    for r in a.view_of() {
+        let p0 = strip_esc(r)
+        assert p0.ends_with("\n")
+        let plain = p0[0..p0.len() - 1].clone()
+        assert std.text.str_width(plain) <= cols - RIGHT
+    }
+    let b = wrap_margined("│ ${std.text.repeat("x", 30)} │\n", cols, Theme.dark())
+    assert b.len() > 1
+    for r in b.view_of() {
+        let p0 = strip_esc(r)
+        assert p0.ends_with("\n")
+        let plain = p0[0..p0.len() - 1].clone()
+        assert std.text.str_width(plain) <= cols - RIGHT
+    }
+}

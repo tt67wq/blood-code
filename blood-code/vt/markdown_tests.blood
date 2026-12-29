@@ -426,3 +426,61 @@ test "markdown: table fallback and wrapped box keep plain theme zero SGR" {
     assert out2.contains("项目: C")
     assert !out2.contains("\u{1b}")
 }
+
+// ---- T-71: ISSUE-5 边界（窄屏无数据行/列过多/1 列/空单元格）----
+
+test "markdown: header-only narrow table keeps header list" {
+    let s = MarkdownStream.new_with_cols(move Theme.dark(), 20)
+    let text = "| 项目 | 说明 |\n| --- | --- |\n"
+    assert feed_text(mut s, text) == ""
+    let out = strip_ansi(flush_text(mut s))
+    assert out == "项目: \n说明: \n"
+    for row in out.split("\n") {
+        if !row.is_empty() { assert std.text.str_width(row) <= 16 }
+    }
+}
+
+test "markdown: 40-col too many columns uses second list fallback" {
+    let s = MarkdownStream.new_with_cols(move Theme.dark(), 40)
+    let text = "| 列一 | 列二 | 列三 | 列四 | 列五 | 列六 | 列七 |\n| --- | --- | --- | --- | --- | --- | --- |\n| 值一 | 值二 | 值三 | 值四 | 值五 | 值六 | 值七 |\n"
+    assert feed_text(mut s, text) == ""
+    let out = strip_ansi(flush_text(mut s))
+    assert !out.contains("┌")
+    assert out.contains("列一: 值一")
+    assert out.contains("列二:")
+    for row in out.split("\n") {
+        if !row.is_empty() { assert std.text.str_width(row) <= 36 }
+    }
+}
+
+test "markdown: one-column table stays readable at 20 and 40 cols" {
+    let text = "| 项目 |\n| --- |\n| 值 |\n"
+    let s20 = MarkdownStream.new_with_cols(move Theme.dark(), 20)
+    assert feed_text(mut s20, text) == ""
+    let out20 = strip_ansi(flush_text(mut s20))
+    assert out20 == "项目: 值\n"
+    assert std.text.str_width(out20.split("\n")[0]) <= 16
+    let s40 = MarkdownStream.new_with_cols(move Theme.dark(), 40)
+    assert feed_text(mut s40, text) == ""
+    let out40 = strip_ansi(flush_text(mut s40))
+    assert out40.contains("┌")
+    assert out40.contains("项目")
+    assert out40.contains("值")
+    for row in out40.split("\n") {
+        if !row.is_empty() { assert std.text.str_width(row) <= 36 }
+    }
+}
+
+test "markdown: narrow fallback handles empty cells and right center alignment" {
+    let s = MarkdownStream.new_with_cols(move Theme.dark(), 20)
+    let text = "| 键 | 值 | 标 |\n| :-- | --: | :-: |\n|  | 右 |  |\n"
+    assert feed_text(mut s, text) == ""
+    let out = strip_ansi(flush_text(mut s))
+    assert out.contains("键: ")
+    assert out.contains("值: 右")
+    assert out.contains("标:")
+    assert !out.contains("┌")
+    for row in out.split("\n") {
+        if !row.is_empty() { assert std.text.str_width(row) <= 16 }
+    }
+}
