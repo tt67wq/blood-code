@@ -23,10 +23,11 @@ pub fn compact_at_tokens(usable: u64, percent: u64, tokens: u64) -> u64 {
     return std.num.max(at, MIN_TOKENS)
 }
 
-/// Named token estimate for callers that pass estimates around.
+/// Estimated tokens including attachments. image_tokens is a subset of tokens.
 @derive(Copy)
 pub struct Estimate {
     pub tokens: u64,
+    pub image_tokens: u64 = 0,
 }
 
 /// Compaction cut: `[0, summarize_through)` feeds the summary request
@@ -38,9 +39,15 @@ pub struct Plan {
     pub summarize_through: u64,
 }
 
-// shortcut: chars/4 rough estimate; a real tokenizer waits until M5 needs one
+// Keep the existing UTF-8 byte count for both estimation and the retention plan.
 priv fn message_chars(m: gateway.ChatMessage) -> u64 {
     m.content.len() + m.tool_calls_json.len()
+}
+
+priv const BYTES_PER_TOKEN: u64 = 4
+
+priv fn attachment_tokens(m: gateway.ChatMessage) -> u64 {
+    m.images.len() * IMAGE_TOKENS
 }
 
 /// T-43: flat per-image token estimate. A real vision tokenizer waits until
@@ -48,51 +55,35 @@ priv fn message_chars(m: gateway.ChatMessage) -> u64 {
 /// (otherwise compaction would treat a huge screenshot as free context).
 priv const IMAGE_TOKENS: u64 = 1000
 
+/// One counter per conversation scan. Credit each group of four bytes to
+/// the message that completes it, so any breakdown sums to the same total.
+@derive(Copy)
+pub struct TokenCounter {
+    priv remainder: u64,
+}
+
+pub fn TokenCounter.new() -> TokenCounter {
+    TokenCounter { remainder: 0 }
+}
+
+pub fn TokenCounter.count(mut c: TokenCounter, m: gateway.ChatMessage) -> Estimate {
+    let bytes = c.remainder + message_chars(m)
+    c.remainder = bytes % BYTES_PER_TOKEN
+    let image_tokens = attachment_tokens(m)
+    return Estimate { tokens: bytes / BYTES_PER_TOKEN + image_tokens, image_tokens }
+}
+
 /// Rough token estimate over content and tool_calls_json, plus a flat
 /// IMAGE_TOKENS per attached image (T-43).
 // contract wrote `view [T]`; toolchain 0.0.23 lowers view slices to invalid_bir,
 // so the borrow form `[T]` carries the same read-only semantics (T-10 note).
 pub fn estimate_tokens(messages: [gateway.ChatMessage]) -> u64 {
-    estimate_context(messages).total()
-}
-
-/// Current message estimates for /status, independent of gateway usage.
-@derive(Copy)
-pub struct ContextEstimate {
-    pub system: u64 = 0,
-    pub summary: u64 = 0,
-    pub history: u64 = 0,
-    pub tools: u64 = 0,
-    pub images: u64 = 0,
-}
-
-pub fn ContextEstimate.total(e: ContextEstimate) -> u64 {
-    e.system + e.summary + e.history + e.tools + e.images
-}
-
-pub fn estimate_context(messages: [gateway.ChatMessage]) -> ContextEstimate {
-    let parts = ContextEstimate {}
-    let carry = 0u64
-    for i in 0..messages.len() {
-        let m = messages[i]
-        // Carry fractional tokens between messages, rounding only the total down.
-        let content = (carry + m.content.len()) / 4
-        let chars = carry + message_chars(m)
-        // The remaining tokens come from tool_calls_json, even on assistant messages.
-        parts.tools += chars / 4 - content
-        carry = chars % 4
-        if m.role == "system" {
-            parts.system += content
-        } else if i == 1 && m.role == "user" && m.content.starts_with(SUMMARY_PREFIX) {
-            parts.summary += content
-        } else if m.role == "tool" {
-            parts.tools += content
-        } else {
-            parts.history += content
-        }
-        parts.images += m.images.len() * IMAGE_TOKENS
+    let counter = TokenCounter.new()
+    let total: u64 = 0
+    for m in messages {
+        total += counter.count(m).tokens
     }
-    return parts
+    return total
 }
 
 /// Compaction starts once the estimate passes 80% of the budget.
@@ -119,7 +110,7 @@ pub fn plan(messages: [gateway.ChatMessage], budget: u64) -> Plan {
             starts.push(i)
         }
     }
-    let room = budget * KEPT_PERCENT / 100 * 4
+    let room = budget * KEPT_PERCENT / 100 * BYTES_PER_TOKEN
     loop (k: u64 = starts.len(), acc: u64 = 0, boundary: u64 = n) {
         if k == 0 {
             break Plan { keep_from: boundary, summarize_through: boundary }
@@ -137,18 +128,37 @@ pub fn plan(messages: [gateway.ChatMessage], budget: u64) -> Plan {
     }
 }
 
-priv const SUMMARY_PREFIX: str = "[conversation summary]\n"
-
 /// The summary stands in for the compacted prefix as one user message.
 pub fn summary_message(summary: str) -> gateway.ChatMessage {
-    gateway.ChatMessage { role: "user", content: "${SUMMARY_PREFIX}${summary}" }
+    gateway.ChatMessage { role: "user", content: "[conversation summary]\n${summary}" }
+}
+
+/// 压缩升级 A：首条 user 消息固定保留（不压进摘要）。返回 messages[1] 是否
+/// 是那条要固定保留的 user（非空 user 才保留；system 之后没接 user → false）。
+pub fn keeps_first_user(messages: [gateway.ChatMessage]) -> bool {
+    if messages.len() < 2 { return false }
+    return messages[1].role == "user" && !messages[1].content.is_empty()
+}
+
+/// 压缩升级 A：喂摘要的 prefix 起点。首条 user 固定保留时不进摘要，
+/// 返回 2；否则沿用原口径 1。
+pub fn summarize_start(messages: [gateway.ChatMessage], p: Plan) -> u64 {
+    if p.summarize_through <= 1 { return p.summarize_through }
+    if keeps_first_user(messages) { return 2 }
+    return 1
 }
 
 /// Request text asking the model to compress the given messages (Chinese).
 /// Summary generation itself goes through the gateway in T-10; this package
 /// only builds the prompt.
 pub fn summarize_prompt(messages: [gateway.ChatMessage]) -> str {
-    let s = "请把以下对话压缩成要点摘要：保留关键事实、决定、规则、任务状态和未完成事项，用中文输出。\n\n"
+    let s = "请把以下对话压缩成结构化摘要，用中文输出，按下面五个小节依次写（没有内容的小节写「无」）：\n"
+    s.push("## 任务目标\n当前要解决的问题、验收标准与约束。\n")
+    s.push("## 已定决策\n已经拍板的方案、取舍与理由，不再重开讨论。\n")
+    s.push("## 关键事实与路径\n涉及的标识符、文件名、路径、命令、数字；保留精确的标识符与路径，不要改写或概括成人话。\n")
+    s.push("## 未完成事项\n还差什么、下一步做什么、卡在哪里。\n")
+    s.push("## 关键错误与修复\n踩过的坑、报错原文要点、已采用的修复或规避办法。\n")
+    s.push("总长度控制在 1200 字以内，只输出摘要正文。\n\n")
     for m in messages {
         s.push("[${m.role}]\n")
         if !m.content.is_empty() {

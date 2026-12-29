@@ -43,6 +43,7 @@ Config lives under `~/.blood-code/`; settings are read from `~/.blood-code/setti
 |---|---|
 | `provider` | Active provider name |
 | `models.<provider>` | Model name used for that provider |
+| `effort` | Top level; default reasoning effort level applied when `--effort` is absent (unmapped = ignored) |
 | `providers.<provider>.base_url` | Gateway base URL (requests go to `<base_url>/chat/completions`) |
 | `providers.<provider>.auth` | Gateway auth settings |
 | `providers.<provider>.model_metadata.<model>.context_window` | Model context window, used for the compaction budget and status line |
@@ -65,9 +66,7 @@ Environment variables:
 
 ```sh
 blood-code                          # VT interactive mode (default; requires a real terminal)
-blood-code --tui                    # same as above
-blood-code --tui --resume <id>      # resume into VT interactive mode (history pre-filled)
-blood-code --resume <id>            # same as above
+blood-code --resume <id>            # resume a session into VT interactive (history pre-filled)
 blood-code --resume <id> "prompt"   # resume, single turn (streams to stdout)
 blood-code "prompt"                 # new session, single turn
 blood-code --list                   # list the 20 most recent sessions
@@ -103,7 +102,7 @@ During a turn, ESC / Ctrl+C only interrupt that turn and return to the prompt; t
 | `/new` | Start a new session |
 | `/reset` | Clear the current conversation context (only the system message remains; the log is kept) |
 | `/resume [number\|id]` | List sessions for the current directory numbered, switch in-process by number/id; switch directly with an argument |
-| `/status` | Show configuration, session ID, last measured prompt tokens (if available), and current context estimates by category |
+| `/status` | Show current configuration and session ID |
 | `/effort [level]` | Show or switch the reasoning effort for the current model |
 | `/skills [name]` | List skills; pass a name to activate and inject it |
 | `/copy` | Copy the last assistant reply to the system clipboard (pbcopy/xclip) |

@@ -43,6 +43,7 @@ make lint     # blood lint
 |---|---|
 | `provider` | 当前 provider 名 |
 | `models.<provider>` | 该 provider 使用的模型名 |
+| `effort` | 顶层；未给 `--effort` 时的默认推理力度（须在 reasoning_efforts 映射内，未映射忽略） |
 | `providers.<provider>.base_url` | 网关地址（请求发往 `<base_url>/chat/completions`） |
 | `providers.<provider>.auth` | 网关鉴权配置 |
 | `providers.<provider>.model_metadata.<model>.context_window` | 模型上下文窗口，用于压缩预算与状态行 |
@@ -65,9 +66,7 @@ make lint     # blood lint
 
 ```sh
 blood-code                          # VT 交互（无参即进；需要真终端）
-blood-code --tui                    # 同上
-blood-code --tui --resume <id>      # 续会话进 VT 交互（预填历史）
-blood-code --resume <id>            # 同上
+blood-code --resume <id>            # 续会话进 VT 交互（预填历史）
 blood-code --resume <id> "一句话"    # 续会话单轮（stdout 流式输出）
 blood-code "一句话"                  # 新会话单轮
 blood-code --list                   # 最近 20 条会话列表
@@ -103,7 +102,7 @@ blood-code --effort <level> ...     # 任意模式可加；level 须在模型 re
 | `/new` | 新建会话 |
 | `/reset` | 清空当前会话上下文（messages 只留 system；日志不删） |
 | `/resume [number\|id]` | 列当前路径的会话编号列表，输编号/id 进程内切换；带参直切 |
-| `/status` | 显示运行配置、会话 ID、最近一次实测的输入 token 数（如有）及当前上下文分项估算 |
+| `/status` | 显示运行配置与会话 ID |
 | `/effort [level]` | 查看/切换当前模型的推理力度 |
 | `/skills [name]` | 列出 skills；带名启用注入 |
 | `/copy` | 复制最后一条 assistant 回复到系统剪贴板（pbcopy/xclip） |
