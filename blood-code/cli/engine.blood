@@ -131,7 +131,7 @@ fn chat_prechecked(settings: config.Settings, messages: [gateway.ChatMessage], c
         let (d, k) = gateway.acc_apply_stream(mut acc, ev.data)
         on_stream(d, k)
     }
-    return gateway.Reply { text: acc.text, events: events, done: done, tool_calls: gateway.acc_calls(acc), prompt_tokens: acc.prompt_tokens }
+    return gateway.Reply { text: acc.text, events: events, done: done, tool_calls: gateway.acc_calls(acc), prompt_tokens: acc.prompt_tokens, truncated: acc.truncated }
 }
 
 /// maybe_compact 的收尾形态（T-14）：summary_failed 表示本轮触发过压缩但摘要失败
@@ -162,6 +162,9 @@ pub fn run_turn(settings: config.Settings, mut t: Turn, mut messages: Vec<gatewa
     let hit_limit = true
     let summary_failed = false
     let cancelled = false
+    // T-112 (#23): tool batch dropped as incomplete; the gate already warned,
+    // so the tail must not add the generic stream-ended warning.
+    let incomplete_tool_reply = false
     // T-38: last non-zero reply.prompt_tokens across rounds (0 = unknown).
     let prompt_tokens: u64 = 0
     // 0 = unbounded (fx default); env override sets a finite anti-runaway cap.
@@ -284,6 +287,18 @@ pub fn run_turn(settings: config.Settings, mut t: Turn, mut messages: Vec<gatewa
             hit_limit = false
             break
         }
+        // T-112 (#23): a tool-call reply is only executable when the stream
+        // finished cleanly ([DONE] seen) and was not truncated by length.
+        // Drop the whole batch: no assistant_tools/tool frames, no execution,
+        // no follow-up request; keep the text received so far.
+        if !(r.done && !r.truncated) {
+            final_text = r.text.clone()
+            done = false
+            hit_limit = false
+            incomplete_tool_reply = true
+            on_event(.Warning { text: "warning: incomplete tool reply (stream ended without [DONE] or truncated by length); tool calls not executed" })
+            break
+        }
         let calls_json = tool_calls_array(r.tool_calls.view_of())
         messages.push(gateway.ChatMessage { role: "assistant", content: "", tool_calls_json: calls_json.clone() })
         t.log.append_assistant_tools(t.turn, calls_json)?
@@ -380,7 +395,7 @@ pub fn run_turn(settings: config.Settings, mut t: Turn, mut messages: Vec<gatewa
         on_event(.Warning { text: "warning: stopped after ${guard_malformed} rounds of malformed tool arguments; the model kept sending invalid codemode calls" })
     } else if hit_limit {
         on_event(.Warning { text: "warning: reached round limit (${cap}); partial reply saved to ${t.dir}/log.jsonl" })
-    } else if !done && !summary_failed {
+    } else if !done && !summary_failed && !incomplete_tool_reply {
         on_event(.Warning { text: "warning: stream ended without [DONE]; partial reply saved to ${t.dir}/log.jsonl" })
     }
     // mut 形参不能 move-out（T-9 [T] 教训）：outcome 拿 clone，调用方原 messages 保持可用
@@ -428,6 +443,17 @@ fn maybe_compact(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, settings: 
     ]
     let summary = try {
         let reply = gateway.chat(settings.base_url, settings.model, req, { _delta => () })?
+        // 既有：空白摘要（含 HTTP 错误体零事件 → 空文本）保持原文案。
+        if reply.text.trim().is_empty() {
+            on_event(.Warning { text: "warning: compaction summary was empty; continuing with full history" })
+            return CompactOutcome { compacted: false, summary_failed: true }
+        }
+        // T-112 (#16): a non-empty summary only replaces history when the
+        // stream finished cleanly and was not truncated by length.
+        if !reply.done || reply.truncated {
+            on_event(.Warning { text: "warning: compaction summary incomplete; continuing with full history" })
+            return CompactOutcome { compacted: false, summary_failed: true }
+        }
         reply.text
     } catch {
         http.ClientError.Request { .. } => {
@@ -446,10 +472,6 @@ fn maybe_compact(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, settings: 
             on_event(.Warning { text: "warning: compaction summary request failed; continuing with full history" })
             return CompactOutcome { compacted: false, summary_failed: true }
         },
-    }
-    if summary.trim().is_empty() {
-        on_event(.Warning { text: "warning: compaction summary was empty; continuing with full history" })
-        return CompactOutcome { compacted: false, summary_failed: true }
     }
     // covers_through_seq = 被摘要前缀末条消息对应落盘帧的 seq（T-14）。
     // 本轮 pending user 帧（以及摘要没盖到的工具帧）已落盘但不在前缀里，
@@ -478,11 +500,16 @@ fn maybe_compact(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, settings: 
         let fold_warn = "warning: summary block fold failed; keeping existing summary blocks"
         let _ = try {
             let reply = gateway.chat(settings.base_url, settings.model, fold_req, { _delta => () })?
-            let text = reply.text
-            if text.trim().is_empty() {
+            // T-112 (#16): fold only complete, untruncated summaries.
+            if !reply.done || reply.truncated {
                 on_event(.Warning { text: fold_warn.clone() })
             } else {
-                blocks = session.fold_apply(blocks.view_of(), k, text)
+                let text = reply.text
+                if text.trim().is_empty() {
+                    on_event(.Warning { text: fold_warn.clone() })
+                } else {
+                    blocks = session.fold_apply(blocks.view_of(), k, text)
+                }
             }
         } catch {
             http.ClientError.Request { .. } => on_event(.Warning { text: fold_warn.clone() }),

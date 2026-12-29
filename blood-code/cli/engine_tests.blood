@@ -33,6 +33,10 @@ fn finish_chunk() -> str {
     return "{\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}"
 }
 
+fn length_chunk() -> str {
+    return "{\"choices\":[{\"delta\":{},\"finish_reason\":\"length\"}]}"
+}
+
 /// 假网关：监听 127.0.0.1:port，按请求顺序回放 replies。
 /// Content-Length 请求体读完整才回下一段（compaction 的纯文本请求也走这里）。
 fn fake_gateway(port: u16, replies: [str], tok: std.tasks.CancelToken, capture_dir: str = "") -> u64 needs { std.sys.Net, std.tasks.Tasks, std.sys.Fs } fails { std.sys.IoError } {
@@ -2522,6 +2526,200 @@ test "engine t96: real cancel during a bridge run_command still ends the turn cl
                 assert events[events.len() - 1].contains("turn interrupted")
                 let frames = session.replay("${dir}/log.jsonl")?
                 assert frames[frames.len() - 1].item_type == "assistant"
+            } catch { e => { src.cancel(); fail e } }
+        }
+    }
+}
+// ---- T-112 (#23/#16): incomplete/truncated replies must not execute tool batches or write summaries ----
+
+test "engine t112: finish_reason=length with tool_calls skips the batch" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+        let port: u16 = 39996
+        let script_args = "{\"script\": \"text(\\\"执行了\\\")\"}"
+        let replies = [
+            sse_reply([delta_chunk("先写点字"), tool_chunk("call_l1", script_args), length_chunk()], true),
+            sse_reply([delta_chunk("SENTINEL")], true),
+        ]
+        let td = std.r#test.TempDir.with_prefix("t112a")?
+        defer td.close()?
+        let dir = td.join("a1")?
+        let t0 = turn_with_log(dir, "a1")?
+        let src = std.tasks.CancelSource.new()
+        defer src.close()
+        scope {
+            let server = fork { fake_gateway(port, replies, src.token())? }
+            try {
+                let t = t0
+                let events = Vec.new<str>()
+                let outcome: Option<TurnOutcome> = try run_turn(settings_for(port), mut t, mut base_messages(), 128_000, .None, { ev => events.push(event_line(ev)) })
+                src.cancel()
+                let poke: Option<std.os.Fd> = try { .Some(std.sys.Net.connect(.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f00_0001 }, port: port }, .None)?) } catch { std.sys.IoError { .. } => .None }
+                match poke { .Some(pfd) => std.sys.Net.close_quiet(move pfd), .None => () }
+                let joined = server.join()
+                let served = joined?
+                let .Some(out) = outcome else { fail std.sys.IoError { path: "run_turn failed", kind: .Other { code: 1 } } }
+                assert served == 1
+                assert events.len() == 2
+                assert events[0] == "D:先写点字"
+                assert events[1] == "W:warning: incomplete tool reply (stream ended without [DONE] or truncated by length); tool calls not executed"
+                assert out.done == false
+                assert out.cancelled == false
+                assert out.hit_limit == false
+                assert round_status(out.hit_limit, out.done) == 1
+                assert out.final_text == "先写点字"
+                let frames = session.replay("${dir}/log.jsonl")?
+                assert frames.len() == 3
+                assert frames[2].item_type == "assistant"
+                assert frames[2].text == "先写点字"
+                for f in frames.view_of() {
+                    assert f.item_type != "tool_result"
+                }
+                assert out.messages.len() == 3
+                for m in out.messages.view_of() {
+                    assert m.role != "tool"
+                }
+                assert out.messages[2].role == "assistant"
+                assert out.messages[2].content == "先写点字"
+            } catch { e => { src.cancel(); fail e } }
+        }
+    }
+}
+
+test "engine t112: stream without [DONE] with tool_calls skips the batch" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+        let port: u16 = 39997
+        let script_args = "{\"script\": \"text(\\\"执行了\\\")\"}"
+        let replies = [ sse_reply([tool_chunk("call_l2", script_args)], false) ]
+        let td = std.r#test.TempDir.with_prefix("t112b")?
+        defer td.close()?
+        let dir = td.join("b1")?
+        let t0 = turn_with_log(dir, "b1")?
+        let src = std.tasks.CancelSource.new()
+        defer src.close()
+        scope {
+            let server = fork { fake_gateway(port, replies, src.token())? }
+            try {
+                let t = t0
+                let events = Vec.new<str>()
+                let outcome: Option<TurnOutcome> = try run_turn(settings_for(port), mut t, mut base_messages(), 128_000, .None, { ev => events.push(event_line(ev)) })
+                src.cancel()
+                let poke: Option<std.os.Fd> = try { .Some(std.sys.Net.connect(.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f00_0001 }, port: port }, .None)?) } catch { std.sys.IoError { .. } => .None }
+                match poke { .Some(pfd) => std.sys.Net.close_quiet(move pfd), .None => () }
+                let joined = server.join()
+                let served = joined?
+                let .Some(out) = outcome else { fail std.sys.IoError { path: "run_turn failed", kind: .Other { code: 1 } } }
+                assert served == 1
+                assert events.len() == 1
+                assert events[0] == "W:warning: incomplete tool reply (stream ended without [DONE] or truncated by length); tool calls not executed"
+                assert out.done == false
+                assert out.cancelled == false
+                assert out.hit_limit == false
+                assert round_status(out.hit_limit, out.done) == 1
+                assert out.final_text == ""
+                let frames = session.replay("${dir}/log.jsonl")?
+                assert frames.len() == 3
+                assert frames[2].item_type == "assistant"
+                for f in frames.view_of() {
+                    assert f.item_type != "tool_result"
+                }
+                assert out.messages.len() == 3
+                for m in out.messages.view_of() {
+                    assert m.role != "tool"
+                }
+            } catch { e => { src.cancel(); fail e } }
+        }
+    }
+}
+
+test "engine t112: truncated summary is not written as checkpoint" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+        let port: u16 = 39998
+        let long = std.text.repeat("这是一段很长的历史消息内容用来把预算撑爆，", 40)
+        let replies = [
+            sse_reply([delta_chunk("半截摘要"), length_chunk()], true),
+            sse_reply([delta_chunk("照常回答")], true),
+        ]
+        let td = std.r#test.TempDir.with_prefix("t112c")?
+        defer td.close()?
+        let dir = td.join("c1")?
+        let t0 = turn_with_log(dir, "c1")?
+        let src = std.tasks.CancelSource.new()
+        defer src.close()
+        scope {
+            let server = fork { fake_gateway(port, replies, src.token())? }
+            try {
+                let t = t0
+                let messages = base_messages()
+                messages.push(gateway.ChatMessage { role: "user", content: long.clone() })
+                messages.push(gateway.ChatMessage { role: "assistant", content: long.clone() })
+                let events = Vec.new<str>()
+                let outcome: Option<TurnOutcome> = try run_turn(settings_for(port), mut t, mut messages, 200, .None, { ev => events.push(event_line(ev)) })
+                src.cancel()
+                let poke: Option<std.os.Fd> = try { .Some(std.sys.Net.connect(.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f00_0001 }, port: port }, .None)?) } catch { std.sys.IoError { .. } => .None }
+                match poke { .Some(pfd) => std.sys.Net.close_quiet(move pfd), .None => () }
+                let joined = server.join()
+                let served = joined?
+                let .Some(out) = outcome else { fail std.sys.IoError { path: "run_turn failed", kind: .Other { code: 1 } } }
+                assert served == 2
+                assert events.len() == 2
+                assert events[0] == "W:warning: compaction summary incomplete; continuing with full history"
+                assert events[1] == "D:照常回答"
+                assert out.final_text == "照常回答"
+                let frames = session.replay("${dir}/log.jsonl")?
+                assert frames.len() == 3
+                for f in frames.view_of() {
+                    assert f.item_type != "context_checkpoint"
+                }
+                for m in out.messages.view_of() {
+                    assert !m.content.contains("[conversation summary]")
+                }
+            } catch { e => { src.cancel(); fail e } }
+        }
+    }
+}
+
+test "engine t112: summary stream without [DONE] is not written as checkpoint" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+        let port: u16 = 39999
+        let long = std.text.repeat("这是一段很长的历史消息内容用来把预算撑爆，", 40)
+        let replies = [
+            sse_reply([delta_chunk("半截摘要")], false),
+            sse_reply([delta_chunk("照常回答")], true),
+        ]
+        let td = std.r#test.TempDir.with_prefix("t112d")?
+        defer td.close()?
+        let dir = td.join("d1")?
+        let t0 = turn_with_log(dir, "d1")?
+        let src = std.tasks.CancelSource.new()
+        defer src.close()
+        scope {
+            let server = fork { fake_gateway(port, replies, src.token())? }
+            try {
+                let t = t0
+                let messages = base_messages()
+                messages.push(gateway.ChatMessage { role: "user", content: long.clone() })
+                messages.push(gateway.ChatMessage { role: "assistant", content: long.clone() })
+                let events = Vec.new<str>()
+                let outcome: Option<TurnOutcome> = try run_turn(settings_for(port), mut t, mut messages, 200, .None, { ev => events.push(event_line(ev)) })
+                src.cancel()
+                let poke: Option<std.os.Fd> = try { .Some(std.sys.Net.connect(.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f00_0001 }, port: port }, .None)?) } catch { std.sys.IoError { .. } => .None }
+                match poke { .Some(pfd) => std.sys.Net.close_quiet(move pfd), .None => () }
+                let joined = server.join()
+                let served = joined?
+                let .Some(out) = outcome else { fail std.sys.IoError { path: "run_turn failed", kind: .Other { code: 1 } } }
+                assert served == 2
+                assert events.len() == 2
+                assert events[0] == "W:warning: compaction summary incomplete; continuing with full history"
+                assert events[1] == "D:照常回答"
+                assert out.final_text == "照常回答"
+                let frames = session.replay("${dir}/log.jsonl")?
+                assert frames.len() == 3
+                for f in frames.view_of() {
+                    assert f.item_type != "context_checkpoint"
+                }
+                for m in out.messages.view_of() {
+                    assert !m.content.contains("[conversation summary]")
+                }
             } catch { e => { src.cancel(); fail e } }
         }
     }

@@ -257,3 +257,35 @@ test "t99: chat_request carries streaming timeouts (connect 10s / headers 120s /
     assert req.timeout.total_ms == 0
     assert req.timeout.idle_ms == 60_000
 }
+
+// ---- T-112 (#23/#16): finish_reason=length → truncated signal ----
+
+test "t112: acc_apply marks finish_reason=length as truncated" {
+    let acc = acc_new()
+    assert acc_apply(mut acc, "{\"choices\":[{\"delta\":{},\"finish_reason\":\"length\"}]}") == ""
+    assert acc.truncated
+    // finish_reason stop / absent stays false
+    let stop = acc_new()
+    let _ = acc_apply(mut stop, "{\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}")
+    assert !stop.truncated
+    let none = acc_new()
+    let _ = acc_apply(mut none, "{\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}")
+    assert !none.truncated
+}
+
+test "t112: truncated stays true across usage tail and later deltas" {
+    let acc = acc_new()
+    let _ = acc_apply(mut acc, "{\"choices\":[{\"delta\":{},\"finish_reason\":\"length\"}]}")
+    assert acc.truncated
+    let _ = acc_apply(mut acc, "{\"choices\":[],\"usage\":{\"prompt_tokens\":5}}")
+    assert acc.truncated
+    let _ = acc_apply(mut acc, "{\"choices\":[{\"delta\":{\"content\":\"x\"}}]}")
+    assert acc.truncated
+    assert acc.prompt_tokens == 5
+    assert acc.text == "x"
+}
+
+test "t112: Reply default truncated is false" {
+    let r = Reply { text: "x", events: 1u64, done: true }
+    assert !r.truncated
+}
