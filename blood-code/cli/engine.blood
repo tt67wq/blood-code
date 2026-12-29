@@ -446,6 +446,33 @@ fn maybe_compact(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, settings: 
     let new_block = session.SummaryBlock { from_seq: floor + 1u64, to_seq: covers, level: 0u64, summary: summary.clone() }
     let blocks = prev_blocks.clone()
     blocks.push(new_block)
+    // T-85: fold the oldest blocks when there are too many or their summaries are too large.
+    let k = session.fold_plan(blocks.view_of())
+    if k >= 2u64 {
+        let summaries = Vec.new<str>()
+        for i in 0..k {
+            summaries.push(blocks[i].summary.clone())
+        }
+        let fold_req = [
+            gateway.ChatMessage { role: "system", content: "你是对话压缩器。只输出摘要本身。" },
+            gateway.ChatMessage { role: "user", content: compactor.fold_prompt(summaries.view_of()) },
+        ]
+        let fold_warn = "warning: summary block fold failed; keeping existing summary blocks"
+        let _ = try {
+            let reply = gateway.chat(settings.base_url, settings.model, fold_req, { _delta => () })?
+            let text = reply.text
+            if text.trim().is_empty() {
+                on_event(.Warning { text: fold_warn.clone() })
+            } else {
+                blocks = session.fold_apply(blocks.view_of(), k, text)
+            }
+        } catch {
+            http.ClientError.Request { .. } => on_event(.Warning { text: fold_warn.clone() }),
+            http.ClientError.Response { .. } => on_event(.Warning { text: fold_warn.clone() }),
+            std.sys.IoError { .. } => on_event(.Warning { text: fold_warn.clone() }),
+            std.Malformed { .. } => on_event(.Warning { text: fold_warn.clone() }),
+        }
+    }
     // Publish before replacing the live prefix. A failed append leaves the old window intact.
     t.log.append_checkpoint(covers, summary, scope, blocks.view_of())?
     let compacted = compact_messages_blocks(messages.view_of(), p, blocks.view_of())

@@ -150,3 +150,16 @@ pub fn summarize_prompt(messages: [gateway.ChatMessage]) -> str {
     }
     return s
 }
+
+/// T-85: prompt for folding several earlier summaries into one higher-level summary.
+pub fn fold_prompt(summaries: [str]) -> str {
+    let s = "请把下面若干段较早的摘要合并成一个更高层摘要，保留关键事实、路径、决策与错误；总长度控制在 1200 字以内；只输出摘要正文。\n"
+    let i: u64 = 1u64
+    for summary in summaries {
+        s.push("[summary ${i}]\n")
+        s.push(summary)
+        s.push("\n\n")
+        i += 1u64
+    }
+    return s
+}

@@ -332,3 +332,76 @@ test "t83 latest_blocks: explicit blocks win, legacy migrates, blank/absent yiel
     ]
     assert session.latest_blocks(plain[..]).len() == 0
 }
+
+fn t85_block(from_seq: u64, to_seq: u64, level: u64, summary: str) -> session.SummaryBlock {
+    return session.SummaryBlock { from_seq: from_seq, to_seq: to_seq, level: level, summary: summary.clone() }
+}
+
+test "t85 fold_plan: count and byte thresholds" {
+    let zero: [session.SummaryBlock] = []
+    assert session.fold_plan(zero[..]) == 0
+    let one = [t85_block(1, 1, 0, "a")]
+    assert session.fold_plan(one[..]) == 0
+    let four = [
+        t85_block(1, 2, 0, "a"), t85_block(3, 4, 0, "b"),
+        t85_block(5, 6, 0, "c"), t85_block(7, 8, 0, "d"),
+    ]
+    assert session.fold_plan(four[..]) == 0
+    let five = [
+        t85_block(1, 2, 0, "a"), t85_block(3, 4, 0, "b"), t85_block(5, 6, 0, "c"),
+        t85_block(7, 8, 0, "d"), t85_block(9, 10, 0, "e"),
+    ]
+    assert session.fold_plan(five[..]) == 2
+    let six = [
+        t85_block(1, 2, 0, "a"), t85_block(3, 4, 0, "b"), t85_block(5, 6, 0, "c"),
+        t85_block(7, 8, 0, "d"), t85_block(9, 10, 0, "e"), t85_block(11, 12, 0, "f"),
+    ]
+    assert session.fold_plan(six[..]) == 3
+    let seven = [
+        t85_block(1, 2, 0, "a"), t85_block(3, 4, 0, "b"), t85_block(5, 6, 0, "c"),
+        t85_block(7, 8, 0, "d"), t85_block(9, 10, 0, "e"), t85_block(11, 12, 0, "f"),
+        t85_block(13, 14, 0, "g"),
+    ]
+    assert session.fold_plan(seven[..]) == 4
+    let chunk = std.text.repeat("a", 1024u64)
+    let exact = [
+        t85_block(1, 2, 0, chunk), t85_block(3, 4, 0, chunk),
+        t85_block(5, 6, 0, chunk), t85_block(7, 8, 0, chunk),
+    ]
+    assert session.fold_plan(exact[..]) == 0
+    let over_chunk = std.text.repeat("a", 1025u64)
+    let over = [
+        t85_block(1, 2, 0, over_chunk), t85_block(3, 4, 0, over_chunk),
+        t85_block(5, 6, 0, over_chunk), t85_block(7, 8, 0, over_chunk),
+    ]
+    assert session.fold_plan(over[..]) == 2
+}
+
+test "t85 fold_apply: folded coordinates/level/summary, remaining order, invalid k" {
+    let blocks = [
+        t85_block(10, 12, 0, "zero"),
+        t85_block(13, 15, 2, "one"),
+        t85_block(16, 20, 1, "two"),
+        t85_block(21, 25, 3, "three"),
+    ]
+    let folded = session.fold_apply(blocks[..], 2, "combined")
+    assert folded.len() == 3
+    assert folded[0].from_seq == 10 && folded[0].to_seq == 15
+    assert folded[0].level == 3 && folded[0].summary == "combined"
+    assert folded[1].from_seq == 16 && folded[1].to_seq == 20
+    assert folded[1].level == 1 && folded[1].summary == "two"
+    assert folded[2].from_seq == 21 && folded[2].to_seq == 25
+    assert folded[2].level == 3 && folded[2].summary == "three"
+    let all = session.fold_apply(blocks[..], 4, "top")
+    assert all.len() == 1
+    assert all[0].from_seq == 10 && all[0].to_seq == 25
+    assert all[0].level == 4 && all[0].summary == "top"
+    for k in [0u64, 1u64, 5u64] {
+        let same = session.fold_apply(blocks[..], k, "ignored")
+        assert same.len() == 4
+        assert same[0].summary == "zero" && same[0].level == 0
+        assert same[1].summary == "one" && same[1].level == 2
+        assert same[2].summary == "two" && same[2].level == 1
+        assert same[3].summary == "three" && same[3].level == 3
+    }
+}

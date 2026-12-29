@@ -163,6 +163,47 @@ pub fn latest_blocks(frames: [Frame]) -> Vec<SummaryBlock> {
     return out
 }
 
+pub const SUMMARY_BLOCKS_MAX: u64 = 4
+pub const SUMMARY_BLOCK_MAX_BYTES: u64 = 4096
+
+/// T-85: oldest k blocks to fold into one higher-level block (0 = none).
+pub fn fold_plan(blocks: [SummaryBlock]) -> u64 {
+    let n = blocks.len()
+    if n < 2u64 { return 0u64 }
+    let total: u64 = 0u64
+    for b in blocks {
+        total += b.summary.len()
+    }
+    if n <= SUMMARY_BLOCKS_MAX && total <= SUMMARY_BLOCK_MAX_BYTES {
+        return 0u64
+    }
+    if n > SUMMARY_BLOCKS_MAX {
+        return n - SUMMARY_BLOCKS_MAX + 1u64
+    }
+    return 2u64
+}
+
+/// T-85: fold blocks[0..k] into one higher-level block; invalid k clones.
+pub fn fold_apply(blocks: [SummaryBlock], k: u64, summary: str) -> Vec<SummaryBlock> {
+    let out = Vec.new<SummaryBlock>()
+    if k < 2u64 || k > blocks.len() {
+        for b in blocks {
+            out.push(SummaryBlock { from_seq: b.from_seq, to_seq: b.to_seq, level: b.level, summary: b.summary.clone() })
+        }
+        return out
+    }
+    let max_level: u64 = 0u64
+    for i in 0..k {
+        if blocks[i].level > max_level { max_level = blocks[i].level }
+    }
+    out.push(SummaryBlock { from_seq: blocks[0].from_seq, to_seq: blocks[k - 1u64].to_seq, level: max_level + 1u64, summary: summary.clone() })
+    for i in k..blocks.len() {
+        let b = blocks[i]
+        out.push(SummaryBlock { from_seq: b.from_seq, to_seq: b.to_seq, level: b.level, summary: b.summary.clone() })
+    }
+    return out
+}
+
 /// T-65: persisted session title (manual /rename or first auto title).
 /// Last non-empty title frame wins; history rebuild ignores it.
 pub fn Log.append_title(mut l: Log, title: str) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
