@@ -300,3 +300,31 @@ test "config t63: non-object prompt_suggestions keeps the feature off without er
     }
 }
 
+
+// ---- T-73: settings.theme 读取 ----
+
+test "config t73: settings.theme keeps raw string including fx-paper-light" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home")])?) } {
+        std.sys.Fs.make_dir_all("/home/.blood-code")?
+        std.sys.write_text("/home/.blood-code/settings.json", settings_json_extra("\"theme\":\"fx-paper-light\""))?
+        assert config.load()?.theme == "fx-paper-light"
+    }
+}
+
+test "config t73: missing/non-string/empty theme becomes empty" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home")])?) } {
+        std.sys.Fs.make_dir_all("/home/.blood-code")?
+        std.sys.write_text("/home/.blood-code/settings.json", settings_json_extra(""))?
+        assert config.load()?.theme == ""
+        std.sys.write_text("/home/.blood-code/settings.json", settings_json_extra("\"theme\":42"))?
+        assert config.load()?.theme == ""
+        std.sys.write_text("/home/.blood-code/settings.json", settings_json_extra("\"theme\":{}"))?
+        assert config.load()?.theme == ""
+        std.sys.write_text("/home/.blood-code/settings.json", settings_json_extra("\"theme\":null"))?
+        assert config.load()?.theme == ""
+        std.sys.write_text("/home/.blood-code/settings.json", settings_json_extra("\"theme\":\"\""))?
+        assert config.load()?.theme == ""
+        std.sys.write_text("/home/.blood-code/settings.json", settings_json_extra("\"theme\":\"   \""))?
+        assert config.load()?.theme == ""
+    }
+}

@@ -192,6 +192,8 @@ pub struct VtContext {
     pub prefill: Option<str> = .None,
     /// T-60: 渲染主题（NO_COLOR/env/OSC11 探测决定；默认 dark）。
     pub theme: vt.Theme = vt.Theme.dark(),
+    /// T-73: 主题来源已显式（NO_COLOR/env/settings.theme）；raw 跳过 OSC 11 探测。
+    pub theme_explicit: bool = false,
     /// T-64: 会话内可见 user 消息数（you #N 徽标；resume 按历史初始化，
     /// /reset 不回退；slash 本地命令不占号）。
     pub user_count: u64 = 0,
@@ -407,10 +409,15 @@ pub fn vt_session(id: str) -> u8
     }
     // T-37: env 覆盖优先，否则 settings auto_compact_*（fx 口径）算预算。
     let budget = budget_for_settings(std.sys.Env.var("BLOOD_CODE_COMPACT_BUDGET"), t.settings)
-    // T-60: 启动主题——NO_COLOR > BLOOD_CODE_THEME > COLORFGBG > dark 默认；
-    // raw 路径进 raw 后 OSC 11 实测再覆盖（vt_run 内）。
-    let choice = vt.theme_from_env(std.sys.Env.var("NO_COLOR"), std.sys.Env.var("BLOOD_CODE_THEME"), std.sys.Env.var("COLORFGBG"))
+    // T-73: 启动主题——NO_COLOR > BLOOD_CODE_THEME > settings.theme > COLORFGBG > dark；
+    // raw 路径仅在非显式来源时由 OSC 11 实测兜底。
+    let no_color = std.sys.Env.var("NO_COLOR")
+    let explicit_env = std.sys.Env.var("BLOOD_CODE_THEME")
+    let fgbg = std.sys.Env.var("COLORFGBG")
+    let settings_theme: Option<str> = if t.settings.theme.is_empty() { .None } else { .Some(t.settings.theme.clone()) }
+    let choice = vt.theme_from_settings(no_color, explicit_env, settings_theme, fgbg)
     let theme = vt.theme_of(choice)
+    let theme_explicit = vt.theme_explicit(no_color, explicit_env, settings_theme)
     emit_lines([
         vt.Line { text: "${theme.dim}blood-code · session ${sid}${theme.reset}\n", err: false },
         vt.Line { text: "${theme.dim}Enter 发送 · /help 查看命令 · q 退出${theme.reset}\n", err: false },
@@ -418,7 +425,7 @@ pub fn vt_session(id: str) -> u8
     if !fresh {
         emit_lines(vt.prefill_lines_cols(hist_of(t.history.view_of()).view_of(), theme, out_cols()).view_of(), theme)?
     }
-    return vt_run(mut t, mut messages, budget, theme)?
+    return vt_run(mut t, mut messages, budget, theme, theme_explicit)?
 }
 
 
@@ -1584,7 +1591,7 @@ pub fn exit_notice(id: str) -> str {
     return "Continue session with: blood-code --resume ${id}\n"
 }
 
-fn vt_run(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, theme: vt.Theme) -> u8
+fn vt_run(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, theme: vt.Theme, theme_explicit: bool) -> u8
     needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, std.sys.Random, lua.LuaC, std.Unsafe, std.mem.Arena, std.os.Libc, std.tasks.Tasks, std.sys.ProcSys  }
     fails { std.sys.IoError, std.Malformed }
 {
@@ -1592,7 +1599,7 @@ fn vt_run(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, them
     // T-38: 显示口径上下文贯穿整个交互会话（slash 与回合共享）。
     // T-47 fix: 唯一真实运行入口，允许改当前 rex tab 标签。
     // T-64: resume 按历史可见 user 数初始化编号（prefill 1..k，实时续 k+1）
-    let ctx = VtContext { rex_tab: true, theme: theme.clone(), user_count: vt.count_user_msgs(hist_of(t.history.view_of()).view_of()), title: t.title.clone() }
+    let ctx = VtContext { rex_tab: true, theme: theme.clone(), theme_explicit: theme_explicit, user_count: vt.count_user_msgs(hist_of(t.history.view_of()).view_of()), title: t.title.clone() }
     // T-65: resume restores the persisted title (and rex tab label) once.
     if !ctx.title.is_empty() { set_session_title(ctx.title.clone(), mut ctx) }
     if input_mode(entered) == "raw" {
@@ -1612,16 +1619,17 @@ fn redraw_prompt(mut ed: vt.Editor, images: [str]) -> std.bytes.Bytes {
 }
 
 /// T-60: OSC 11 背景色探测（raw enter 后、首绘前；cooked fallback 不探测）。
-/// NO_COLOR / BLOOD_CODE_THEME 显式 → 跳过。发 ESC]11;?ESC\，最多等 ~150ms；
+/// NO_COLOR / BLOOD_CODE_THEME / settings.theme 显式 → 跳过。发 ESC]11;?ESC\，最多等 ~150ms；
 /// 回复判亮度改 ctx.theme；窗口内用户键入的其它字节剥离回复后原序返回
 /// （调用方喂回编辑器，不丢不乱序）。无回复/超时 → 保持现主题。
 fn probe_osc11_theme(mut ctx: VtContext) -> std.bytes.Bytes
     needs { std.sys.Env, std.sys.Stdio, std.os.Libc }
 {
     let leftover = std.bytes.Bytes.new()
+    if ctx.theme_explicit { return leftover }
     if (std.sys.Env.var("NO_COLOR") ?? "") != "" { return leftover }
     let explicit = std.sys.Env.var("BLOOD_CODE_THEME") ?? ""
-    if explicit == "light" || explicit == "dark" { return leftover }
+    if vt.theme_name_choice(explicit) is .Some(_) { return leftover }
     std.sys.Stdio.write_out(std.bytes.of_str("\u{1b}]11;?\u{1b}\\").view_of()) ?? ()
     let acc = std.bytes.Bytes.new()
     let scratch: [u8; 256] = [0; 256]
