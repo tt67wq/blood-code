@@ -56,14 +56,29 @@ fn FakeGateway.cancel(g: FakeGateway) needs { std.sys.Net, std.tasks.Tasks } {
     std.sys.Net.close_quiet(move poke)
 }
 
+/// cancel 的唤醒连接只负责让 accept 返回，不交给请求处理逻辑。
+fn FakeGateway.accept(g: FakeGateway) -> Option<std.os.Fd> needs { std.sys.Net, std.tasks.Tasks } fails { std.sys.IoError } {
+    let tok = g.stop.token()
+    if tok.is_cancelled() { return .None }
+    let conn = std.sys.Net.accept(g.listener)?
+    if tok.is_cancelled() {
+        std.sys.Net.close_quiet(move conn)
+        return .None
+    }
+    return .Some(conn)
+}
+
 /// 按请求顺序回放 replies，读满 Content-Length 再回应。
 fn FakeGateway.serve(g: FakeGateway, replies: [str]) -> u64 needs { std.sys.Net, std.tasks.Tasks } fails { std.sys.IoError } {
+    return g.serve_with_capture(replies, { _ => () })?
+}
+
+fn FakeGateway.serve_with_capture(g: FakeGateway, replies: [str], on_request: str -> ()) -> u64 needs { std.sys.Net, std.tasks.Tasks } fails { std.sys.IoError } {
     let tok = g.stop.token()
     defer g.stop.cancel() // 回放已经结束时，父任务无需再唤醒 accept。
     let served: u64 = 0
     for reply in replies {
-        if tok.is_cancelled() { return served }
-        let conn = std.sys.Net.accept(g.listener)?
+        let .Some(conn) = g.accept()? else { return served }
         defer std.sys.Net.close_quiet(move conn)
         let buf = std.bytes.Bytes.new()
         loop {
@@ -74,13 +89,37 @@ fn FakeGateway.serve(g: FakeGateway, replies: [str]) -> u64 needs { std.sys.Net,
             let .Some(at) = try { .Some(s.find("\r\n\r\n")?) } catch { NotFound {} => .None } else { continue () }
             let head_end = at + 4
             let want = content_length(s)
-            if buf.len() >= head_end + want { break () }
+            if buf.len() >= head_end + want {
+                on_request(s)
+                break ()
+            }
         }
         std.sys.Net.send(conn, std.bytes.of_str(reply).view_of())?
         std.sys.Net.shutdown_write(conn)?
         served += 1
     }
     return served
+}
+
+/// 读到请求头就发出 SSE 首块，保持连接直到夹具取消。T-22 在发送后触发用户中断。
+fn FakeGateway.hold_stream(g: FakeGateway, first: str, interrupt: Option<std.tasks.CancelToken> = .None) -> u64 needs { std.sys.Net, std.tasks.Tasks } fails { std.sys.IoError } {
+    let tok = g.stop.token()
+    defer g.stop.cancel()
+    let .Some(conn) = g.accept()? else { return 0 }
+    defer std.sys.Net.close_quiet(move conn)
+    let buf = std.bytes.Bytes.new()
+    loop {
+        if tok.is_cancelled() { return 0 }
+        if std.sys.Net.recv_upto(conn, mut buf, 65536)? == 0 { return 0 }
+        let head = buf.to_str() ?? ""
+        if head.contains("\r\n\r\n") { break () }
+    }
+    std.sys.Net.send(conn, std.bytes.of_str(first).view_of())?
+    if interrupt is .Some(user) { user.cancel() }
+    while !tok.is_cancelled() {
+        let _ = try { std.tasks.sleep(std.time.millis(5))? } catch { std.tasks.Cancelled { .. } => break }
+    }
+    return 1
 }
 
 fn content_length(head: str) -> u64 {

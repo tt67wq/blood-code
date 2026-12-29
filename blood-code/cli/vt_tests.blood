@@ -9,21 +9,17 @@ test "vt wiring: parse_args empty argv enters vt" {
     assert a.mode == "vt" && a.id == ""
     let r = parse_args(["--resume", "abc123"])?
     assert r.mode == "vt" && r.id == "abc123"
-    let t = parse_args(["--tui"])?
-    assert t.mode == "vt"
-    let tr = parse_args(["--tui", "--resume", "abc123"])?
-    assert tr.mode == "vt" && tr.id == "abc123"
     // 既有形态原样
     assert parse_args(["--list"])? .mode == "list"
     let ask = parse_args(["一句话"])?
     assert ask.mode == "ask" && ask.message == "一句话"
     let res = parse_args(["--resume", "abc", "一句话"])?
     assert res.mode == "resume" && res.id == "abc" && res.message == "一句话"
-    // --tui 不许带一句话
-    let bad = try { let _ = parse_args(["--tui", "extra"])?
+    // --tui 别名已删：按 unknown flag 拒绝
+    let bad_tui = try { let _ = parse_args(["--tui"])?
         ""
     } catch { BadArgs { why } => why }
-    assert !bad.is_empty()
+    assert bad_tui.contains("unknown flag: --tui")
     let bad2 = try { let _ = parse_args(["--resume"])?
         ""
     } catch { BadArgs { why } => why }
@@ -264,9 +260,9 @@ test "vt wiring: parse_args accepts --effort in ask/resume/vt modes" {
     assert a.mode == "ask" && a.message == "一句话" && a.effort == "high"
     let b = parse_args(["--effort", "high", "--resume", "abc", "一句话"])?
     assert b.mode == "resume" && b.id == "abc" && b.message == "一句话" && b.effort == "high"
-    let c = parse_args(["--tui", "--effort", "xhigh"])?
+    let c = parse_args(["--effort", "xhigh"])?
     assert c.mode == "vt" && c.effort == "xhigh"
-    let d = parse_args(["--tui", "--resume", "abc", "--effort", "high"])?
+    let d = parse_args(["--resume", "abc", "--effort", "high"])?
     assert d.mode == "vt" && d.id == "abc" && d.effort == "high"
     let f = parse_args(["--resume", "abc", "--effort", "high"])?
     assert f.mode == "vt" && f.id == "abc" && f.effort == "high"
@@ -470,6 +466,52 @@ test "vt t27b slash: /status reports session id, model, provider, effort and con
             assert out.contains("128000")
         }
     }
+}
+
+test "vt d slash: /context reports system, summary, recent, tool and images breakdown" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+        provide { std.sys.Stdio.Capture } {
+            let td = std.r#test.TempDir.with_prefix("tctxs")?
+            defer td.close()?
+            let dir = td.join("s1")?
+            let t0 = slash_turn_for(dir, "sid-context-7", "dewu/context-model")?
+            let settings = config.Settings { provider: "magpie", base_url: "http://127.0.0.1:1/v1", model: "dewu/context-model", context_window: 128_000 }
+            let t = Turn { msg: "", settings: settings, home: t0.home, id: t0.id, dir: t0.dir, log: t0.log }
+            let messages = slash_messages()           // system "sys": 3 chars -> 0 tokens
+            messages.push(gateway.ChatMessage { role: "user", content: std.text.repeat("a", 40) })                 // recent 10
+            messages.push(gateway.ChatMessage { role: "user", content: "[conversation summary]\n${std.text.repeat("b", 40)}" }) // summary (prefix 23 + 40 = 63 -> 15)
+            messages.push(gateway.ChatMessage { role: "assistant", content: std.text.repeat("c", 20) })             // recent +5
+            messages.push(gateway.ChatMessage { role: "tool", content: std.text.repeat("d", 80), tool_call_id: "c1" }) // tool 20
+            messages.push(gateway.ChatMessage { role: "user", content: "look", images: ["/tmp/x.png"] })  // recent 1 + image 1000
+            let next = submit_slash_or_text("/context", mut t, mut messages, 128_000, false, mut VtContext {})?
+            assert next is .Handled
+            let out = std.sys.Stdio.Capture.stdout_text()?
+            // system 0 + summary 15 + recent (10 + 5 + 1 + 1000 image) + tool 20 = 1051
+            assert out.contains("context: 1051 used / 128000 window / 128000 budget tokens")
+            assert out.contains("breakdown: system 0 / summary 15 (1) / recent 1016 / tool 20 (1) / images 1000")
+            assert out.contains("messages: 6")
+        }
+    }
+}
+
+test "vt d: context_breakdown sums to estimate_tokens and images is a subset not an addend" {
+    let m = Vec.new<gateway.ChatMessage>()
+    m.push(gateway.ChatMessage { role: "system", content: std.text.repeat("x", 400) })              // 100
+    m.push(gateway.ChatMessage { role: "user", content: "[conversation summary]\n${std.text.repeat("y", 200)}" }) // 23+200=223 -> 55
+    m.push(gateway.ChatMessage { role: "user", content: std.text.repeat("z", 40), images: ["a.png", "b.png"] })   // 10 + 2000
+    m.push(gateway.ChatMessage { role: "assistant", content: std.text.repeat("w", 80) })            // 20
+    m.push(gateway.ChatMessage { role: "tool", content: std.text.repeat("t", 160), tool_call_id: "i" }) // 40
+    let b = cli.context_breakdown(m.view_of())
+    assert b.system == 100
+    assert b.summary == 55
+    assert b.summaries_n == 1
+    assert b.recent == 20 + 2010
+    assert b.tool_results == 40
+    assert b.tool_n == 1
+    assert b.images == 2000
+    assert b.messages_n == 5
+    // 分类互斥且合计等于 compactor 的估算（不重复计 images）
+    assert b.system + b.summary + b.recent + b.tool_results == compactor.estimate_tokens(m.view_of())
 }
 
 test "vt t27b slash: unknown /zzz prints unknown and never reaches engine; plain text routes to engine" {
@@ -684,10 +726,12 @@ test "vt t27b slash: /compact forces summary, writes checkpoint and prints conte
                     let .Some(out) = outcome else { fail std.sys.IoError { path: "compact dispatch failed", kind: .Other { code: 1 } } }
                     let txt = slash_text(out)
                     assert txt.contains("context compacted")
-                    assert messages.len() == 3
-                    assert messages[1].role == "user"
-                    assert messages[1].content.contains("压缩摘要")
-                    assert messages[2].role == "user" && messages[2].content == "t"
+                    // 压缩升级 A：[system, 首条 user "hello", 摘要, 尾巴 "t"]
+                    assert messages.len() == 4
+                    assert messages[1].role == "user" && messages[1].content == "hello"
+                    assert messages[2].role == "user"
+                    assert messages[2].content.contains("压缩摘要")
+                    assert messages[3].role == "user" && messages[3].content == "t"
                     let frames = session.replay("${t.dir}/log.jsonl")?
                     assert frames.len() == 4
                     assert frames[3].item_type == "context_checkpoint"
@@ -955,12 +999,12 @@ test "vt t36 compact: checkpoint covers_through_seq stays > 0 after a skill enab
                     // 落盘对齐后 covers 必须盖住 skill 帧（seq 2）。
                     assert last.covers_through_seq > 0
                     assert last.covers_through_seq == 2
-                    // resume：summary 顶替 skill 前缀，q/a 原样重放，skill 消息不再单独出现
+                    // resume：压缩升级 A → [首条 user, 摘要, q, a]
                     let hist = history_from("", frames.view_of())
-                    assert hist.len() == 3
-                    assert hist[0].content.contains("[conversation summary]")
-                    assert hist[1].content == "q"
-                    assert hist[2].content == "a"
+                    assert hist.len() == 4
+                    assert hist[1].content.contains("[conversation summary]")
+                    assert hist[2].content == "q"
+                    assert hist[3].content == "a"
                 } catch { e => { src.cancel(); fail e } }
             }
         }
@@ -2203,45 +2247,12 @@ test "vt t48 extract: gif and webp magic recognized" {
     }
 }
 
-/// T-48 假网关：读完整请求体后经 channel 送回（断言发出去的 ChatMessage），
-/// 再回放一段 SSE。结构与 FakeGateway 同款（Content-Length 读满）。
-fn t48_capture_gateway(port: u16, reply: str, tx: std.sync.Sink<str>, tok: std.tasks.CancelToken) -> u64 needs { std.sys.Net, std.tasks.Tasks } fails { std.sys.IoError } {
-    let listener = std.sys.Net.listen(.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f00_0001 }, port: port }, std.sys.ListenOptions {})?
-    defer std.sys.Net.close_quiet(move listener)
-    let conn = loop {
-        if tok.is_cancelled() { return 0 }
-        let c: Option<std.os.Fd> = try { .Some(std.sys.Net.accept_nonblocking(listener)?) } catch { std.sys.IoError { .. } => .None }
-        let .Some(fd) = c else {
-            // 取消即退出（Cancelled 不再吞成空转）
-            std.tasks.sleep(std.time.millis(2)) ?? ()
-            continue ()
-        }
-        break fd
-    }
-    defer std.sys.Net.close_quiet(move conn)
-    std.sys.Net.set_nonblocking(conn, false)?
-    let buf = std.bytes.Bytes.new()
-    loop {
-        if tok.is_cancelled() { return 0 }
-        let n = std.sys.Net.recv_upto(conn, mut buf, 65536)?
-        if n == 0 { break () }
-        let s = buf.to_str() ?? ""
-        let .Some(at) = try { .Some(s.find("\r\n\r\n")?) } catch { NotFound {} => .None } else { continue () }
-        let want = content_length(s)
-        if buf.len() >= at + 4 + want { break () }
-    }
-    let _ = tx.try_send(buf.to_str() ?? "")
-    std.sys.Net.send(conn, std.bytes.of_str(reply).view_of())?
-    std.sys.Net.shutdown_write(conn)?
-    return 1
-}
-
-fn t48_sink_drop_str(move tx: std.sync.Sink<str>) {
-    tx.release()
-}
-
-fn t48_ch_release_str(move ch: std.sync.Channel<str>) {
-    ch.release()
+/// T-48：在 SSE 回复前把完整的原始请求交给断言方。
+fn t48_capture_gateway(g: FakeGateway, move tx: std.sync.Sink<str>) -> u64 needs { std.sys.Net, std.tasks.Tasks } fails { std.sys.IoError } {
+    defer tx.release()
+    return g.serve_with_capture([sse_reply([delta_chunk("好")], true)], { request =>
+        match tx.try_send(request.clone()) { .Ok(_) => (), .Err(_) => () }
+    })?
 }
 
 test "vt t48 submit: text path becomes attachment, wire content carries [image #1], file copied" {
@@ -2271,13 +2282,11 @@ test "vt t48 submit: text path becomes attachment, wire content carries [image #
         assert copied[0] == 137
         // 假网关收帧：multipart 1 图 + content 替换后文本
         let cap_ch = std.sync.Channel.unbounded<str>()
-        let cap_tx = cap_ch.sink()
-        defer t48_sink_drop_str(move cap_tx)
-        defer t48_ch_release_str(move cap_ch)
-        let src = std.tasks.CancelSource.new()
+        defer cap_ch.release()
+        let src = FakeGateway.listen(port)?
         defer src.close()
         scope {
-            let server = fork { t48_capture_gateway(port, sse_reply([delta_chunk("好")], true), cap_tx, src.token())? }
+            let server = fork { t48_capture_gateway(src, cap_ch.sink())? }
             try {
                 vt_turn(mut t, mut messages, 128_000, text, mut BusyKeys.cooked(), mut ctx)
                 src.cancel()
@@ -2331,13 +2340,11 @@ test "vt t48 submit: whole-line rex clipboard path is an image, not an unknown c
         assert text == " "
         assert ctx.pending_images.len() == 1
         let cap_ch = std.sync.Channel.unbounded<str>()
-        let cap_tx = cap_ch.sink()
-        defer t48_sink_drop_str(move cap_tx)
-        defer t48_ch_release_str(move cap_ch)
-        let src = std.tasks.CancelSource.new()
+        defer cap_ch.release()
+        let src = FakeGateway.listen(port)?
         defer src.close()
         scope {
-            let server = fork { t48_capture_gateway(port, sse_reply([delta_chunk("好")], true), cap_tx, src.token())? }
+            let server = fork { t48_capture_gateway(src, cap_ch.sink())? }
             try {
                 vt_turn(mut t, mut messages, 128_000, text, mut BusyKeys.cooked(), mut ctx)
                 src.cancel()
@@ -3816,49 +3823,17 @@ test "vt t63 wiring: empty suggestion model keeps the gate closed (no request)" 
     }
 }
 
-/// 慢滴假网关：立即回头 + 首个 delta，之后攥住连接不 FIN 不发 [DONE]
-/// （SSE 长流形态；读头阶段的 cancel 不进 gateway 取消面，测不到）。
-fn t63_drip_gateway(port: u16, first: str, tok: std.tasks.CancelToken) -> u64 needs { std.sys.Net, std.tasks.Tasks } fails { std.sys.IoError } {
-    let listener = std.sys.Net.listen(.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f00_0001 }, port: port }, std.sys.ListenOptions {})?
-    defer std.sys.Net.close_quiet(move listener)
-    let conn = loop {
-        if tok.is_cancelled() { return 0 }
-        let c: Option<std.os.Fd> = try { .Some(std.sys.Net.accept_nonblocking(listener)?) } catch { std.sys.IoError { .. } => .None }
-        let .Some(fd) = c else {
-            let _ = try { std.tasks.sleep(std.time.millis(2))? } catch { std.tasks.Cancelled { .. } => () }
-            continue ()
-        }
-        break fd
-    }
-    defer std.sys.Net.close_quiet(move conn)
-    std.sys.Net.set_nonblocking(conn, false)?
-    let buf = std.bytes.Bytes.new()
-    loop {
-        if tok.is_cancelled() { return 0 }
-        let n = std.sys.Net.recv_upto(conn, mut buf, 65536)?
-        if n == 0 { return 0 }
-        let text = buf.to_str() ?? ""
-        if text.contains("\r\n\r\n") { break () }
-    }
-    std.sys.Net.send(conn, std.bytes.of_str(first).view_of())?
-    // 首块已发：攥住连接（不 FIN 不 [DONE]），等取消
-    loop {
-        if tok.is_cancelled() { return 1 }
-        let _ = try { std.tasks.sleep(std.time.millis(5))? } catch { std.tasks.Cancelled { .. } => () }
-    }
-}
-
 test "vt t63 wiring: cancel settles an in-flight suggestion request and drops it" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
         let port: u16 = 39835
         // 真 in-flight：首块已到、流不结束（无 [DONE] 无 FIN）——
         // 请求停在 SSE 拉取上，只有 cancel 能收尾（回完再 cancel 测不到取消）。
         let url = "http://127.0.0.1:${port}/v1"
-        let src = std.tasks.CancelSource.new()
+        let src = FakeGateway.listen(port)?
         defer src.close()
         scope {
-            let first = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: ${delta_chunk("继续")}\n\n"
-            let server = fork { t63_drip_gateway(port, first, src.token())? }
+            let first = sse_reply([delta_chunk("继续")], false)
+            let server = fork { src.hold_stream(first)? }
             let ch = std.sync.Channel.unbounded<Option<str>>()
             let cancel = std.tasks.CancelSource.new()
             let task = fork { suggest_pump(ch.sink(), cancel.share(), url, "fast/suggest", "答复") }
@@ -3868,11 +3843,11 @@ test "vt t63 wiring: cancel settles an in-flight suggestion request and drops it
             task.join_ok()
             cancel.close()
             let vals = ch.into_vec()
+            src.cancel()
+            let served = server.join()?
             // 取消 → None（静默丢弃）
             assert vals.len() == 1
             assert vals[0] is .None
-            src.cancel()
-            let served = server.join()?
             assert served == 1
         }
     }
