@@ -569,3 +569,12 @@ test "t90 prepare_turn applies --model override through config.load" {
         assert t.settings.context_window == 200
     }
 }
+test "t97 prompt documents read_file offset/limit/next_offset" {
+    let d = cli.TOOL_DESCRIPTION
+    assert d.contains("offset")
+    assert d.contains("limit")
+    assert d.contains("next_offset")
+    assert cli.SYSTEM_PROMPT.contains("offset")
+    assert cli.SYSTEM_PROMPT.contains("limit")
+    assert cli.SYSTEM_PROMPT.contains("next_offset")
+}

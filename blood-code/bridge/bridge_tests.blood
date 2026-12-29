@@ -229,3 +229,221 @@ test "dispatch t24: run_command with quiet token runs to completion unchanged" {
         assert out.contains("\"exit_code\":0")
     }
 }
+// ---- T-97: read_file 行范围读取 + next_offset 续读 ----
+
+fn has_field(v: std.json.Value, key: str) -> bool {
+    return v.get_view(key).is_some()
+}
+
+fn rf_repeat(unit: str, times: u64) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < times {
+        out.push(unit)
+        i += 1u64
+    }
+    return out
+}
+
+test "read_file t97: default behavior unchanged (whole file, missing error, >1MiB truncated)" {
+    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, http.LiteralLookup, std.tasks.PoolTasks } {
+        std.sys.Fs.make_dir_all("/rf")?
+        std.sys.write_text("/rf/small.txt", "hello\nworld\n")?
+        let v = result_json(bridge.dispatch("read_file", "{\"path\":\"/rf/small.txt\"}"))?
+        assert field_str(v, "content")? == "hello\nworld\n"
+        assert !has_field(v, "truncated")
+        assert !has_field(v, "next_offset")
+        let miss = result_json(bridge.dispatch("read_file", "{\"path\":\"/rf/nope.txt\"}"))?
+        assert field_str(miss, "error")?.len() > 0
+        let big = rf_repeat("0123456789abcdef", 65_537u64)
+        std.sys.write_text("/rf/big.txt", big)?
+        let bv = result_json(bridge.dispatch("read_file", "{\"path\":\"/rf/big.txt\"}"))?
+        assert field_bool(bv, "truncated")? == true
+        assert field_str(bv, "content")?.len() == 1_048_576
+        assert !has_field(bv, "next_offset")
+    }
+}
+
+test "read_file t97: offset starts at line and offset+limit paginates with next_offset" {
+    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, http.LiteralLookup, std.tasks.PoolTasks } {
+        std.sys.Fs.make_dir_all("/rf")?
+        std.sys.write_text("/rf/lines.txt", "l1\nl2\nl3\nl4\nl5\n")?
+        let a = result_json(bridge.dispatch("read_file", "{\"path\":\"/rf/lines.txt\",\"offset\":2}"))?
+        assert field_str(a, "content")? == "l2\nl3\nl4\nl5\n"
+        assert !has_field(a, "truncated")
+        let b = result_json(bridge.dispatch("read_file", "{\"path\":\"/rf/lines.txt\",\"offset\":2,\"limit\":2}"))?
+        assert field_str(b, "content")? == "l2\nl3\n"
+        assert field_bool(b, "truncated")? == true
+        assert field_u64(b, "next_offset")? == 4
+        let c = result_json(bridge.dispatch("read_file", "{\"path\":\"/rf/lines.txt\",\"offset\":4,\"limit\":1}"))?
+        assert field_str(c, "content")? == "l4\n"
+        assert field_bool(c, "truncated")? == true
+        assert field_u64(c, "next_offset")? == 5
+        let d = result_json(bridge.dispatch("read_file", "{\"path\":\"/rf/lines.txt\",\"offset\":5,\"limit\":1}"))?
+        assert field_str(d, "content")? == "l5\n"
+        assert !has_field(d, "truncated")
+    }
+}
+
+test "read_file t97: limit alone starts from line 1" {
+    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, http.LiteralLookup, std.tasks.PoolTasks } {
+        std.sys.Fs.make_dir_all("/rf")?
+        std.sys.write_text("/rf/lines.txt", "a\nb\nc\n")?
+        let v = result_json(bridge.dispatch("read_file", "{\"path\":\"/rf/lines.txt\",\"limit\":2}"))?
+        assert field_str(v, "content")? == "a\nb\n"
+        assert field_bool(v, "truncated")? == true
+        assert field_u64(v, "next_offset")? == 3
+    }
+}
+
+test "read_file t97: paging with next_offset reaches EOF and concatenates to the original" {
+    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, http.LiteralLookup, std.tasks.PoolTasks } {
+        std.sys.Fs.make_dir_all("/rf")?
+        let original = "one\n\nthree\r\nfour\nfive"
+        std.sys.write_text("/rf/page.txt", original)?
+        let acc = ""
+        let off: u64 = 1
+        let done = false
+        let pages: u64 = 0
+        while !done && pages < 10u64 {
+            let args = "{\"path\":\"/rf/page.txt\",\"offset\":${off},\"limit\":2}"
+            let v = result_json(bridge.dispatch("read_file", args))?
+            acc.push(field_str(v, "content")?)
+            pages += 1u64
+            if has_field(v, "truncated") {
+                assert field_bool(v, "truncated")? == true
+                off = field_u64(v, "next_offset")?
+            } else {
+                done = true
+            }
+        }
+        assert pages == 3u64
+        assert done
+        assert acc == original
+    }
+}
+
+test "read_file t97: CRLF, blank lines, missing final newline, UTF-8 are byte-exact" {
+    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, http.LiteralLookup, std.tasks.PoolTasks } {
+        std.sys.Fs.make_dir_all("/rf")?
+        let content = "第一行\r\n\r\nline3 中文😀\nlast"
+        std.sys.write_text("/rf/utf.txt", content)?
+        let all = result_json(bridge.dispatch("read_file", "{\"path\":\"/rf/utf.txt\",\"offset\":1}"))?
+        assert field_str(all, "content")? == content
+        assert !has_field(all, "truncated")
+        let mid = result_json(bridge.dispatch("read_file", "{\"path\":\"/rf/utf.txt\",\"offset\":2}"))?
+        assert field_str(mid, "content")? == "\nline3 中文😀\nlast"
+        let third = result_json(bridge.dispatch("read_file", "{\"path\":\"/rf/utf.txt\",\"offset\":3,\"limit\":1}"))?
+        assert field_str(third, "content")? == "line3 中文😀\n"
+        assert field_bool(third, "truncated")? == true
+        assert field_u64(third, "next_offset")? == 4
+        let last = result_json(bridge.dispatch("read_file", "{\"path\":\"/rf/utf.txt\",\"offset\":4}"))?
+        assert field_str(last, "content")? == "last"
+        assert !has_field(last, "truncated")
+    }
+}
+
+test "read_file t97: a line crossing the 64 KiB chunk boundary stays complete (even mid UTF-8)" {
+    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, http.LiteralLookup, std.tasks.PoolTasks } {
+        std.sys.Fs.make_dir_all("/rf")?
+        let prefix = rf_repeat("0123456789", 6553u64)
+        prefix.push("\n")
+        assert prefix.len() == 65_531u64
+        let middle = "中文😀跨块\n"
+        let tail = "tail\n"
+        let file = ""
+        file.push(prefix)
+        file.push(middle)
+        file.push(tail)
+        std.sys.write_text("/rf/chunk.txt", file)?
+        let v = result_json(bridge.dispatch("read_file", "{\"path\":\"/rf/chunk.txt\",\"offset\":2,\"limit\":1}"))?
+        assert field_str(v, "content")? == middle
+        assert field_bool(v, "truncated")? == true
+        assert field_u64(v, "next_offset")? == 3
+        let rest = result_json(bridge.dispatch("read_file", "{\"path\":\"/rf/chunk.txt\",\"offset\":2}"))?
+        assert field_str(rest, "content")? == "${middle}${tail}"
+        assert !has_field(rest, "truncated")
+    }
+}
+
+test "read_file t97: offset past EOF returns empty content without truncated" {
+    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, http.LiteralLookup, std.tasks.PoolTasks } {
+        std.sys.Fs.make_dir_all("/rf")?
+        std.sys.write_text("/rf/two.txt", "a\nb\n")?
+        let v = result_json(bridge.dispatch("read_file", "{\"path\":\"/rf/two.txt\",\"offset\":10}"))?
+        assert field_str(v, "content")? == ""
+        assert !has_field(v, "truncated")
+        let at = result_json(bridge.dispatch("read_file", "{\"path\":\"/rf/two.txt\",\"offset\":3}"))?
+        assert field_str(at, "content")? == ""
+        assert !has_field(at, "truncated")
+        std.sys.write_text("/rf/empty.txt", "")?
+        let em = result_json(bridge.dispatch("read_file", "{\"path\":\"/rf/empty.txt\",\"offset\":1}"))?
+        assert field_str(em, "content")? == ""
+        assert !has_field(em, "truncated")
+    }
+}
+
+test "read_file t97: over 1 MiB truncates at a line boundary and can continue" {
+    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, http.LiteralLookup, std.tasks.PoolTasks } {
+        std.sys.Fs.make_dir_all("/rf")?
+        let unit = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_-"
+        assert unit.len() == 64u64
+        let line = rf_repeat(unit, 6250u64)
+        line.push("\n")
+        let content = ""
+        content.push(line)
+        content.push(line)
+        content.push(line)
+        std.sys.write_text("/rf/cap.txt", content)?
+        let v = result_json(bridge.dispatch("read_file", "{\"path\":\"/rf/cap.txt\",\"offset\":1}"))?
+        assert field_bool(v, "truncated")? == true
+        assert field_u64(v, "next_offset")? == 3
+        let c = field_str(v, "content")?
+        assert c.len() == 800_002u64
+        assert c.ends_with("\n")
+        let v2 = result_json(bridge.dispatch("read_file", "{\"path\":\"/rf/cap.txt\",\"offset\":3}"))?
+        assert field_str(v2, "content")? == line
+        assert !has_field(v2, "truncated")
+    }
+}
+
+test "read_file t97: a single line over 1 MiB returns error JSON with the next offset" {
+    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, http.LiteralLookup, std.tasks.PoolTasks } {
+        std.sys.Fs.make_dir_all("/rf")?
+        let unit = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_-"
+        let huge = rf_repeat(unit, 16_385u64)
+        assert huge.len() > 1_048_576u64
+        huge.push("\n")
+        std.sys.write_text("/rf/huge.txt", huge)?
+        let v = result_json(bridge.dispatch("read_file", "{\"path\":\"/rf/huge.txt\",\"offset\":1}"))?
+        assert !has_field(v, "content")
+        let err = field_str(v, "error")?
+        assert err.contains("line 1")
+        assert err.contains("continue at offset 2")
+        let mixed = "ok\n"
+        mixed.push(huge)
+        std.sys.write_text("/rf/mixed.txt", mixed)?
+        let m = result_json(bridge.dispatch("read_file", "{\"path\":\"/rf/mixed.txt\",\"offset\":2}"))?
+        assert !has_field(m, "content")
+        let merr = field_str(m, "error")?
+        assert merr.contains("line 2")
+        assert merr.contains("continue at offset 3")
+    }
+}
+
+test "read_file t97: offset 0 and limit 0 are rejected as error JSON" {
+    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, http.LiteralLookup, std.tasks.PoolTasks } {
+        std.sys.Fs.make_dir_all("/rf")?
+        std.sys.write_text("/rf/f.txt", "a\nb\n")?
+        let z = result_json(bridge.dispatch("read_file", "{\"path\":\"/rf/f.txt\",\"offset\":0}"))?
+        assert field_str(z, "error")?.contains("offset must be >= 1")
+        assert !has_field(z, "content")
+        let l = result_json(bridge.dispatch("read_file", "{\"path\":\"/rf/f.txt\",\"limit\":0}"))?
+        assert field_str(l, "error")?.contains("limit must be >= 1")
+        assert !has_field(l, "content")
+        let n = result_json(bridge.dispatch("read_file", "{\"path\":\"/rf/f.txt\",\"offset\":\"2\"}"))?
+        assert field_str(n, "error")?.contains("non-negative integer")
+        let neg = result_json(bridge.dispatch("read_file", "{\"path\":\"/rf/f.txt\",\"offset\":-1}"))?
+        assert field_str(neg, "error")?.contains("non-negative integer")
+    }
+}
