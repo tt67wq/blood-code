@@ -53,22 +53,10 @@ blood-code/            # 仓库根：PLAN.md fixtures/ Makefile bin/(gitignore)
 
 ## 7. 里程碑台账
 
-M0–M5 + T-16..T-105 全部完成（详情见 git log 与 .agents/tasks/）；当前 672 测试绿，blood 0.0.26。
+M0–M5 + T-16..T-107 全部完成（详情见 git log 与 .agents/tasks/）；当前 676 测试绿，blood 0.0.26。
 已完成项见 §8 留档。
 
 ### 未完成
-
-**用户需求（2026-12-29）**
-- [ ] **会话内 `/resume` 后重绘最近对话**（S/低，2026-12-29 用户新增）：现在 `/resume <n|id>`（`cli/vt.blood` `resume_into`，
-  含 `/resume` 列表后的数字/id 选择）只输出 `resumed <id> (N messages)`，屏幕空白，看不到恢复的会话此前聊了什么。
-  需求：会话内 resume 成功后，把新会话最近的历史消息按启动首绘同款渲染重放到屏幕上
-  （复用 `vt.prefill_lines_cols`/`vt.startup_lines` 的 user 行号 rail、assistant 渲染、summary 行；历史来自 `frames`/`history_from`），
-  只渲染最近若干条（建议 20 条，契约定死）；空历史只留 resumed 行；不动 messages/日志；raw/cooked 两路径都生效。
-  落点：`cli/vt.blood`（`resume_into`、`/resume` 分支、`submit_slash_or_text` 的 resume_pick 分支）、`vt/main.blood`（如需要）；
-  测试：resume 后输出含最近 user/assistant 渲染行且截断到上限、空历史/损坏日志不崩、不写日志。
-
-
-来自 PR 巡检（T-89，表在 `.agents/tasks/T-89/triage.md`；**高/中价值**候选；低价值/不收见该文档）——未合并，待排期：
 
 **高价值**
 - [ ] #19 长代码围栏标题整数下溢（S/低）：围栏头 ≥ MD_WIDTH 时不用无符号减法
@@ -128,6 +116,7 @@ M0–M5 + T-16..T-105 全部完成（详情见 git log 与 .agents/tasks/）；�
 MITM 代理与 20+ 客户端适配、SQLite/MySQL 会话仓储、四个顶层工具（破坏 codemode 唯一工具）、模型主动 nudge 压缩（先不做）、多代 LSM 全量实现（先块化后按需高层折叠）；MIT 代码若照抄需评估署名条款。
 
 ### 已完成（留档）
+- 会话内 `/resume` 重绘最近对话（T-106，merge `37ec289`，676 测试绿）：`vt.prefill_recent_lines(history, th, cols, max_msgs)`（可见消息判据同 `prefill_lines_cols`，取最后 max_msgs 条，user rail 沿用全文编号，截断前置 dim 提示行 `… N earlier messages not shown (total T)`；`prefill_lines_cols` 改为委托它）；`resume_into` 在 `resumed` 行后接 `RESUME_REDRAW_MAX=20` 重绘（`ctx.cols` 由 `submit_slash_or_text` 顶部 `out_cols()` 刷新）；`/resume <arg>` 与 resume_pick 都生效；空历史只留 resumed 行。
 - `--list` WORKSPACE 列（T-102 路径列 → T-104 改 WORKSPACE，merge `2cfb982`，672 测试绿）：`SessionInfo.workspace`（T-49，session_created 首帧 cwd）；`session_rows` 列序 `ID(18) WORKSPACE(30) MTIME(20) FIRST USER MESSAGE`（workspace 原样 pad、空补 30 格）；`list_sessions` 表头同步；T-102 的 path 字段/`abbreviate_home`/目录路径计算已撤。
 - #47 read_file 行范围（T-97，merge `2eee9e9`，670 测试绿）：`read_file {path, offset?, limit?}`；都不传走 `read_file_whole`（旧行为不变）；`offset`（1 起始）/`limit`（最多行数），`bridge/read_lines.blood` 64 KiB 分块扫描、完整行原样（CRLF/空行/末行无换行/UTF-8）；limit 或 1 MiB 上限截断 → `truncated:true` + `next_offset`；单行 >1 MiB → error 含 `continue at offset N+1`；`offset=0`/`limit=0` → ToolError；`cli/prompt.blood` SYSTEM_PROMPT 示例 + TOOL_DESCRIPTION 说明续读。
 - Chat Completions 流式超时（T-99，merge `0bc8afb`，659 测试绿，ISSUE-7）：`gateway.chat_request(base_url, body)` 统一构造请求并 `.with_timeout(http.ClientTimeout.streaming())`（connect 10s / headers 120s / total 0 / idle 60s）；`gateway.chat_tools_effort` 与 `cli/engine.blood` `chat_prechecked` 均接入（原默认 total 60s 会把慢模型长思考请求在 60 秒切断）。
