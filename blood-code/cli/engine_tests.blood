@@ -204,16 +204,87 @@ test "engine: compaction emits Compacted and writes checkpoint frame" {
                 assert events[0] == "C:要点：早期讨论了长内容"
                 assert events[1] == "D:压缩后回答"
                 assert out.final_text == "压缩后回答"
-                assert out.messages[1].content.contains("[conversation summary]")
+                // 压缩升级 A：首条 user 固定保留（messages[1] 是 base 的 "q"），摘要退到 messages[2]
+                assert out.messages[1].role == "user"
+                assert out.messages[1].content == "q"
+                assert out.messages[2].content.contains("[conversation summary]")
                 let frames = session.replay("${dir}/log.jsonl")?
                 // created + user + checkpoint + assistant final
                 assert frames.len() == 4
                 assert frames[2].item_type == "context_checkpoint"
-                assert frames[2].covers_through_seq == 2
+                // 压缩升级 A：首条 user 在 messages[1] 固定保留、不进摘要；
+                // 摘要前缀 messages[2..4)（long + long）无落盘帧对应（long 是内存里的），
+                // covered_seq 找不到锚 → 退回最后一个 checkpoint 之前的安全帧 = 0。
+                assert frames[2].covers_through_seq == 0
                 assert frames[2].summary == "要点：早期讨论了长内容"
             } catch { e => { src.cancel(); fail e } }
         }
     }
+}
+
+test "engine: covered_seq never regresses below the previous checkpoint when messages repeat" {
+    // ISSUE-4：pending user 与历史同文时，旧实现以「首处匹配」为锚会把 covers
+    // 退回旧帧。新实现取「前缀末条消息的最后一处匹配帧」，covers 不倒退。
+    // 构造：created(1) + user a(2) + user a(3) + checkpoint(covers=3) + checkpoint 后的尾巴。
+    let x1 = std.text.repeat("历史长内容一，", 40)
+    let f = Vec.new<session.Frame>()
+    f.push(session.Frame { kind: "session_created", seq: 1u64, turn: 0u64, item_type: "", text: "" })
+    f.push(session.Frame { kind: "item", seq: 2u64, turn: 1u64, item_type: "user", text: x1.clone() })
+    f.push(session.Frame { kind: "item", seq: 3u64, turn: 1u64, item_type: "user", text: "q" })
+    f.push(session.Frame { kind: "item", seq: 4u64, turn: 0u64, item_type: "context_checkpoint", text: "", covers_through_seq: 3u64, summary: "旧摘要" })
+    f.push(session.Frame { kind: "item", seq: 5u64, turn: 1u64, item_type: "assistant", text: x1.clone() })
+    // 消息列 = [system, 首条 user(固定保留), 摘要, 尾巴 assistant(x1), 本轮 user(q)]
+    // 前缀含重复内容 x1：旧实现按「首处匹配」会把锚落在 seq2 → covers=1；
+    // 新实现取最后一处匹配帧（seq5 assistant）→ covers=5，不倒退。
+    let messages = Vec.new<gateway.ChatMessage>()
+    messages.push(gateway.ChatMessage { role: "system", content: "sys" })
+    messages.push(gateway.ChatMessage { role: "user", content: x1.clone() })
+    messages.push(gateway.ChatMessage { role: "user", content: compactor.summary_message("旧摘要").content })
+    messages.push(gateway.ChatMessage { role: "assistant", content: x1.clone() })
+    messages.push(gateway.ChatMessage { role: "user", content: "q" })
+    let c = covered_seq(f.view_of(), messages.view_of(), 4u64)
+    assert c == 5u64
+}
+
+test "engine: covered_seq includes the anchor frame itself when it is safe" {
+    // 复审 off-by-one：锚帧是安全帧（user）时必须被 covers 包含，不能少盖一帧。
+    let x1 = std.text.repeat("历史长内容一，", 40)
+    let f = Vec.new<session.Frame>()
+    f.push(session.Frame { kind: "session_created", seq: 1u64, turn: 0u64, item_type: "", text: "" })
+    f.push(session.Frame { kind: "item", seq: 2u64, turn: 1u64, item_type: "user", text: x1.clone() })
+    f.push(session.Frame { kind: "item", seq: 3u64, turn: 1u64, item_type: "user", text: "q" })
+    f.push(session.Frame { kind: "item", seq: 4u64, turn: 1u64, item_type: "assistant", text: "tail" })
+    // 前缀末条消息 = messages[2]（user q），锚帧 = seq3 的 user；安全 → covers 含它。
+    let messages = Vec.new<gateway.ChatMessage>()
+    messages.push(gateway.ChatMessage { role: "system", content: "sys" })
+    messages.push(gateway.ChatMessage { role: "user", content: x1.clone() })
+    messages.push(gateway.ChatMessage { role: "user", content: "q" })
+    messages.push(gateway.ChatMessage { role: "assistant", content: "tail" })
+    let c = covered_seq(f.view_of(), messages.view_of(), 3u64)
+    assert c == 3u64
+}
+
+test "engine: summary prompt excludes the fixed first user message" {
+    // 压缩升级 A 的引擎端到端断言（review 建议 3）：摘要请求的 prompt 里不该有
+    // 首条 user 的文本。用 compactor.summarize_start 直接验证 prefix 边界 +
+    // 与 maybe_compact 的调用点一致性（prefix = messages[from..through)）。
+    let messages = Vec.new<gateway.ChatMessage>()
+    messages.push(gateway.ChatMessage { role: "system", content: "sys" })
+    messages.push(gateway.ChatMessage { role: "user", content: "首条固定保留：代号紫罗兰" })
+    let long = std.text.repeat("这是一段很长的历史消息内容用来把预算撑爆，", 40)
+    messages.push(gateway.ChatMessage { role: "user", content: long.clone() })
+    messages.push(gateway.ChatMessage { role: "assistant", content: long.clone() })
+    let p = compactor.plan(messages.view_of(), 200)
+    let from = compactor.summarize_start(messages.view_of(), p)
+    assert from == 2
+    let prefix = Vec.new<gateway.ChatMessage>()
+    for i in from..p.summarize_through {
+        let m = messages[i]
+        prefix.push(gateway.ChatMessage { role: m.role.clone(), content: m.content.clone() })
+    }
+    let prompt = compactor.summarize_prompt(prefix.view_of())
+    assert !prompt.contains("首条固定保留")
+    assert prompt.contains("结构化摘要")
 }
 
 test "engine: incomplete summary keeps full history until a complete reply arrives" {
@@ -470,7 +541,9 @@ test "engine: covers stops before the pending user frame; resume keeps this turn
                 // covers 必须停在被摘要前缀末帧（assistant seq 3），不许吞掉 pending user seq 4
                 assert frames[4].covers_through_seq < frames[3].seq
                 let hist = history_from("", frames.view_of())
-                assert hist[0].content.contains("[conversation summary]")
+                // 压缩升级 A：首条 user 固定保留在摘要之前
+                assert hist[0].role == "user"
+                assert hist[1].content.contains("[conversation summary]")
                 // resume 重建必须含本轮提问（现实现 seq_now() 会把它吞掉）
                 let has_pending = false
                 for m in hist.view_of() {
@@ -721,12 +794,15 @@ test "engine: second compaction checkpoint covers only its own prefix; newest ch
         assert frames[4].covers_through_seq == 3
         assert frames[7].covers_through_seq == 6
         let hist = history_from("", frames.view_of())
-        assert hist[0].content.contains("要点二")
-        assert !hist[0].content.contains("要点一")
-        assert hist[1].role == "user"
-        assert hist[1].content == "第三次提问"
-        assert hist[2].role == "assistant"
-        assert hist[2].content == "第二次压缩后回答"
+        // 压缩升级 A：[首条 user, 最新摘要, 第三次提问, 回答]
+        assert hist[0].role == "user"
+        assert hist[0].content == long
+        assert hist[1].content.contains("要点二")
+        assert !hist[1].content.contains("要点一")
+        assert hist[2].role == "user"
+        assert hist[2].content == "第三次提问"
+        assert hist[3].role == "assistant"
+        assert hist[3].content == "第二次压缩后回答"
     }
 }
 
