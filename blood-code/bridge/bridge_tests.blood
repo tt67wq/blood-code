@@ -131,24 +131,45 @@ test "dispatch: glob_files matches * and ** relative to path" {
     }
 }
 
-test "glob_files matches UTF-8 names and patterns" {
-    provide { std.sim.SimDisk(), std.sys.SimFs } {
-        std.sys.Fs.make_dir_all("/gl/sub")?
-        std.sys.write_text("/gl/说明.md", "x")?
-        std.sys.write_text("/gl/doc.md", "x")?
-        std.sys.write_text("/gl/sub/📄.md", "x")?
-        let star = glob_files(result_json("{\"pattern\":\"*.md\",\"path\":\"/gl\"}")?)?
-        let files = result_json(star)?.get("files")?
-        assert list_len(files) == 2
-        assert list_str(files, 1)? == "说明.md"
-        let prefix = glob_files(result_json("{\"pattern\":\"说明*\",\"path\":\"/gl\"}")?)?
-        let matches = result_json(prefix)?.get("files")?
-        assert list_len(matches) == 1
-        assert list_str(matches, 0)? == "说明.md"
-        let deep = glob_files(result_json("{\"pattern\":\"**/*.md\",\"path\":\"/gl\"}")?)?
-        let dfiles = result_json(deep)?.get("files")?
+test "dispatch: glob_files matches non-ASCII paths and patterns without utf8_boundary" {
+    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, http.LiteralLookup, std.tasks.PoolTasks } {
+        // PLAN: glob_files 对中文/emoji 路径与模式段不再 utf8_boundary 崩溃
+        std.sys.Fs.make_dir_all("/中文目录/子目录")?
+        std.sys.write_text("/中文目录/说明.md", "x")?
+        std.sys.write_text("/中文目录/子目录/笔记.md", "x")?
+        std.sys.write_text("/中文目录/data.json", "{}")?
+        std.sys.write_text("/中文目录/emoji😀.md", "x")?
+        let deep = bridge.dispatch("glob_files", "{\"pattern\":\"**/*.md\",\"path\":\"/中文目录\"}")
+        let dv = result_json(deep)?
+        let dfiles = dv.get("files")?
         assert list_len(dfiles) == 3
-        assert list_str(dfiles, 1)? == "sub/📄.md"
+        let seen = Vec.new<str>()
+        let i: u64 = 0
+        while i < list_len(dfiles) {
+            seen.push(list_str(dfiles, i)?)
+            i += 1
+        }
+        seen.sort()
+        assert seen[0] == "emoji😀.md"
+        assert seen[1] == "子目录/笔记.md"
+        assert seen[2] == "说明.md"
+        // 模式段含中文
+        let cn = bridge.dispatch("glob_files", "{\"pattern\":\"中文目录/*.md\",\"path\":\"/\"}")
+        let cv = result_json(cn)?
+        let cfiles = cv.get("files")?
+        assert list_len(cfiles) == 2
+        // 星号回溯穿过多字节字符（说明.md 的 4 个字节被 * 吃掉）
+        let star = bridge.dispatch("glob_files", "{\"pattern\":\"*明.md\",\"path\":\"/中文目录\"}")
+        let sv = result_json(star)?
+        let sfiles = sv.get("files")?
+        assert list_len(sfiles) == 1
+        assert list_str(sfiles, 0)? == "说明.md"
+        // *.json 只匹配 data.json
+        let js = bridge.dispatch("glob_files", "{\"pattern\":\"*.json\",\"path\":\"/中文目录\"}")
+        let jv = result_json(js)?
+        let jfiles = jv.get("files")?
+        assert list_len(jfiles) == 1
+        assert list_str(jfiles, 0)? == "data.json"
     }
 }
 

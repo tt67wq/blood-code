@@ -1,0 +1,10 @@
+namespace bridge
+
+test "glob_files: backtrack across repeated UTF-8 literals in one segment" {
+    // The first occurrence of 说明 is not necessarily the suffix that matches.
+    assert seg_match("*说明*.md", "📝说明书说明.md")
+    assert seg_match("*说明.md", "说明旧版说明.md")
+    assert seg_match("说明*😀*.md", "说明新版😀.md")
+    assert !seg_match("*说明.md", "说明旧版.md")
+    assert !seg_match("说明*😀*.md", "说明新版😁.md")
+}
