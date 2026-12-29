@@ -97,7 +97,7 @@ fn chat_prechecked(settings: config.Settings, messages: [gateway.ChatMessage], c
     fails { http.ClientError, std.Malformed }
 {
     let body = gateway.request_body_tools_effort(settings.model, messages, TOOL_DESCRIPTION, settings.effort)?
-    let req = http.ClientRequest.post("${settings.base_url}/chat/completions").with_json_body(body)
+    let req = gateway.chat_request(settings.base_url, body)
     let config = http.StreamConfig { allow_http: true, allow_private_ips: true }
     let s = http.HttpStream.open(req, config)?
     if http.HttpStream.status(s) == 400u16 {

@@ -249,3 +249,11 @@ test "t43: ChatMessage clone carries images (engine round-trip copies stay lossl
     assert c.images.len() == 1
     assert c.images[0] == "/s/images/1.png"
 }
+test "t99: chat_request carries streaming timeouts (connect 10s / headers 120s / no total / idle 60s)" {
+    let req = gateway.chat_request("http://127.0.0.1:3425/v1", "{\"model\":\"m\",\"stream\":true}")
+    assert req.url == "http://127.0.0.1:3425/v1/chat/completions"
+    assert req.timeout.connect_ms == 10_000
+    assert req.timeout.headers_ms == 120_000
+    assert req.timeout.total_ms == 0
+    assert req.timeout.idle_ms == 60_000
+}
