@@ -40,8 +40,8 @@ test "markdown: splits **bold** across chunks and commits only on newline" {
 
 test "markdown: heading tiers H1 underline blue, H2 blue, H3+ bold only" {
     let s = MarkdownStream.new(move Theme.dark())
-    assert feed_text(mut s, "# 一级标题\n") == "\u{1b}[1;4;38;5;75m一级标题\u{1b}[0m\n"
-    assert feed_text(mut s, "## 二级\n") == "\u{1b}[1;38;5;75m二级\u{1b}[0m\n"
+    assert feed_text(mut s, "# 一级标题\n") == "\u{1b}[1;4;38;5;255m一级标题\u{1b}[0m\n"
+    assert feed_text(mut s, "## 二级\n") == "\u{1b}[1;38;5;255m二级\u{1b}[0m\n"
     assert feed_text(mut s, "### 三级\n") == "\u{1b}[1m三级\u{1b}[0m\n"
     // 4 个及以上 # 统一按 H3+ 处理
     assert feed_text(mut s, "#### 四级\n") == "\u{1b}[1m四级\u{1b}[0m\n"
@@ -51,11 +51,11 @@ test "markdown: heading tiers H1 underline blue, H2 blue, H3+ bold only" {
 
 test "markdown: inline code renders with background" {
     let s = MarkdownStream.new(move Theme.dark())
-    assert feed_text(mut s, "用 `codemode` 跑\n") == "用 \u{1b}[38;5;252;48;5;238mcodemode\u{1b}[0m 跑\n"
+    assert feed_text(mut s, "用 `codemode` 跑\n") == "用 \u{1b}[38;5;255mcodemode\u{1b}[0m 跑\n"
     // 未闭合反引号原样保留
     assert feed_text(mut s, "a `b\n") == "a `b\n"
     // code 内的 ** 不再转粗体（先匹配到反引号）
-    assert feed_text(mut s, "`**x**`\n") == "\u{1b}[38;5;252;48;5;238m**x**\u{1b}[0m\n"
+    assert feed_text(mut s, "`**x**`\n") == "\u{1b}[38;5;255m**x**\u{1b}[0m\n"
 }
 
 test "markdown: links render as OSC 8 hyperlinks" {
@@ -78,13 +78,13 @@ test "markdown: italic single star and ** precedence" {
 
 test "markdown: unordered and ordered lists with indent preserved" {
     let s = MarkdownStream.new(move Theme.dark())
-    assert feed_text(mut s, "- 苹果\n") == "\u{1b}[38;5;75m•\u{1b}[0m 苹果\n"
-    assert feed_text(mut s, "* 星号项\n") == "\u{1b}[38;5;75m•\u{1b}[0m 星号项\n"
-    assert feed_text(mut s, "+ 加号项\n") == "\u{1b}[38;5;75m•\u{1b}[0m 加号项\n"
+    assert feed_text(mut s, "- 苹果\n") == "\u{1b}[1;38;5;255m•\u{1b}[0m 苹果\n"
+    assert feed_text(mut s, "* 星号项\n") == "\u{1b}[1;38;5;255m•\u{1b}[0m 星号项\n"
+    assert feed_text(mut s, "+ 加号项\n") == "\u{1b}[1;38;5;255m•\u{1b}[0m 加号项\n"
     // 前导缩进原样保留，其余走行内渲染
-    assert feed_text(mut s, "  - **重点**\n") == "  \u{1b}[38;5;75m•\u{1b}[0m \u{1b}[1m重点\u{1b}[0m\n"
+    assert feed_text(mut s, "  - **重点**\n") == "  \u{1b}[1;38;5;255m•\u{1b}[0m \u{1b}[1m重点\u{1b}[0m\n"
     assert feed_text(mut s, "1. 第一\n") == "\u{1b}[1m1.\u{1b}[0m 第一\n"
-    assert feed_text(mut s, "12. `c`\n") == "\u{1b}[1m12.\u{1b}[0m \u{1b}[38;5;252;48;5;238mc\u{1b}[0m\n"
+    assert feed_text(mut s, "12. `c`\n") == "\u{1b}[1m12.\u{1b}[0m \u{1b}[38;5;255mc\u{1b}[0m\n"
     // 乘号/斜体/紧贴字符不误判为列表
     assert feed_text(mut s, "*斜体*\n") == "\u{1b}[3m斜体\u{1b}[0m\n"
     assert feed_text(mut s, "-x\n") == "-x\n"
@@ -128,11 +128,11 @@ test "markdown: fence body highlights comments strings numbers keywords" {
     let bar = "\u{1b}[38;5;245m│\u{1b}[0m "
     assert feed_text(mut s, "```rust\n") == "\u{1b}[38;5;245m╭─ rust ${std.text.repeat("─", 16)}\u{1b}[0m\n"
     // 关键字 + 数字 + // 注释到行尾
-    assert feed_text(mut s, "let n = 42; // 注释\n") == "${bar}\u{1b}[1;38;5;75mlet\u{1b}[0m n = \u{1b}[38;5;75m42\u{1b}[0m; \u{1b}[38;5;242m// 注释\u{1b}[0m\n"
+    assert feed_text(mut s, "let n = 42; // 注释\n") == "${bar}\u{1b}[1;38;5;255mlet\u{1b}[0m n = \u{1b}[38;5;250m42\u{1b}[0m; \u{1b}[38;5;245m// 注释\u{1b}[0m\n"
     // 行首空白后 # 注释
-    assert feed_text(mut s, "  # hash comment\n") == "${bar}  \u{1b}[38;5;242m# hash comment\u{1b}[0m\n"
+    assert feed_text(mut s, "  # hash comment\n") == "${bar}  \u{1b}[38;5;245m# hash comment\u{1b}[0m\n"
     // 双引号 / 单引号字符串
-    assert feed_text(mut s, "s = \"hi\" + 'yo'\n") == "${bar}s = \u{1b}[38;5;179m\"hi\"\u{1b}[0m + \u{1b}[38;5;179m'yo'\u{1b}[0m\n"
+    assert feed_text(mut s, "s = \"hi\" + 'yo'\n") == "${bar}s = \u{1b}[38;5;250m\"hi\"\u{1b}[0m + \u{1b}[38;5;250m'yo'\u{1b}[0m\n"
     // 关键字前缀不误染（整词匹配）
     assert feed_text(mut s, "iffy lettuce\n") == "${bar}iffy lettuce\n"
     assert feed_text(mut s, "```\n") == "\u{1b}[38;5;245m╰${std.text.repeat("─", 23)}\u{1b}[0m\n"
@@ -223,10 +223,10 @@ test "markdown: full streamed document renders each construct in order" {
     out.push(feed_text(mut s, "收尾 **残"))
     assert feed_text(mut s, "**") == ""
     out.push(flush_text(mut s))
-    let want = "\u{1b}[1;4;38;5;75m标题\u{1b}[0m\n\n"
-    want.push("正文 \u{1b}[1m粗\u{1b}[0m 与 \u{1b}[38;5;252;48;5;238mc\u{1b}[0m 和 \u{1b}[3m斜\u{1b}[0m 与 \u{1b}]8;;http://x/y\u{1b}\\\u{1b}[4;38;5;75m链接\u{1b}[0m\u{1b}]8;;\u{1b}\\\n")
+    let want = "\u{1b}[1;4;38;5;255m标题\u{1b}[0m\n\n"
+    want.push("正文 \u{1b}[1m粗\u{1b}[0m 与 \u{1b}[38;5;255mc\u{1b}[0m 和 \u{1b}[3m斜\u{1b}[0m 与 \u{1b}]8;;http://x/y\u{1b}\\\u{1b}[4;38;5;75m链接\u{1b}[0m\u{1b}]8;;\u{1b}\\\n")
     want.push("\u{1b}[38;5;245m╭─ zig ${std.text.repeat("─", 17)}\u{1b}[0m\n")
-    want.push("\u{1b}[38;5;245m│\u{1b}[0m \u{1b}[1;38;5;75mconst\u{1b}[0m x = **\u{1b}[38;5;75m1\u{1b}[0m**;\n")
+    want.push("\u{1b}[38;5;245m│\u{1b}[0m \u{1b}[1;38;5;255mconst\u{1b}[0m x = **\u{1b}[38;5;250m1\u{1b}[0m**;\n")
     want.push("\u{1b}[38;5;245m╰${std.text.repeat("─", 23)}\u{1b}[0m\n")
     want.push("收尾 \u{1b}[1m残\u{1b}[0m\n")
     assert out == want
@@ -242,9 +242,9 @@ test "markdown: fence CJK lines highlight without utf8 trap" {
     // 纯中文行原样，字符一个不少
     assert feed_text(mut s, "中文 客户端和服务器\n") == "${bar}中文 客户端和服务器\n"
     // 关键字/字符串照常染色，中文不切半不吞字
-    assert feed_text(mut s, "return 中文 + \"字\"  # 注释\n") == "${bar}\u{1b}[1;38;5;75mreturn\u{1b}[0m 中文 + \u{1b}[38;5;179m\"字\"\u{1b}[0m  # 注释\n"
+    assert feed_text(mut s, "return 中文 + \"字\"  # 注释\n") == "${bar}\u{1b}[1;38;5;255mreturn\u{1b}[0m 中文 + \u{1b}[38;5;250m\"字\"\u{1b}[0m  # 注释\n"
     // // 注释到行尾（含中文）
-    assert feed_text(mut s, "let n = 42 // 中文注释\n") == "${bar}\u{1b}[1;38;5;75mlet\u{1b}[0m n = \u{1b}[38;5;75m42\u{1b}[0m \u{1b}[38;5;242m// 中文注释\u{1b}[0m\n"
+    assert feed_text(mut s, "let n = 42 // 中文注释\n") == "${bar}\u{1b}[1;38;5;255mlet\u{1b}[0m n = \u{1b}[38;5;250m42\u{1b}[0m \u{1b}[38;5;245m// 中文注释\u{1b}[0m\n"
     assert feed_text(mut s, "```\n") == "\u{1b}[38;5;245m╰${std.text.repeat("─", 23)}\u{1b}[0m\n"
     // 未闭合围栏中文残行 flush 也不 trap
     assert feed_text(mut s, "```\n中文残") == "\u{1b}[38;5;245m╭─ code ${std.text.repeat("─", 16)}\u{1b}[0m\n"
@@ -258,9 +258,9 @@ test "markdown: fence emoji and CJK adjacent to ASCII stay intact" {
     // 4 字节 emoji 整字符原样
     assert feed_text(mut s, "🎉 ok 🚀\n") == "${bar}🎉 ok 🚀\n"
     // 字符串内 emoji
-    assert feed_text(mut s, "s = \"🎉\"\n") == "${bar}s = \u{1b}[38;5;179m\"🎉\"\u{1b}[0m\n"
+    assert feed_text(mut s, "s = \"🎉\"\n") == "${bar}s = \u{1b}[38;5;250m\"🎉\"\u{1b}[0m\n"
     // 中文紧贴 ASCII 标识符：整词 let 染色，中文保留，数字照常
-    assert feed_text(mut s, "let值=42\n") == "${bar}\u{1b}[1;38;5;75mlet\u{1b}[0m值=\u{1b}[38;5;75m42\u{1b}[0m\n"
+    assert feed_text(mut s, "let值=42\n") == "${bar}\u{1b}[1;38;5;255mlet\u{1b}[0m值=\u{1b}[38;5;250m42\u{1b}[0m\n"
     // 全角标点
     assert feed_text(mut s, "，。！？\n") == "${bar}，。！？\n"
     assert feed_text(mut s, "```\n") == "\u{1b}[38;5;245m╰${std.text.repeat("─", 23)}\u{1b}[0m\n"
@@ -268,8 +268,8 @@ test "markdown: fence emoji and CJK adjacent to ASCII stay intact" {
 
 test "markdown: non-fence CJK and emoji lines render without trap" {
     let s = MarkdownStream.new(move Theme.dark())
-    assert feed_text(mut s, "# 中文 🎉\n") == "\u{1b}[1;4;38;5;75m中文 🎉\u{1b}[0m\n"
-    assert feed_text(mut s, "- 中文项\n") == "\u{1b}[38;5;75m•\u{1b}[0m 中文项\n"
+    assert feed_text(mut s, "# 中文 🎉\n") == "\u{1b}[1;4;38;5;255m中文 🎉\u{1b}[0m\n"
+    assert feed_text(mut s, "- 中文项\n") == "\u{1b}[1;38;5;255m•\u{1b}[0m 中文项\n"
     // CJK 表格（列宽按显示宽度）
     assert feed_text(mut s, "| 甲 | 乙 |\n| --- | --- |\n| 丙 | 丁 |\n") == ""
     let want = "┌─────┬─────┐\n│ 甲  │ 乙  │\n├─────┼─────┤\n│ 丙  │ 丁  │\n└─────┴─────┘\n"
@@ -287,7 +287,7 @@ test "markdown: table cells render inline markdown and widths count visible text
     let out = flush_text(mut s)
     // 列宽：项 2（A），说明 12（见+空格+code+空格+文档）…… 至少粗体不再按 6 算
     assert out.contains("\u{1b}[1mA\u{1b}[0m")
-    assert out.contains("\u{1b}[38;5;252;48;5;238mcode\u{1b}[0m")
+    assert out.contains("\u{1b}[38;5;255mcode\u{1b}[0m")
     // 每行可见宽一致（框线/数据行）
     let rows = out.split("\n")
     let w0 = std.text.str_width(strip_ansi(rows[0]))
@@ -507,9 +507,9 @@ test "markdown: table output lines carry explicit table flag" {
 
 test "markdown: inline code ANSI snapshot light dark plain" {
     let sd = MarkdownStream.new(move Theme.dark())
-    assert feed_text(mut sd, "用 `code` 跑\n") == "用 \u{1b}[38;5;252;48;5;238mcode\u{1b}[0m 跑\n"
+    assert feed_text(mut sd, "用 `code` 跑\n") == "用 \u{1b}[38;5;255mcode\u{1b}[0m 跑\n"
     let sl = MarkdownStream.new(move Theme.light())
-    assert feed_text(mut sl, "用 `code` 跑\n") == "用 \u{1b}[38;5;236;48;5;254mcode\u{1b}[0m 跑\n"
+    assert feed_text(mut sl, "用 `code` 跑\n") == "用 \u{1b}[38;5;235mcode\u{1b}[0m 跑\n"
     let sp = MarkdownStream.new(move Theme.plain())
     assert feed_text(mut sp, "用 `code` 跑\n") == "用 code 跑\n"
 }

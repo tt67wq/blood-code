@@ -583,14 +583,16 @@ const OUTPUT_PREVIEW_LINES: u64 = 5
 /// 字符与光标控制）；dark = T-57 锁定色板；light = 浅底更深灰/深色。
 pub struct Theme {
     pub reset: str,
-    /// T-64: user 行左侧色条（cyan；plain 空）
+    /// T-75: native theme type=light（parser/selection 用；plain=false）。
+    pub light: bool = false,
+    /// T-64: user 行左侧色条（fx user_card_marker；plain 空）
     pub rail: str = "",
-    /// T-64: user 徽标反色 cyan（dark/light 同款；plain 空）
+    /// T-64: user 徽标反色（fx user_card_marker + reverse；plain 空）
     pub chip: str = "",
     pub dim: str,
     pub bold: str,
     pub italic: str,
-    /// 强调（粗体蓝，头行/提示符/关键字用）
+    /// 强调（fx tag；头行/提示符用）
     pub accent: str,
     pub green: str,
     pub red: str,
@@ -598,7 +600,7 @@ pub struct Theme {
     /// markdown 专用槽位
     pub h1: str,
     pub h2: str,
-    /// 列表符号色（非粗蓝）
+    /// 列表符号色（fx tag）
     pub bullet: str,
     pub hr: str,
     pub code: str,
@@ -606,7 +608,7 @@ pub struct Theme {
     pub hl_comment: str,
     pub hl_string: str,
     pub hl_number: str,
-    /// 思考预览（斜体灰）
+    /// 思考预览（斜体 dim）
     pub think_preview: str,
     /// 完整前缀（含样式）：提示符 / you: / blood-code:
     pub prompt: str,
@@ -614,61 +616,62 @@ pub struct Theme {
     pub s_md: str,
 }
 
-/// 深底主题（T-57 色板原值锁定，字节级向后兼容）。
+/// 深底主题：T-75 对齐 fx_dark。
 pub fn Theme.dark() -> Theme {
     return Theme {
         reset: "\u{1b}[0m",
         dim: "\u{1b}[38;5;245m",
         bold: "\u{1b}[1m",
         italic: "\u{1b}[3m",
-        accent: "\u{1b}[1;38;5;75m",
-        green: "\u{1b}[38;5;72m",
-        red: "\u{1b}[38;5;203m",
-        yellow: "\u{1b}[38;5;220m",
-        h1: "\u{1b}[1;4;38;5;75m",
-        h2: "\u{1b}[1;38;5;75m",
-        bullet: "\u{1b}[38;5;75m",
+        accent: "\u{1b}[1;38;5;255m",
+        green: "\u{1b}[38;5;252m",
+        red: "\u{1b}[38;5;252m",
+        yellow: "\u{1b}[38;5;252m",
+        h1: "\u{1b}[1;4;38;5;255m",
+        h2: "\u{1b}[1;38;5;255m",
+        bullet: "\u{1b}[1;38;5;255m",
         hr: "\u{1b}[38;5;240m",
-        code: "\u{1b}[38;5;252;48;5;238m",
+        code: "\u{1b}[38;5;255m",
         link: "\u{1b}[4;38;5;75m",
-        hl_comment: "\u{1b}[38;5;242m",
-        hl_string: "\u{1b}[38;5;179m",
-        hl_number: "\u{1b}[38;5;75m",
+        hl_comment: "\u{1b}[38;5;245m",
+        hl_string: "\u{1b}[38;5;250m",
+        hl_number: "\u{1b}[38;5;250m",
         think_preview: "\u{1b}[3;38;5;245m",
-        prompt: "\u{1b}[1;38;5;75m❯\u{1b}[0m ",
-        s_you: "\u{1b}[1;36myou:\u{1b}[0m ",
+        prompt: "\u{1b}[1;38;5;255m❯\u{1b}[0m ",
+        s_you: "\u{1b}[1;38;5;252myou:\u{1b}[0m ",
         s_md: "\u{1b}[38;5;245mblood-code:\u{1b}[0m ",
-        rail: "\u{1b}[36m",
-        chip: "\u{1b}[1;7;36m",
+        rail: "\u{1b}[38;5;255m",
+        chip: "\u{1b}[1;7;38;5;255m",
     }
 }
 
-/// 浅底主题：灰更深、蓝/绿/红/黄取深色调、code 浅灰底深字。
+/// 浅底主题：T-75 对齐 fx_light。
 pub fn Theme.light() -> Theme {
     return Theme {
         reset: "\u{1b}[0m",
-        dim: "\u{1b}[38;5;240m",
+        light: true,
+        dim: "\u{1b}[38;5;247m",
         bold: "\u{1b}[1m",
         italic: "\u{1b}[3m",
-        accent: "\u{1b}[1;38;5;25m",
-        green: "\u{1b}[38;5;28m",
-        red: "\u{1b}[38;5;160m",
-        yellow: "\u{1b}[38;5;130m",
-        h1: "\u{1b}[1;4;38;5;25m",
-        h2: "\u{1b}[1;38;5;25m",
-        bullet: "\u{1b}[38;5;25m",
+        accent: "\u{1b}[1;38;5;235m",
+        green: "\u{1b}[38;5;238m",
+        red: "\u{1b}[38;5;238m",
+        yellow: "\u{1b}[38;5;238m",
+        h1: "\u{1b}[1;4;38;5;235m",
+        h2: "\u{1b}[1;38;5;235m",
+        bullet: "\u{1b}[1;38;5;235m",
         hr: "\u{1b}[38;5;250m",
-        code: "\u{1b}[38;5;236;48;5;254m",
+        code: "\u{1b}[38;5;235m",
         link: "\u{1b}[4;38;5;25m",
-        hl_comment: "\u{1b}[38;5;245m",
-        hl_string: "\u{1b}[38;5;94m",
-        hl_number: "\u{1b}[38;5;25m",
-        think_preview: "\u{1b}[3;38;5;240m",
-        prompt: "\u{1b}[1;38;5;25m❯\u{1b}[0m ",
-        s_you: "\u{1b}[1;38;5;30myou:\u{1b}[0m ",
-        s_md: "\u{1b}[38;5;240mblood-code:\u{1b}[0m ",
-        rail: "\u{1b}[36m",
-        chip: "\u{1b}[1;7;36m",
+        hl_comment: "\u{1b}[38;5;243m",
+        hl_string: "\u{1b}[38;5;241m",
+        hl_number: "\u{1b}[38;5;241m",
+        think_preview: "\u{1b}[3;38;5;247m",
+        prompt: "\u{1b}[1;38;5;235m❯\u{1b}[0m ",
+        s_you: "\u{1b}[1;38;5;238myou:\u{1b}[0m ",
+        s_md: "\u{1b}[38;5;241mblood-code:\u{1b}[0m ",
+        rail: "\u{1b}[38;5;235m",
+        chip: "\u{1b}[1;7;38;5;235m",
     }
 }
 
@@ -730,36 +733,81 @@ fn theme_from_fgbg(fgbg: Option<str>) -> ThemeChoice {
     return .Dark
 }
 
+/// 统一取出实际生效的配置主题值：BLOOD_CODE_THEME 非空压过 settings.theme。
+fn configured_theme_value(explicit: Option<str>, settings_theme: Option<str>) -> Option<str> {
+    if explicit is .Some(v) && !v.is_empty() { return .Some(v.clone()) }
+    if settings_theme is .Some(v) && !v.is_empty() { return .Some(v.clone()) }
+    return .None
+}
+
 /// 环境优先级：NO_COLOR 非空 > BLOOD_CODE_THEME > COLORFGBG > 默认 dark。
-/// 保留旧签名；settings.theme 入口见 theme_from_settings。
+/// 保留旧签名；非 pin 主题名由 select_theme 先尝试文件解析。
 pub fn theme_from_env(no_color: Option<str>, explicit: Option<str>, fgbg: Option<str>) -> ThemeChoice {
     if no_color is .Some(v) && !v.is_empty() { return .Plain }
-    if explicit is .Some(v) {
+    if explicit is .Some(v) && !v.is_empty() {
         if theme_name_choice(v) is .Some(c) { return c }
+        return theme_from_fgbg(fgbg)
     }
     return theme_from_fgbg(fgbg)
 }
 
-/// T-73 优先级：NO_COLOR 非空 > BLOOD_CODE_THEME > settings.theme >
-/// COLORFGBG（<8 light / >=8 dark）> 默认 dark；auto/空/未知继续回退。
+/// T-73/T-75 回退优先级：NO_COLOR 非空 > BLOOD_CODE_THEME > settings.theme >
+/// COLORFGBG > 默认 dark。无文件上下文时，主题名按 contains 推断（选此口径并
+/// 写测试锁定），否则走检测结果；文档优先解析见 select_theme。
 pub fn theme_from_settings(no_color: Option<str>, explicit: Option<str>, settings_theme: Option<str>, fgbg: Option<str>) -> ThemeChoice {
     if no_color is .Some(v) && !v.is_empty() { return .Plain }
-    if explicit is .Some(v) {
-        if theme_name_choice(v) is .Some(c) { return c }
-    }
-    if settings_theme is .Some(v) {
-        if theme_name_choice(v) is .Some(c) { return c }
+    let configured = configured_theme_value(explicit, settings_theme)
+    if configured is .Some(raw) {
+        if theme_name_choice(raw) is .Some(c) { return c }
+        return theme_from_fgbg(fgbg)
     }
     return theme_from_env(.None, .None, fgbg)
 }
 
-/// T-73: 是否有明确主题来源（NO_COLOR / 可识别 env / 可识别 settings.theme），
-/// 供 raw 路径跳过 OSC 11 探测；auto/空/未知不算显式。
+/// T-75: 只有 pin（NO_COLOR 非空 / exact light|dark）跳过 OSC 11 探测；
+/// 非 pin 主题名允许 raw 路径按 OSC 11 明暗重新 resolve 文件。
 pub fn theme_explicit(no_color: Option<str>, explicit: Option<str>, settings_theme: Option<str>) -> bool {
     if no_color is .Some(v) && !v.is_empty() { return true }
-    if explicit is .Some(v) && theme_name_choice(v) is .Some(_) { return true }
-    if settings_theme is .Some(v) && theme_name_choice(v) is .Some(_) { return true }
+    let configured = configured_theme_value(explicit, settings_theme)
+    if configured is .Some(v) { return is_pin_theme(v) }
     return false
+}
+
+/// T-75: CLI 选主题结果；theme_name 供 raw probe 的 OSC 11 明暗变化重解析。
+pub struct ThemeSelection {
+    pub theme: Theme,
+    pub explicit: bool,
+    pub theme_name: Option<str>,
+}
+
+/// T-75: NO_COLOR → plain；exact light/dark → pin builtin；其它非空 → 主题名，
+/// 按检测明暗先解析文件（sibling 交换），失败再回退 contains/检测 builtin。
+pub fn select_theme(no_color: Option<str>, explicit: Option<str>, settings_theme: Option<str>, fgbg: Option<str>, home: str, truecolor: bool) -> ThemeSelection needs { std.sys.Fs } {
+    let explicit_flag = theme_explicit(no_color, explicit, settings_theme)
+    if no_color is .Some(v) && !v.is_empty() {
+        return ThemeSelection { theme: Theme.plain(), explicit: explicit_flag, theme_name: .None }
+    }
+    let configured = configured_theme_value(explicit, settings_theme)
+    if configured is .Some(raw) {
+        match classify_theme_value(raw) {
+            .PinLight => return ThemeSelection { theme: Theme.light(), explicit: explicit_flag, theme_name: .None },
+            .PinDark => return ThemeSelection { theme: Theme.dark(), explicit: explicit_flag, theme_name: .None },
+            .Named => {
+                let detected_light = theme_from_fgbg(fgbg) is .Light
+                if !home.is_empty() {
+                    let resolved = resolve_named_theme(home, raw, ResolveMode { light: detected_light, truecolor: truecolor })
+                    if resolved is .Some(t) {
+                        return ThemeSelection { theme: t, explicit: explicit_flag, theme_name: .Some(raw.clone()) }
+                    }
+                }
+                let fallback = theme_from_settings(no_color, explicit, settings_theme, fgbg)
+                return ThemeSelection { theme: theme_of(fallback), explicit: explicit_flag, theme_name: .Some(raw.clone()) }
+            },
+            .Empty => (),
+        }
+    }
+    let fallback = theme_from_settings(no_color, explicit, settings_theme, fgbg)
+    return ThemeSelection { theme: theme_of(fallback), explicit: explicit_flag, theme_name: .None }
 }
 
 /// 档位 → 主题实例。
