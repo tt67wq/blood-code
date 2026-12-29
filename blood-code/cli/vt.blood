@@ -422,13 +422,6 @@ pub fn vt_session(id: str) -> u8
     let theme = selection.theme.clone()
     let theme_explicit = selection.explicit
     let theme_name = selection.theme_name
-    emit_lines([
-        vt.Line { text: "${theme.dim}blood-code · session ${sid}${theme.reset}\n", err: false },
-        vt.Line { text: "${theme.dim}Enter 发送 · /help 查看命令 · q 退出${theme.reset}\n", err: false },
-    ], theme)?
-    if !fresh {
-        emit_lines(vt.prefill_lines_cols(hist_of(t.history.view_of()).view_of(), theme, out_cols()).view_of(), theme)?
-    }
     return vt_run(mut t, mut messages, budget, theme, theme_explicit, theme_name)?
 }
 
@@ -2029,6 +2022,8 @@ fn vt_run_raw(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, 
     // T-60: 首绘前 OSC 11 探测（显式/NO_COLOR 跳过）；窗口内键入喂回编辑器
     let probe_keys = probe_osc11_theme(mut ctx)
     ed.theme = ctx.theme.clone()
+    // T-79: probe 决定主题后再输出首绘 banner + prefill（raw 期 CRLF）
+    emit_lines_raw(vt.startup_lines(t.id, hist_of(t.history.view_of()).view_of(), ctx.theme, out_cols()), true, ctx.theme)?
     std.sys.Stdio.write_out(redraw_prompt(mut ed, ctx.pending_images.view_of()).view_of())?
     if probe_keys.len() > 0 {
         let _ = vt.Editor.feed_bytes(mut ed, probe_keys.view_of(), std.perf.now_ns())
@@ -2055,6 +2050,8 @@ fn vt_run_cooked(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u6
     fails { std.sys.IoError, std.Malformed }
 {
     let pending = std.bytes.Bytes.new()
+    // T-79: cooked 不探测，首绘 banner + prefill 用启动选择主题（与旧 vt_session 输出等价）
+    emit_lines(vt.startup_lines(t.id, hist_of(t.history.view_of()).view_of(), ctx.theme, out_cols()), ctx.theme)?
     // T-41: 历史状态挂在 Editor.line（与 raw 同一份 LineState 存储/去重逻辑）。
     // cooked 是终端 canonical 行编辑：Up 先到终端自身行缓冲/历史，进程收不到
     // 按键事件（零 termios 改动契约），故 cooked 只记历史、不做 Up/Down 浏览；
