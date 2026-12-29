@@ -191,6 +191,10 @@ pub fn compact_messages(messages: [gateway.ChatMessage], p: compactor.Plan, summ
     let out = Vec.new<gateway.ChatMessage>()
     if messages.len() == 0u64 { return out }
     out.push(messages[0].clone())
+    // The pinned first user and each retained message keep their attachments.
+    if compactor.keeps_first_user(messages) {
+        out.push(messages[1].clone())
+    }
     out.push(compactor.summary_message(summary))
     for i in p.keep_from..messages.len() {
         out.push(messages[i].clone())
@@ -253,7 +257,7 @@ pub fn main() -> u8 {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.os.Libc, std.os.ExitCleanup, std.tasks.PoolTasks, std.sys.ProcSys } {
         try { dispatch(std.os.args())? } catch {
             NoMessage {} => {
-                std.sys.Stdio.eprintln("usage: blood-code [\"一句话\" | --resume <id> [\"一句话\"] | --list | --tui [--resume <id>]] [--effort <level>] (interactive needs a terminal)")
+                std.sys.Stdio.eprintln("usage: blood-code [\"一句话\" | --resume <id> [\"一句话\"] | --list] [--effort <level>] (interactive needs a terminal)")
                 2
             },
             BadArgs { why } => {

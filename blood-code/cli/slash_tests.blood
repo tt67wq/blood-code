@@ -68,7 +68,7 @@ test "slash classify_action help returns the help lines" {
         return
     }
     let want = cli.help_lines()
-    assert want.len() == 15
+    assert want.len() == 16
     assert lines.len() == want.len()
     for i in 0..lines.len() {
         assert lines[i] == want[i]
@@ -109,7 +109,7 @@ test "slash classify_action unknown command yields one guidance line" {
 
 test "slash help_lines lists fx commands in fx order with padded columns" {
     let lines = cli.help_lines()
-    let cmds = ["/help", "/clear", "/new", "/reset", "/resume [number|id]", "/status", "/effort [level]", "/skills", "/copy", "/paste", "/image <path>", "/compact", "/rename <title>", "/editor", "/quit"]
+    let cmds = ["/help", "/clear", "/new", "/reset", "/resume [number|id]", "/status", "/context", "/effort [level]", "/skills", "/copy", "/paste", "/image <path>", "/compact", "/rename <title>", "/editor", "/quit"]
     let descs = [
         "show available slash commands",
         "start a fresh conversation while keeping managed processes",
@@ -117,6 +117,7 @@ test "slash help_lines lists fx commands in fx order with padded columns" {
         "reset the current session context",
         "resume a saved session",
         "show runtime configuration and the session ID",
+        "show context usage breakdown (system / summary / recent / tool)",
         "choose the reasoning effort for the current model",
         "list available skills",
         "copy the last assistant response",
@@ -179,9 +180,9 @@ test "slash complete_command completes a unique prefix with trailing space for a
 test "slash complete_command cycles matches and reports count" {
     // 空命令名（裸 "/"）不处于补全区
     assert cli.complete_count("/") == 0
-    // "/c" 命中 clear/compact/copy 三个，index 轮换
+    // "/c" 命中 clear/compact/context/copy 四个，index 轮换
     let n = cli.complete_count("/c")
-    assert n == 3
+    assert n == 4
     let seen = Vec.new<str>()
     for i in 0..n {
         let c = cli.complete_command("/c", i)
@@ -190,13 +191,14 @@ test "slash complete_command cycles matches and reports count" {
     }
     assert seen.contains("/clear")
     assert seen.contains("/compact")
+    assert seen.contains("/context")
     assert seen.contains("/copy")
     // 轮换一圈回到起点
     assert cli.complete_command("/c", 0) == seen[0]
     assert cli.complete_command("/c", n) == seen[0]
     // "/e" 命中 effort/editor/exit
     assert cli.complete_count("/e") == 3
-    assert seen.len() == 3
+    assert seen.len() == 4
 }
 
 test "slash complete_command leaves non-commands and no-match untouched" {
