@@ -67,7 +67,7 @@ M0–M5 + T-16..T-87 全部完成（详情见 git log 与 .agents/tasks/）；�
   `config/main.blood`（load 接受覆盖或 load 后按新模型重算 efforts/context_window）；测试：解析/覆盖生效/非法模型报错/
   --effort 跟随/settings 不变。
 
-来自 PR 巡检（`PR-TRIAGE.md`，**高/中价值**候选；低价值/不收见该文档）——未合并，待排期：
+来自 PR 巡检（T-89，表在 `.agents/tasks/T-89/triage.md`；**高/中价值**候选；低价值/不收见该文档）——未合并，待排期：
 
 **高价值**
 - [ ] #44 中断时保存本轮已显示的回复（S/低）：流中断把已显示正文写入 final_text/日志
@@ -120,7 +120,7 @@ M0–M5 + T-16..T-87 全部完成（详情见 git log 与 .agents/tasks/）；�
 
 - 已合入 main（639 测试绿）：#53 HistoryCut、#14 slim（含 #36）、#55+#56 草稿/排队（含 #39）、#43/#51/#57（`reset_through_seq`、切词、`/context --source`）。
 - 已关（已被 main 取代）：#54（重复 B/T-81）、#52（重复 theme）、#20（重复窄表格）；#54 的 hardlink 防 TOCTOU / compactor 工具 ID 校验留作未来可选加固。
-- 2026-12-29 巡检（`PR-TRIAGE.md`，T-89）：关闭已在 main 的 8 个；高/中价值候选 23+存疑 2 已录入「未完成」；低价值/不收 9 个不入 PLAN。未 push、未关单。
+- 2026-12-29 巡检（T-89，表 `.agents/tasks/T-89/triage.md`）：关闭已在 main 的 8 个；高/中价值候选 23+存疑 2 已录入「未完成」；低价值/不收 9 个不入 PLAN。未 push、未关单。
 
 ### 已取消（不再做）
 双版本同任务集对照 → 转正；超长 JSONL 治理（zstd 归档）。
