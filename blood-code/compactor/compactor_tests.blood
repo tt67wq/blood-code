@@ -50,6 +50,39 @@ test "should_compact fires strictly above 80 percent of the budget" {
     assert should_compact(over[..], 100)
 }
 
+// ---- T-118: calibrated compaction trigger + measured-token conversion ----
+
+test "t118: compact_trigger is 80 percent of the budget" {
+    assert compact_trigger(256000) == 204800
+    assert compact_trigger(100000) == 80000
+    assert compact_trigger(128000) == 102400
+}
+
+test "t118: should_compact fires strictly above compact_trigger" {
+    let at = [msg("user", repeat_a(320))]
+    assert estimate_tokens(at[..]) == 80
+    assert estimate_tokens(at[..]) == compact_trigger(100)
+    assert !should_compact(at[..], 100)
+    let over = [msg("user", repeat_a(324))]
+    assert estimate_tokens(over[..]) == 81
+    assert estimate_tokens(over[..]) == compact_trigger(100) + 1
+    assert should_compact(over[..], 100)
+}
+
+test "t118: calibrated_tokens scales the estimate by the last measured ratio" {
+    assert calibrated_tokens(100000, 100000, 324000) == 324000
+    assert calibrated_tokens(60000, 100000, 324000) == 194400
+    assert calibrated_tokens(70000, 10000, 32400) == 226800
+    assert calibrated_tokens(12345, 100, 0) == 12345
+    assert calibrated_tokens(12345, 0, 99999) == 12345
+}
+
+test "t118: estimate_units maps a measured-token budget back to estimate units" {
+    assert estimate_units(256000, 100000, 324000) == 79012
+    assert estimate_units(64000, 10000, 32400) == 19753
+    assert estimate_units(100, 0, 5) == 100
+}
+
 test "plan keeps the system message and cuts only at whole-turn boundaries" {
     // units: [1] user, [2..5) assistant_calls + 2 tool results, [5] assistant,
     // [6] user, [7..9) assistant_calls + tool result, [9] assistant.

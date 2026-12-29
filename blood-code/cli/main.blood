@@ -62,6 +62,10 @@ pub struct Turn {
     pub title: str = "",
     /// Last discarded seq in this window. A checkpoint makes the boundary durable.
     pub reset_seq: u64 = 0,
+    /// T-118: 最近一次主请求的网关实测 prompt_tokens 与同一次请求的粗估
+    /// （0 = 还没有测量；压缩判据校准用）。
+    pub last_prompt_tokens: u64 = 0,
+    pub last_estimate_tokens: u64 = 0,
 }
 
 pub fn prepare_turn(args: [str]) -> Turn

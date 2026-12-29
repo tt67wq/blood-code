@@ -62,6 +62,25 @@ pub fn estimate_tokens(messages: [gateway.ChatMessage]) -> u64 {
     return chars / 4 + imgs * IMAGE_TOKENS
 }
 
+/// T-118: 自动压缩触发点（实测 token 口径）：budget 的 80%。（red stub: budget）
+pub fn compact_trigger(budget: u64) -> u64 {
+    return budget
+}
+
+/// T-118: 用最近一次网关实测把粗估换算成实测口径（red stub: 未校准，原样返回）。
+pub fn calibrated_tokens(est_now: u64, est_at_measure: u64, measured: u64) -> u64 {
+    let _ = est_at_measure
+    let _ = measured
+    return est_now
+}
+
+/// T-118: 反向换算：实测 token 口径的预算 → 粗估口径（red stub: 未校准，原样返回）。
+pub fn estimate_units(budget: u64, est_at_measure: u64, measured: u64) -> u64 {
+    let _ = est_at_measure
+    let _ = measured
+    return budget
+}
+
 /// Compaction starts once the estimate passes 80% of the budget.
 pub fn should_compact(messages: [gateway.ChatMessage], budget: u64) -> bool {
     estimate_tokens(messages) > budget * 80 / 100

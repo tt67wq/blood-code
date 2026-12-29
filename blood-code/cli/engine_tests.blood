@@ -2884,3 +2884,147 @@ test "engine t116: cancel during a tool script fills results for the rest" {
         }
     }
 }
+
+// ---- T-118: calibrated compaction trigger (measured-token ratio) ----
+
+test "engine t118: calibrated estimate triggers compaction below the raw estimate" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+        let port: u16 = 40003
+        let replies = [
+            sse_reply([delta_chunk("要点摘要")], true),
+            sse_reply([delta_chunk("压缩后回答")], true),
+        ]
+        let td = std.r#test.TempDir.with_prefix("t118a")?
+        defer td.close()?
+        let dir = td.join("a1")?
+        let t0 = turn_with_log(dir, "a1")?
+        let src = std.tasks.CancelSource.new()
+        defer src.close()
+        scope {
+            let server = fork { fake_gateway(port, replies, src.token())? }
+            try {
+                let t = t0
+                // 校准：上次实测 32400 / 上次粗估 10000；本次粗估 (3+1+64000)/4=16001
+                // → calibrated = 16001*32400/10000 = 51843 > trigger 51200 → 触发压缩
+                t.last_estimate_tokens = 10000u64
+                t.last_prompt_tokens = 32400u64
+                let messages = base_messages()
+                messages.push(gateway.ChatMessage { role: "user", content: std.text.repeat("x", 64_000u64) })
+                let events = Vec.new<str>()
+                let outcome: Option<TurnOutcome> = try run_turn(settings_for(port), mut t, mut messages, 64000, .None, { ev => events.push(event_line(ev)) })
+                src.cancel()
+                let poke: Option<std.os.Fd> = try { .Some(std.sys.Net.connect(.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f00_0001 }, port: port }, .None)?) } catch { std.sys.IoError { .. } => .None }
+                match poke { .Some(pfd) => std.sys.Net.close_quiet(move pfd), .None => () }
+                let joined = server.join()
+                let served = joined?
+                let .Some(out) = outcome else { fail std.sys.IoError { path: "run_turn failed", kind: .Other { code: 1 } } }
+                assert served == 2
+                assert events.len() == 2
+                assert events[0] == "C:要点摘要"
+                assert events[1] == "D:压缩后回答"
+                assert out.final_text == "压缩后回答"
+                let frames = session.replay("${dir}/log.jsonl")?
+                let ncp: u64 = 0
+                for f in frames.view_of() {
+                    if f.item_type == "context_checkpoint" {
+                        ncp += 1
+                        assert f.summary == "要点摘要"
+                    }
+                }
+                assert ncp == 1
+                let has_summary = false
+                for m in out.messages.view_of() {
+                    if m.content.contains("[conversation summary]") { has_summary = true }
+                }
+                assert has_summary
+            } catch { e => { src.cancel(); fail e } }
+        }
+    }
+}
+
+test "engine t118: calibrated below trigger stays uncompacted" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+        let port: u16 = 40004
+        let replies = [ sse_reply([delta_chunk("照常回答")], true) ]
+        let td = std.r#test.TempDir.with_prefix("t118b")?
+        defer td.close()?
+        let dir = td.join("b1")?
+        let t0 = turn_with_log(dir, "b1")?
+        let src = std.tasks.CancelSource.new()
+        defer src.close()
+        scope {
+            let server = fork { fake_gateway(port, replies, src.token())? }
+            try {
+                let t = t0
+                // 校准：上次实测 20000 / 上次粗估 10000 → 本次 16001*20000/10000 = 32002 <= 51200 → 不压
+                t.last_estimate_tokens = 10000u64
+                t.last_prompt_tokens = 20000u64
+                let messages = base_messages()
+                messages.push(gateway.ChatMessage { role: "user", content: std.text.repeat("x", 64_000u64) })
+                let events = Vec.new<str>()
+                let outcome: Option<TurnOutcome> = try run_turn(settings_for(port), mut t, mut messages, 64000, .None, { ev => events.push(event_line(ev)) })
+                src.cancel()
+                let poke: Option<std.os.Fd> = try { .Some(std.sys.Net.connect(.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f00_0001 }, port: port }, .None)?) } catch { std.sys.IoError { .. } => .None }
+                match poke { .Some(pfd) => std.sys.Net.close_quiet(move pfd), .None => () }
+                let joined = server.join()
+                let served = joined?
+                let .Some(out) = outcome else { fail std.sys.IoError { path: "run_turn failed", kind: .Other { code: 1 } } }
+                assert served == 1
+                assert events.len() == 1
+                assert events[0] == "D:照常回答"
+                for ev in events.view_of() {
+                    assert !ev.starts_with("C:")
+                }
+                assert out.final_text == "照常回答"
+                let frames = session.replay("${dir}/log.jsonl")?
+                assert frames.len() == 3
+                for f in frames.view_of() {
+                    assert f.item_type != "context_checkpoint"
+                }
+                // 主回复无 usage：上次实测不被覆盖
+                assert t.last_prompt_tokens == 20000u64
+            } catch { e => { src.cancel(); fail e } }
+        }
+    }
+}
+
+test "engine t118: last measured prompt_tokens and estimate land on Turn" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+        let port: u16 = 40005
+        let replies = [
+            sse_reply([delta_chunk("答"), usage_chunk(307)], true),
+            sse_reply([delta_chunk("答2")], true),
+        ]
+        let td = std.r#test.TempDir.with_prefix("t118c")?
+        defer td.close()?
+        let dir = td.join("c1")?
+        let t0 = turn_with_log(dir, "c1")?
+        let src = std.tasks.CancelSource.new()
+        defer src.close()
+        scope {
+            let server = fork { fake_gateway(port, replies, src.token())? }
+            try {
+                let t = t0
+                let o1: Option<TurnOutcome> = try run_turn(settings_for(port), mut t, mut base_messages(), 128_000, .None, { _ev => () })
+                let o2: Option<TurnOutcome> = try run_turn(settings_for(port), mut t, mut base_messages(), 128_000, .None, { _ev => () })
+                src.cancel()
+                let poke: Option<std.os.Fd> = try { .Some(std.sys.Net.connect(.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f00_0001 }, port: port }, .None)?) } catch { std.sys.IoError { .. } => .None }
+                match poke { .Some(pfd) => std.sys.Net.close_quiet(move pfd), .None => () }
+                let joined = server.join()
+                let served = joined?
+                let .Some(out1) = o1 else { fail std.sys.IoError { path: "run_turn 1 failed", kind: .Other { code: 1 } } }
+                let .Some(out2) = o2 else { fail std.sys.IoError { path: "run_turn 2 failed", kind: .Other { code: 1 } } }
+                assert served == 2
+                assert out1.done
+                assert out2.done
+                // 第一回合有 usage(307)：实测与请求时的粗估一起落在 Turn 上（base = sys+q = 4 chars → 1）
+                assert t.last_estimate_tokens == compactor.estimate_tokens(base_messages().view_of())
+                assert t.last_estimate_tokens == 1u64
+                assert t.last_prompt_tokens == 307u64
+                // 第二回合无 usage：不覆盖上次实测
+                assert t.last_prompt_tokens == 307u64
+                assert t.last_estimate_tokens == 1u64
+            } catch { e => { src.cancel(); fail e } }
+        }
+    }
+}

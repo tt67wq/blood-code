@@ -15,35 +15,41 @@ test "vt: thousands groups by three" {
     assert thousands(309408) == "309,408"
 }
 
-test "vt t19: status_line window known — denominator=window, pct=used/window, compact at=budget" {
-    // T-57: 进度条 5 格 + k 缩写 + 阈值色整行；T-19 语义不变（分母=window、compact@=budget）
+test "vt t19: status_line window known — denominator=window, pct=used/window, compact@=real trigger" {
+    // T-57: 进度条 5 格 + k 缩写 + 阈值色整行；T-19 语义不变（分母=window）；T-118: compact@=真实触发点
     let d = "\u{1b}[38;5;245m"
-    assert status_line(154914, 128000, 1000000, Theme.dark()) == "${d}ctx ▱▱▱▱▱ 154k/1000k (15%) · compact@128k\u{1b}[0m"
-    assert status_line(169420, 128000, 1000000, Theme.dark()) == "${d}ctx ▱▱▱▱▱ 169k/1000k (17%) · compact@128k\u{1b}[0m"
-    assert status_line(164000, 128000, 1000000, Theme.dark()) == "${d}ctx ▱▱▱▱▱ 164k/1000k (16%) · compact@128k\u{1b}[0m"
-    assert status_line(0, 128000, 1000000, Theme.dark()) == "${d}ctx ▱▱▱▱▱ 0/1000k (0%) · compact@128k\u{1b}[0m"
+    assert status_line(154914, 128000, 102400, 1000000, Theme.dark()) == "${d}ctx ▱▱▱▱▱ 154k/1000k (15%) · compact@102k\u{1b}[0m"
+    assert status_line(169420, 128000, 102400, 1000000, Theme.dark()) == "${d}ctx ▱▱▱▱▱ 169k/1000k (17%) · compact@102k\u{1b}[0m"
+    assert status_line(164000, 128000, 102400, 1000000, Theme.dark()) == "${d}ctx ▱▱▱▱▱ 164k/1000k (16%) · compact@102k\u{1b}[0m"
+    assert status_line(0, 128000, 102400, 1000000, Theme.dark()) == "${d}ctx ▱▱▱▱▱ 0/1000k (0%) · compact@102k\u{1b}[0m"
     // 100% → 满格 + RED
-    assert status_line(1000000, 128000, 1000000, Theme.dark()) == "\u{1b}[38;5;252mctx ▰▰▰▰▰ 1000k/1000k (100%) · compact@128k\u{1b}[0m"
+    assert status_line(1000000, 128000, 102400, 1000000, Theme.dark()) == "\u{1b}[38;5;252mctx ▰▰▰▰▰ 1000k/1000k (100%) · compact@102k\u{1b}[0m"
     // 小数缩写：<100k 一位小数；进度条 floor(pct*5/100)
-    assert status_line(3400, 128000, 128000, Theme.dark()) == "${d}ctx ▱▱▱▱▱ 3.4k/128k (3%) · compact@128k\u{1b}[0m"
-    assert status_line(51200, 128000, 128000, Theme.dark()) == "${d}ctx ▰▰▱▱▱ 51.2k/128k (40%) · compact@128k\u{1b}[0m"
+    assert status_line(3400, 128000, 102400, 128000, Theme.dark()) == "${d}ctx ▱▱▱▱▱ 3.4k/128k (3%) · compact@102k\u{1b}[0m"
+    assert status_line(51200, 128000, 102400, 128000, Theme.dark()) == "${d}ctx ▰▰▱▱▱ 51.2k/128k (40%) · compact@102k\u{1b}[0m"
 }
 
 test "vt t19: status_line window known over-window — pct capped at 100" {
-    assert status_line(1500000, 128000, 1000000, Theme.dark()) == "\u{1b}[38;5;252mctx ▰▰▰▰▰ 1500k/1000k (100%) · compact@128k\u{1b}[0m"
+    assert status_line(1500000, 128000, 102400, 1000000, Theme.dark()) == "\u{1b}[38;5;252mctx ▰▰▰▰▰ 1500k/1000k (100%) · compact@102k\u{1b}[0m"
 }
 
 test "vt t19: status_line window 0 — fallback keeps legacy budget-denominator form" {
-    // window 未知：分母=budget、pct 不封顶、compact@=budget；>=70 YELLOW、>=90 RED
-    assert status_line(169420, 1000000, 0, Theme.dark()) == "\u{1b}[38;5;245mctx ▱▱▱▱▱ 169k/1000k (17%) · compact@1000k\u{1b}[0m"
-    assert status_line(0, 128000, 0, Theme.dark()) == "\u{1b}[38;5;245mctx ▱▱▱▱▱ 0/128k (0%) · compact@128k\u{1b}[0m"
-    assert status_line(128000, 128000, 0, Theme.dark()) == "\u{1b}[38;5;252mctx ▰▰▰▰▰ 128k/128k (100%) · compact@128k\u{1b}[0m"
+    // window 未知：分母=budget、pct 不封顶、compact@=传入的真实触发点；>=70 YELLOW、>=90 RED
+    assert status_line(169420, 1000000, 800000, 0, Theme.dark()) == "\u{1b}[38;5;245mctx ▱▱▱▱▱ 169k/1000k (17%) · compact@800k\u{1b}[0m"
+    assert status_line(0, 128000, 102400, 0, Theme.dark()) == "\u{1b}[38;5;245mctx ▱▱▱▱▱ 0/128k (0%) · compact@102k\u{1b}[0m"
+    assert status_line(128000, 128000, 102400, 0, Theme.dark()) == "\u{1b}[38;5;252mctx ▰▰▰▰▰ 128k/128k (100%) · compact@102k\u{1b}[0m"
     // 回退路径超预算不封顶（156.25% -> 156）；进度条 clamp 到 5 格
-    assert status_line(200000, 128000, 0, Theme.dark()) == "\u{1b}[38;5;252mctx ▰▰▰▰▰ 200k/128k (156%) · compact@128k\u{1b}[0m"
+    assert status_line(200000, 128000, 102400, 0, Theme.dark()) == "\u{1b}[38;5;252mctx ▰▰▰▰▰ 200k/128k (156%) · compact@102k\u{1b}[0m"
     // 预算 0 不除零
-    assert status_line(5, 0, 0, Theme.dark()) == "\u{1b}[38;5;245mctx ▱▱▱▱▱ 5/0 (0%) · compact@0\u{1b}[0m"
+    assert status_line(5, 0, 0, 0, Theme.dark()) == "\u{1b}[38;5;245mctx ▱▱▱▱▱ 5/0 (0%) · compact@0\u{1b}[0m"
     // 70% 边界 YELLOW
-    assert status_line(70000, 100000, 0, Theme.dark()) == "\u{1b}[38;5;252mctx ▰▰▰▱▱ 70k/100k (70%) · compact@100k\u{1b}[0m"
+    assert status_line(70000, 100000, 80000, 0, Theme.dark()) == "\u{1b}[38;5;252mctx ▰▰▰▱▱ 70k/100k (70%) · compact@80k\u{1b}[0m"
+}
+
+test "vt t118: status_line shows the real compact trigger point (256000 budget -> compact@204k)" {
+    // budget 256000 的真实触发点 = 256000*80/100 = 204800；used 209600 → 21% → 1 格 dim
+    let d = "\u{1b}[38;5;245m"
+    assert status_line(209600, 256000, 204800, 1000000, Theme.dark()) == "${d}ctx ▰▱▱▱▱ 209k/1000k (21%) · compact@204k\u{1b}[0m"
 }
 
 test "vt: classify_line q / blank / text / trim" {
@@ -1191,7 +1197,7 @@ test "vt t60: plain theme renders no SGR anywhere (markdown/card/status/prefix)"
     assert !has_sgr(join_lines(warn.view_of()))
     assert warn[0].err
     // 状态行/前缀/spinner/思考
-    assert !has_sgr(status_line(154914, 128000, 1000000, p))
+    assert !has_sgr(status_line(154914, 128000, 102400, 1000000, p))
     assert !has_sgr(user_line("hi", 1, p))
     assert !has_sgr(spinner_line(0, 400_000_000, p))
     let tv = ThinkingView.new(p.clone())

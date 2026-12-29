@@ -31,7 +31,8 @@ priv fn thousands(n: u64) -> str {
 /// T-19 语义保持：window 已知 → 分母=window、pct=used/window 封顶 100；
 /// window 0 → 分母=budget、pct 不封顶；compact@ 恒为 budget。
 /// 进度条 5 格 floor(pct*5/100) clamp 0..5；pct>=90 RED、>=70 YELLOW、否则 DIM。
-pub fn status_line(used: u64, budget: u64, window: u64, th: Theme) -> str {
+pub fn status_line(used: u64, budget: u64, compact_at: u64, window: u64, th: Theme) -> str {
+    let _ = compact_at
     let den = if window == 0 { budget } else { window }
     let raw_pct = if den == 0 { 0 } else { (used * 100 + den / 2) / den }
     let pct = if window == 0 { raw_pct } else { std.num.min(raw_pct, 100) }

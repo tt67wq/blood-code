@@ -2170,7 +2170,7 @@ fn vt_turn(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, tex
             // T-39: 记住最近一条 assistant 最终回复原文（/copy 用，本进程内存活）
             ctx.last_reply = out.final_text.clone()
             let used = if out.prompt_tokens > 0 { out.prompt_tokens } else { compactor.estimate_tokens(messages.view_of()) }
-            emit_lines_raw([vt.Line { text: "${vt.status_line(used, budget, t.settings.context_window, ctx.theme)}\n", err: false }], raw, ctx.theme) ?? ()
+            emit_lines_raw([vt.Line { text: "${vt.status_line(used, budget, compactor.compact_trigger(budget), t.settings.context_window, ctx.theme)}\n", err: false }], raw, ctx.theme) ?? ()
         },
         .None => {
             emit_lines_raw([vt.Line { text: "warning: turn failed (gateway or session log); partial frames stay on disk\n", err: true }], raw, ctx.theme) ?? ()
