@@ -208,8 +208,35 @@ pub fn compact_messages(messages: [gateway.ChatMessage], p: compactor.Plan, summ
     return out
 }
 
+/// T-83: multi-block compaction [system, pinned first user?, block messages
+/// in order (no numbering), kept tail verbatim].
 pub fn compact_messages_blocks(messages: [gateway.ChatMessage], p: compactor.Plan, blocks: [session.SummaryBlock]) -> Vec<gateway.ChatMessage> {
+    if messages.len() == 0u64 { return Vec.new<gateway.ChatMessage>() }
+    // A single block with an image-free tail is byte-equivalent to the legacy
+    // single-summary path; reuse it (and keep compact_messages wired).
+    if blocks.len() == 1u64 {
+        let tail_has_images = false
+        for i in p.keep_from..messages.len() {
+            if messages[i].images.len() > 0u64 { tail_has_images = true }
+        }
+        if !tail_has_images {
+            return compact_messages(messages, p, blocks[0].summary)
+        }
+    }
     let out = Vec.new<gateway.ChatMessage>()
+    let sys = messages[0]
+    out.push(gateway.ChatMessage { role: sys.role.clone(), content: sys.content.clone() })
+    if compactor.keeps_first_user(messages) {
+        let fu = messages[1]
+        out.push(gateway.ChatMessage { role: fu.role.clone(), content: fu.content.clone(), images: fu.images.clone() })
+    }
+    for b in blocks {
+        out.push(compactor.summary_message(b.summary))
+    }
+    for i in p.keep_from..messages.len() {
+        let m = messages[i]
+        out.push(gateway.ChatMessage { role: m.role.clone(), content: m.content.clone(), tool_calls_json: m.tool_calls_json.clone(), tool_call_id: m.tool_call_id.clone(), images: m.images.clone() })
+    }
     return out
 }
 

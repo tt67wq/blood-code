@@ -63,7 +63,10 @@ pub fn slim(root: str, id: str, new_id: str) -> SlimStats
     }
     // A discarded checkpoint can itself be the sole record of the last turn.
     let carry = if last_turn > kept_turn { last_turn } else { 0 }
-    copy.log.append_checkpoint(covers, cp.summary, CheckpointScope { turn: carry })?
+    // T-83: carry all summary blocks. Source from_seq/to_seq are display-only
+    // after slim; resume/coverage use this copied checkpoint's covers_through_seq.
+    let blocks = latest_blocks(copy.frames.view_of())
+    copy.log.append_checkpoint(covers, cp.summary, CheckpointScope { turn: carry }, blocks.view_of())?
     // A /rename before the cut still names the resumed session.
     let title = last_title_at(copy.frames.view_of())
     for i in 1..copy.frames.len() {

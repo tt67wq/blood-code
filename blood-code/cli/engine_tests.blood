@@ -549,7 +549,8 @@ test "engine: mid-turn compaction keeps whole tool turns; resume rebuild has no 
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
         let port: u16 = 39822
         // 第一轮总量低于阈值不压缩；工具帧落盘后第二轮超阈值触发压缩。
-        // 工具轮整体小于保留窗口 → 前缀停在 user 帧，工具轮整轮保留。
+        // 先有一轮可摘要的历史（首问之后），工具轮整体小于保留窗口 → 前缀停在工具轮前，
+        // 工具轮整轮保留。
         let script_args = "{\"script\": \"text(string.rep(\\\"出\\\", 60))\"}"
         let replies = [
             sse_reply([tool_chunk("call_mid", script_args), finish_chunk()], true),
@@ -562,8 +563,11 @@ test "engine: mid-turn compaction keeps whole tool turns; resume rebuild has no 
         std.sys.Fs.make_dir_all(dir)?
         let log = session.Log.create(dir, "c2", "/ws")?
         let seed = std.text.repeat("q", 400)
+        let prior_q = std.text.repeat("问", 70)
         log.append_user(1u64, seed)?
-        let t0 = Turn { msg: seed.clone(), settings: settings_for(port), home: "/home", id: "c2", dir: dir.clone(), log: log }
+        log.append_assistant(1u64, "旧答")?
+        log.append_user(2u64, prior_q)?
+        let t0 = Turn { msg: prior_q.clone(), settings: settings_for(port), home: "/home", id: "c2", dir: dir.clone(), log: log, turn: 2u64 }
         let src = std.tasks.CancelSource.new()
         defer src.close()
         scope {
@@ -573,6 +577,8 @@ test "engine: mid-turn compaction keeps whole tool turns; resume rebuild has no 
                 let messages = Vec.new<gateway.ChatMessage>()
                 messages.push(gateway.ChatMessage { role: "system", content: "sys" })
                 messages.push(gateway.ChatMessage { role: "user", content: seed.clone() })
+                messages.push(gateway.ChatMessage { role: "assistant", content: "旧答" })
+                messages.push(gateway.ChatMessage { role: "user", content: prior_q.clone() })
                 let events = Vec.new<str>()
                 let outcome: Option<TurnOutcome> = try run_turn(settings_for(port), mut t, mut messages, 200, .None, { ev => events.push(event_line(ev)) })
                 src.cancel()
@@ -581,15 +587,21 @@ test "engine: mid-turn compaction keeps whole tool turns; resume rebuild has no 
                 assert served == 3
                 assert out.final_text == "中途轮压缩后回答"
                 let frames = session.replay("${dir}/log.jsonl")?
-                // created + user + assistant_tools + tool_result + checkpoint + final
-                assert frames.len() == 6
-                assert frames[2].item_type == "assistant"
-                assert frames[3].item_type == "tool_result"
-                assert frames[4].item_type == "context_checkpoint"
-                // 摘要前缀只到 user(seq2)：assistant(tool_calls)+tool_result 整轮保留，
+                // created + user + assistant + user2 + assistant_tools + tool_result + checkpoint + final
+                assert frames.len() == 8
+                assert frames[4].item_type == "assistant"
+                assert frames[5].item_type == "tool_result"
+                assert frames[6].item_type == "context_checkpoint"
+                // 摘要前缀只到 user(seq4)：assistant(tool_calls)+tool_result 整轮保留，
                 // covers 不许劈开工具轮（否则 resume 出现孤儿 tool 消息）
-                assert frames[4].covers_through_seq < frames[2].seq
+                assert frames[6].covers_through_seq < frames[4].seq
+                assert frames[6].covers_through_seq == 4
+                assert frames[6].blocks.len() == 1
+                assert frames[6].blocks[0].from_seq == 1 && frames[6].blocks[0].to_seq == 4
+                assert frames[6].blocks[0].level == 0 && frames[6].blocks[0].summary == "要点：早期提问与巨大工具输出"
                 let hist = history_from("", frames.view_of())
+                assert hist[0].content == seed
+                assert hist[1].content == compactor.summary_message("要点：早期提问与巨大工具输出").content
                 let ids = Vec.new<str>()
                 for i in 0..hist.len() {
                     let m = hist[i]
@@ -1931,5 +1943,40 @@ test "engine t81: large tool_result offloaded in messages, raw in log and ToolDo
                 assert resumed == expected
             } catch { e => { src.cancel(); fail e } }
         }
+    }
+}
+
+test "engine t83: prior blocks with no new interval skip summary request and checkpoint" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+        let port: u16 = 39995
+        let td = std.r#test.TempDir.with_prefix("t83n")?
+        defer td.close()?
+        let dir = td.join("n1")?
+        std.sys.Fs.make_dir_all(dir)?
+        let log = session.Log.create(dir, "n1", "/ws")?
+        log.append_user(1u64, "pin")?
+        log.append_assistant(1u64, "old answer")?
+        let blocks = [
+            session.SummaryBlock { from_seq: 1, to_seq: 3, level: 0, summary: "old summary" },
+        ]
+        log.append_checkpoint(3, "old summary", session.CheckpointScope { turn: 1 }, blocks)?
+        let frames = session.replay("${dir}/log.jsonl")?
+        let hist = history_from("", frames.view_of())
+        assert hist.len() == 2
+        let messages = Vec.new<gateway.ChatMessage>()
+        messages.push(gateway.ChatMessage { role: "system", content: "sys" })
+        for m in hist.view_of() {
+            messages.push(gateway.ChatMessage { role: m.role.clone(), content: m.content.clone(), tool_calls_json: m.tool_calls_json.clone(), tool_call_id: m.tool_call_id.clone() })
+        }
+        let t0 = Turn { msg: "pin", settings: settings_for(port), home: "/home", id: "n1", dir: dir.clone(), log: session.Log.from_frames(dir, frames.view_of()) }
+        let src = std.tasks.CancelSource.new()
+        defer src.close()
+        // Port 39995 has no listener: any summary gateway call fails and sets summary_failed.
+        let events = Vec.new<str>()
+        let oc = compact_now(settings_for(port), mut t0, mut messages, 10, { ev => events.push(event_line(ev)) })?
+        assert !oc.compacted && !oc.summary_failed
+        assert events.len() == 0
+        assert session.replay("${dir}/log.jsonl")?.len() == 4
+        assert messages.len() == 3
     }
 }

@@ -12,15 +12,23 @@ fn context_sources(t: Turn, messages: [gateway.ChatMessage], keyword: str) -> Ve
     return source_lines(frames.view_of(), messages, keyword, t.reset_seq)
 }
 
-/// Match the resume prefix exactly. A copied marker later in the tail is not a checkpoint.
-priv fn active_summary(frames: [session.Frame], cut: session.HistoryCut, messages: [gateway.ChatMessage], summary: str) -> bool {
+/// Match the resume prefix exactly, one summary message per current block.
+/// A copied marker later in the tail is not a checkpoint.
+priv fn active_summary(frames: [session.Frame], cut: session.HistoryCut, messages: [gateway.ChatMessage]) -> bool {
     if messages.len() < 2 || messages[0].role != "system" { return false }
     let at = 1u64
     if cut.first_user_at is .Some(pin) {
         if messages[1].role != "user" || messages[1].content != frames[pin].text { return false }
         at += 1
     }
-    return at < messages.len() && messages[at].role == "user" && messages[at].content == compactor.summary_message(summary).content
+    let blocks = session.latest_blocks(frames)
+    if blocks.len() == 0u64 { return false }
+    for b in blocks.view_of() {
+        if at >= messages.len() { return false }
+        if messages[at].role != "user" || messages[at].content != compactor.summary_message(b.summary).content { return false }
+        at += 1
+    }
+    return true
 }
 
 /// Window around the first literal match, keeping both byte cuts on UTF-8 boundaries.
@@ -53,7 +61,7 @@ fn source_lines(frames: [session.Frame], messages: [gateway.ChatMessage], keywor
         return ["context: invalid checkpoint at seq ${checkpoint.seq}"]
     }
     // A memory-only /reset may still have the previous checkpoint on disk.
-    if cut.reset_through_seq < reset_seq || !active_summary(frames, cut, messages, checkpoint.summary) {
+    if cut.reset_through_seq < reset_seq || !active_summary(frames, cut, messages) {
         return ["context: no active checkpoint in this window"]
     }
     let range = if cut.covers > cut.reset_through_seq { "${cut.reset_through_seq + 1}..${cut.covers}" } else { "none" }
