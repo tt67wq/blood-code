@@ -316,7 +316,10 @@ pub fn run_turn(settings: config.Settings, mut t: Turn, mut messages: Vec<gatewa
                 }
             }
             on_event(.ToolDone { id: call.id.clone(), result: guided.clone(), calls: run.calls.clone(), ms: run.ms })
-            messages.push(gateway.ChatMessage { role: "tool", content: guided.clone(), tool_call_id: call.id.clone() })
+            // T-81: next-round request messages carry the offloaded short form;
+            // the log frame and ToolDone display keep the full raw result.
+            let tool_message = session.offload_tool_result(t.home, guided)
+            messages.push(gateway.ChatMessage { role: "tool", content: tool_message, tool_call_id: call.id.clone() })
             t.log.append_tool_result(t.turn, call.id, guided)?
             if cancelled { break }
         }
