@@ -1,6 +1,5 @@
 Package {
     name: "gateway"
     version: "0.1.0"
-    entry: "gateway.main"
     deps: [Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }, Dep { name: "http.tls", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }]
 }
