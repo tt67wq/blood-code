@@ -1733,3 +1733,43 @@ test "vt t75: Theme.light matches fx_light palette and builtins have no backgrou
     let all = "${d.dim}${d.accent}${d.green}${d.red}${d.yellow}${d.h1}${d.h2}${d.bullet}${d.hr}${d.code}${d.link}${d.hl_comment}${d.hl_string}${d.hl_number}${d.think_preview}${d.prompt}${d.s_you}${d.s_md}${d.rail}${d.chip}${l.dim}${l.accent}${l.green}${l.red}${l.yellow}${l.h1}${l.h2}${l.bullet}${l.hr}${l.code}${l.link}${l.hl_comment}${l.hl_string}${l.hl_number}${l.think_preview}${l.prompt}${l.s_you}${l.s_md}${l.rail}${l.chip}"
     assert !all.contains("48;5;")
 }
+
+
+// ---- T-77: 主题检测对齐 fx（color scheme query 996n → 997;1n/2n）----
+
+test "vt t77: parse_color_scheme_reply maps 1n dark / 2n light with noise" {
+    assert parse_color_scheme_reply("\u{1b}[?997;1n") is .Some(false)
+    assert parse_color_scheme_reply("\u{1b}[?997;2n") is .Some(true)
+    assert parse_color_scheme_reply("pre\u{1b}[?997;1npost") is .Some(false)
+    assert parse_color_scheme_reply("abc\u{1b}[?997;2nxyz") is .Some(true)
+    assert parse_color_scheme_reply("\u{1b}[?997;0n") is .None
+    assert parse_color_scheme_reply("\u{1b}[?997;3n") is .None
+    assert parse_color_scheme_reply("\u{1b}[?997;12n") is .None
+    assert parse_color_scheme_reply("\u{1b}[?997;") is .None
+    assert parse_color_scheme_reply("\u{1b}[?997;2") is .None
+    assert parse_color_scheme_reply("hello") is .None
+    assert parse_color_scheme_reply("") is .None
+}
+
+test "vt t77: probe_light_from_replies prefers scheme then falls back to osc11" {
+    assert probe_light_from_replies(.Some(true), .None) is .Some(true)
+    assert probe_light_from_replies(.Some(false), .None) is .Some(false)
+    // scheme 优先于 OSC11（即使二者矛盾也按 scheme）
+    assert probe_light_from_replies(.Some(false), .Some("ffff/ffff/ffff")) is .Some(false)
+    assert probe_light_from_replies(.Some(true), .Some("0000/0000/0000")) is .Some(true)
+    // 无 scheme 用 OSC11 亮度
+    assert probe_light_from_replies(.None, .Some("ffff/ffff/ffff")) is .Some(true)
+    assert probe_light_from_replies(.None, .Some("0000/0000/0000")) is .Some(false)
+    // 两者都没有
+    assert probe_light_from_replies(.None, .None) is .None
+}
+
+test "vt t77: strip_osc11_reply removes color-scheme replies and keeps user bytes" {
+    let input = std.bytes.of_str("ab\u{1b}[?997;2ncd\u{1b}]11;rgb:ffff/ffff/ffff\u{7}ef\u{1b}[?997;1ngh")
+    let kept = strip_osc11_reply(input.view_of())
+    assert (kept.to_str() ?? "") == "abcdefgh"
+    // 半截 scheme 回复不剥（等下一片收完）
+    let half = std.bytes.of_str("x\u{1b}[?997;2")
+    let kept2 = strip_osc11_reply(half.view_of())
+    assert (kept2.to_str() ?? "") == "x\u{1b}[?997;2"
+}

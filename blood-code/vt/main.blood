@@ -899,6 +899,16 @@ pub fn strip_osc11_reply(bs: [u8]) -> std.bytes.Bytes {
     return out
 }
 
+/// T-77: 颜色方案查询回复（CSI ?997;1n=dark / 2n=light）解析（红阶段占位）。
+pub fn parse_color_scheme_reply(s: str) -> Option<bool> {
+    return .None
+}
+
+/// T-77: 探测回复判定纯函数（红阶段占位）。
+pub fn probe_light_from_replies(scheme: Option<bool>, osc11_rgb: Option<str>) -> Option<bool> {
+    return .None
+}
+
 /// T-60: 色板移入 Theme（dark 构造锁定原值）。
 const CARD_WIDTH: u64 = 40
 const CARD_WIDTH_MAX: u64 = 72
