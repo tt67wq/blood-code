@@ -29,6 +29,10 @@ fn tool_chunk(id: str, arguments: str) -> str {
     return "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"function\":{\"arguments\":${std.json.encode(arguments)},\"name\":\"codemode\"},\"id\":${std.json.encode(id)},\"index\":0,\"type\":\"function\"}]}}]}"
 }
 
+fn tool_chunk_at(index: u64, id: str, arguments: str) -> str {
+    return "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"function\":{\"arguments\":${std.json.encode(arguments)},\"name\":\"codemode\"},\"id\":${std.json.encode(id)},\"index\":${index},\"type\":\"function\"}]}}]}"
+}
+
 fn finish_chunk() -> str {
     return "{\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}"
 }
@@ -2720,6 +2724,162 @@ test "engine t112: summary stream without [DONE] is not written as checkpoint" {
                 for m in out.messages.view_of() {
                     assert !m.content.contains("[conversation summary]")
                 }
+            } catch { e => { src.cancel(); fail e } }
+        }
+    }
+}
+
+// ---- T-116 (#30): cancelled tool batches fill results for the unexecuted calls ----
+
+test "engine t116: batch cancel after ToolDone fills results for the rest" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+        let port: u16 = 40001
+        let td = std.r#test.TempDir.with_prefix("t116a")?
+        defer td.close()?
+        let dir = td.join("a1")?
+        let bpath = td.join("b.txt")?
+        let args_a = "{\"script\": \"text(\\\"A-ran\\\")\"}"
+        let lua_b = "tools.call(\"write_file\", {path = ${std.json.encode(bpath)}, content = \"B\"})"
+        let args_b = "{\"script\":${std.json.encode(lua_b)}}"
+        let replies = [
+            sse_reply([tool_chunk_at(0u64, "call_a", args_a), tool_chunk_at(1u64, "call_b", args_b), finish_chunk()], true),
+            sse_reply([delta_chunk("SENTINEL")], true),
+        ]
+        let t0 = turn_with_log(dir, "a1")?
+        let src = std.tasks.CancelSource.new()
+        defer src.close()
+        let user_src = std.tasks.CancelSource.new()
+        defer user_src.close()
+        scope {
+            let server = fork { fake_gateway(port, replies, src.token())? }
+            try {
+                let t = t0
+                let events = Vec.new<str>()
+                let outcome: Option<TurnOutcome> = try run_turn(settings_for(port), mut t, mut base_messages(), 128_000, .Some(user_src.token()), { ev => {
+                    events.push(event_line(ev))
+                    // A 的 ToolDone 之后用户取消：B 不应执行，但仍要有结果
+                    if ev is .ToolDone { .. } { user_src.cancel() }
+                } })
+                src.cancel()
+                let poke: Option<std.os.Fd> = try { .Some(std.sys.Net.connect(.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f00_0001 }, port: port }, .None)?) } catch { std.sys.IoError { .. } => .None }
+                match poke { .Some(pfd) => std.sys.Net.close_quiet(move pfd), .None => () }
+                let served = server.join()?
+                let .Some(out) = outcome else { fail std.sys.IoError { path: "run_turn failed", kind: .Other { code: 1 } } }
+                assert served == 1
+                assert out.cancelled
+                assert out.done
+                assert !out.hit_limit
+                assert round_status(out.hit_limit, out.done) == 0
+                assert events.len() == 3
+                assert events[0] == "S:codemode:call_a"
+                assert events[1] == "T:call_a:A-ran"
+                for ev in events.view_of() {
+                    assert !ev.contains("call_b")
+                }
+                assert events[events.len() - 1].contains("turn interrupted")
+                assert out.final_text == ""
+                let frames = session.replay("${dir}/log.jsonl")?
+                // created + user + assistant_tools + tool_result A + tool_result B + assistant final
+                assert frames.len() == 6
+                assert frames[2].item_type == "assistant"
+                assert !frames[2].tool_calls_json.is_empty()
+                assert frames[3].item_type == "tool_result"
+                assert frames[3].tool_call_id == "call_a"
+                assert frames[3].text == "A-ran"
+                assert frames[4].item_type == "tool_result"
+                assert frames[4].tool_call_id == "call_b"
+                assert frames[4].text == "tool call cancelled before execution"
+                assert frames[5].item_type == "assistant"
+                assert frames[5].text == ""
+                let ntr: u64 = 0
+                for f in frames.view_of() {
+                    if f.item_type == "tool_result" { ntr += 1 }
+                }
+                assert ntr == 2
+                let tool_msgs = Vec.new<gateway.ChatMessage>()
+                for m in out.messages.view_of() {
+                    if m.role == "tool" { tool_msgs.push(m.clone()) }
+                }
+                assert tool_msgs.len() == 2
+                assert tool_msgs[0].tool_call_id == "call_a"
+                assert tool_msgs[0].content == "A-ran"
+                assert tool_msgs[1].tool_call_id == "call_b"
+                assert tool_msgs[1].content == "tool call cancelled before execution"
+                assert out.messages[out.messages.len() - 1].role == "assistant"
+                assert out.messages[out.messages.len() - 1].content == ""
+                // B 的写文件脚本没有执行
+                assert !std.sys.Fs.exists(bpath)?
+                // 重建一致性：system + history(log) 与 out.messages 的请求体逐字相等
+                let hist = history("${dir}/log.jsonl")?
+                let rebuilt = Vec.new<gateway.ChatMessage>()
+                rebuilt.push(out.messages[0].clone())
+                for m in hist.view_of() {
+                    rebuilt.push(m.clone())
+                }
+                assert rebuilt.len() == out.messages.len()
+                assert gateway.request_body("fake-model", rebuilt.view_of())? == gateway.request_body("fake-model", out.messages.view_of())?
+            } catch { e => { src.cancel(); fail e } }
+        }
+    }
+}
+
+test "engine t116: cancel during a tool script fills results for the rest" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+        let port: u16 = 40002
+        let lua_a = "local r = tools.call(\"run_command\", { command = \"sleep 5\" })\ntext(r)"
+        let args_a = "{\"script\":${std.json.encode(lua_a)}}"
+        let args_b = "{\"script\": \"text(\\\"B-ran\\\")\"}"
+        let replies = [
+            sse_reply([tool_chunk_at(0u64, "call_a", args_a), tool_chunk_at(1u64, "call_b", args_b), finish_chunk()], true),
+            sse_reply([delta_chunk("SENTINEL")], true),
+        ]
+        let td = std.r#test.TempDir.with_prefix("t116b")?
+        defer td.close()?
+        let dir = td.join("b1")?
+        let t0 = turn_with_log(dir, "b1")?
+        let src = std.tasks.CancelSource.new()
+        defer src.close()
+        let user_src = std.tasks.CancelSource.new()
+        defer user_src.close()
+        scope {
+            let server = fork { fake_gateway(port, replies, src.token())? }
+            // 100ms 后模拟用户 Ctrl+C：A 的 run_command sleep 5 正在跑
+            let poker = fork { cancel_after_delay(100, user_src) }
+            try {
+                let t = t0
+                let events = Vec.new<str>()
+                let outcome: Option<TurnOutcome> = try run_turn(settings_for(port), mut t, mut base_messages(), 128_000, .Some(user_src.token()), { ev => events.push(event_line(ev)) })
+                poker.join_ok()
+                src.cancel()
+                let poke: Option<std.os.Fd> = try { .Some(std.sys.Net.connect(.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f00_0001 }, port: port }, .None)?) } catch { std.sys.IoError { .. } => .None }
+                match poke { .Some(pfd) => std.sys.Net.close_quiet(move pfd), .None => () }
+                let served = server.join()?
+                let .Some(out) = outcome else { fail std.sys.IoError { path: "run_turn failed", kind: .Other { code: 1 } } }
+                assert served == 1
+                assert out.cancelled
+                assert out.done
+                assert !out.hit_limit
+                assert round_status(out.hit_limit, out.done) == 0
+                assert events[0] == "S:codemode:call_a"
+                for ev in events.view_of() {
+                    assert !ev.contains("call_b")
+                }
+                assert events[events.len() - 1].contains("turn interrupted")
+                let frames = session.replay("${dir}/log.jsonl")?
+                // created + user + assistant_tools + tool_result A(interrupted) + tool_result B(cancelled) + assistant final
+                assert frames.len() == 6
+                assert frames[3].item_type == "tool_result"
+                assert frames[3].tool_call_id == "call_a"
+                assert frames[4].item_type == "tool_result"
+                assert frames[4].tool_call_id == "call_b"
+                assert frames[4].text == "tool call cancelled before execution"
+                assert frames[5].item_type == "assistant"
+                // 被中断的 A 只记一条结果，不重复补
+                let nca: u64 = 0
+                for f in frames.view_of() {
+                    if f.item_type == "tool_result" && f.tool_call_id == "call_a" { nca += 1 }
+                }
+                assert nca == 1
             } catch { e => { src.cancel(); fail e } }
         }
     }
