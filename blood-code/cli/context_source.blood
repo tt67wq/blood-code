@@ -25,7 +25,7 @@ priv fn active_summary(frames: [session.Frame], cut: session.HistoryCut, message
     if blocks.len() == 0u64 { return false }
     for b in blocks.view_of() {
         if at >= messages.len() { return false }
-        if messages[at].role != "user" || messages[at].content != compactor.summary_message(b.summary).content { return false }
+        if messages[at].role != "user" || messages[at].content != block_message(b).content { return false }
         at += 1
     }
     return true

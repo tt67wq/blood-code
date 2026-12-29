@@ -189,7 +189,7 @@ pub fn round_status(hit_limit: bool, done: bool) -> u8 {
 
 /// Apply a compaction plan: system stays first, the summary stands in for
 /// messages [1, keep_from), the kept tail follows verbatim.
-pub fn compact_messages(messages: [gateway.ChatMessage], p: compactor.Plan, summary: str) -> Vec<gateway.ChatMessage> {
+priv fn compact_messages(messages: [gateway.ChatMessage], p: compactor.Plan, summary: str) -> Vec<gateway.ChatMessage> {
     let out = Vec.new<gateway.ChatMessage>()
     if messages.len() == 0u64 { return out }
     let sys = messages[0]
@@ -208,21 +208,10 @@ pub fn compact_messages(messages: [gateway.ChatMessage], p: compactor.Plan, summ
     return out
 }
 
-/// T-83: multi-block compaction [system, pinned first user?, block messages
-/// in order (no numbering), kept tail verbatim].
+/// T-83/T-87: multi-block compaction [system, pinned first user?, block
+/// messages with ids in order, kept tail verbatim].
 pub fn compact_messages_blocks(messages: [gateway.ChatMessage], p: compactor.Plan, blocks: [session.SummaryBlock]) -> Vec<gateway.ChatMessage> {
     if messages.len() == 0u64 { return Vec.new<gateway.ChatMessage>() }
-    // A single block with an image-free tail is byte-equivalent to the legacy
-    // single-summary path; reuse it (and keep compact_messages wired).
-    if blocks.len() == 1u64 {
-        let tail_has_images = false
-        for i in p.keep_from..messages.len() {
-            if messages[i].images.len() > 0u64 { tail_has_images = true }
-        }
-        if !tail_has_images {
-            return compact_messages(messages, p, blocks[0].summary)
-        }
-    }
     let out = Vec.new<gateway.ChatMessage>()
     let sys = messages[0]
     out.push(gateway.ChatMessage { role: sys.role.clone(), content: sys.content.clone() })
@@ -231,7 +220,7 @@ pub fn compact_messages_blocks(messages: [gateway.ChatMessage], p: compactor.Pla
         out.push(gateway.ChatMessage { role: fu.role.clone(), content: fu.content.clone(), images: fu.images.clone() })
     }
     for b in blocks {
-        out.push(compactor.summary_message(b.summary))
+        out.push(block_message(b))
     }
     for i in p.keep_from..messages.len() {
         let m = messages[i]
@@ -242,7 +231,7 @@ pub fn compact_messages_blocks(messages: [gateway.ChatMessage], p: compactor.Pla
 
 /// T-87: block message header with stable id and covered seq range.
 pub fn block_message(b: session.SummaryBlock) -> gateway.ChatMessage {
-    return compactor.summary_message(b.summary)
+    return gateway.ChatMessage { role: "user", content: "[conversation summary] b${b.id} seq ${b.from_seq}..${b.to_seq}\n${b.summary}" }
 }
 
 /// Best-effort git branch for the turn context ("" outside a repo).

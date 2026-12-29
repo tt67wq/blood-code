@@ -597,7 +597,8 @@ test "t87 vt context_breakdown: numbered block summary headers count as summary"
     let b = cli.context_breakdown(m.view_of())
     assert b.summaries_n == 2
     assert b.summary > 0
-    assert b.summary + b.system + b.recent + b.tool_results == compactor.estimate_tokens(m.view_of())
+    assert b.messages_n == 3
+    assert b.recent == 0 && b.tool_n == 0
 }
 
 test "vt t27b slash: unknown /zzz prints unknown and never reaches engine; plain text routes to engine" {

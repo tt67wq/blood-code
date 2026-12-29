@@ -4,13 +4,145 @@ pub const EXPAND_MAX_BYTES: u64 = 6000
 pub const EXPAND_MAX_FRAMES: u64 = 4
 pub const EXPAND_MAX_PER_SESSION: u64 = 3
 
-/// T-87: /expand handler (stub).
+priv fn expand_all_digits(s: str) -> bool {
+    if s.is_empty() { return false }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b < 48u8 || b > 57u8 { return false }
+    }
+    return true
+}
+
+priv fn expand_covered(seq: u64, blocks: [session.SummaryBlock]) -> bool {
+    for b in blocks {
+        if seq >= b.from_seq && seq <= b.to_seq { return true }
+    }
+    return false
+}
+
+/// T-87: /expand <block id|keyword> reinjects covered original frames as a user message.
 pub fn expand_command(payload: str, mut t: Turn, mut messages: Vec<gateway.ChatMessage>, mut out: SlashOutcome)
     needs { std.sys.Fs, std.sys.Clock }
     fails { std.sys.IoError }
 {
-    let _ = payload
-    let _ = t.turn
-    let _ = messages.len()
-    let _ = out.lines.len()
+    let arg = payload.trim()
+    if arg.is_empty() {
+        out.line("expand: usage: /expand <block id|keyword>")
+        return
+    }
+    let frames = try { session.replay("${t.dir}/log.jsonl")? } catch {
+        session.BadLine { line } => { out.line("expand: bad log line ${line}"); return },
+        std.sys.IoError { .. } => { out.line("expand: cannot read session log"); return },
+        std.Malformed { .. } => { out.line("expand: invalid log encoding"); return },
+    }
+    let expansions = 0u64
+    for f in frames {
+        if f.item_type == "user" && f.text.starts_with("[expanded summary ") {
+            expansions += 1u64
+        }
+    }
+    if expansions >= EXPAND_MAX_PER_SESSION {
+        out.line("expand: limit reached (max ${EXPAND_MAX_PER_SESSION} expansions per session)")
+        return
+    }
+    let blocks = session.latest_blocks(frames.view_of())
+    if blocks.len() == 0u64 {
+        out.line("expand: no active summary blocks")
+        return
+    }
+    let cut = session.history_cut(frames.view_of())
+    let stripped = if arg.starts_with("b") || arg.starts_with("B") || arg.starts_with("#") { arg[1..].clone() } else { arg.clone() }
+    let by_id = expand_all_digits(stripped)
+    let chosen_id = 0u64
+    let range_from = 0u64
+    let range_to = 0u64
+    let keyword = ""
+    let selected = Vec.new<u64>()
+    if by_id {
+        let nid = try { std.num.parse_u64(stripped)? } catch {
+            std.Malformed { .. } => 0u64,
+            std.Overflow { .. } => 0u64,
+        }
+        let found = false
+        for b in blocks.view_of() {
+            if b.id == nid {
+                found = true
+                chosen_id = b.id
+                range_from = b.from_seq
+                range_to = b.to_seq
+            }
+        }
+        if !found {
+            out.line("expand: no such summary block: ${arg}")
+            return
+        }
+        for i in 0..frames.len() {
+            let f = frames[i]
+            let allowed = f.item_type == "user" || f.item_type == "assistant" || f.item_type == "tool_result"
+            if f.kind != "item" || !allowed { continue }
+            if cut.in_tail(f) || cut.first_user_at == .Some(i) { continue }
+            if f.seq < range_from || f.seq > range_to { continue }
+            selected.push(i)
+        }
+        if selected.len() == 0u64 {
+            out.line("expand: no original frames in block b${chosen_id}")
+            return
+        }
+    } else {
+        keyword = arg.clone()
+        for i in 0..frames.len() {
+            let f = frames[i]
+            let allowed = f.item_type == "user" || f.item_type == "assistant" || f.item_type == "tool_result"
+            if f.kind != "item" || !allowed { continue }
+            if cut.in_tail(f) || cut.first_user_at == .Some(i) { continue }
+            if !expand_covered(f.seq, blocks.view_of()) { continue }
+            let calls = f.item_type == "assistant" && !f.tool_calls_json.is_empty()
+            let text = if calls { f.tool_calls_json } else { f.text }
+            if text.contains(keyword) { selected.push(i) }
+        }
+        if selected.len() == 0u64 {
+            out.line("expand: no matches in covered messages")
+            return
+        }
+        if selected.len() > EXPAND_MAX_FRAMES {
+            let keep = Vec.new<u64>()
+            for j in selected.len() - EXPAND_MAX_FRAMES..selected.len() {
+                keep.push(selected[j])
+            }
+            selected = keep
+        }
+    }
+    let head = if by_id {
+        "[expanded summary block b${chosen_id} seq ${range_from}..${range_to}]"
+    } else {
+        "[expanded summary keyword \"${keyword}\"]"
+    }
+    let body = ""
+    let first = true
+    for idx in selected.view_of() {
+        let f = frames[idx]
+        let calls = f.item_type == "assistant" && !f.tool_calls_json.is_empty()
+        let raw = if calls { f.tool_calls_json } else { f.text }
+        let label = if calls { "assistant tool_calls" } else if f.item_type == "tool_result" && !f.tool_call_id.is_empty() {
+            let id = preview_n(f.tool_call_id, 32u64)
+            let suffix = if id.len() < f.tool_call_id.len() { "..." } else { "" }
+            "tool_result (${vt.sanitize_title(id)}${suffix})"
+        } else { f.item_type }
+        if !first { body.push("\n") }
+        first = false
+        body.push("seq ${f.seq} ${label}: ")
+        body.push(raw)
+    }
+    let full = "${head}\n${body}"
+    let content = if full.len() > EXPAND_MAX_BYTES {
+        let cut_at = full.floor_char_boundary(EXPAND_MAX_BYTES)
+        "${full[0..cut_at].clone()}\n... [truncated]"
+    } else { full.clone() }
+    t.log.append_user(t.turn, content)?
+    messages.push(gateway.ChatMessage { role: "user", content: content.clone() })
+    if by_id {
+        out.line("expanded summary block b${chosen_id} (seq ${range_from}..${range_to}): ${selected.len()} frames, ${content.len()} bytes")
+    } else {
+        out.line("expanded summary keyword \"${keyword}\": ${selected.len()} frames, ${content.len()} bytes")
+    }
 }

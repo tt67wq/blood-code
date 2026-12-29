@@ -22,7 +22,8 @@ test "coverage: identical answers across a real cut keep the entire tail on resu
             assert plan.keep_from == 5 && plan.summarize_through == 5
             let covers = covered_seq(frames.view_of(), messages.view_of(), plan.summarize_through)
             assert covers == 5
-            let live = compact_messages(messages.view_of(), plan, "summary")
+            let live_blocks = [session.SummaryBlock { id: 1, from_seq: 1, to_seq: 5, level: 0, summary: "summary" }]
+            let live = compact_messages_blocks(messages.view_of(), plan, live_blocks[..])
             log.append_checkpoint(covers, "summary")?
             let restored = history(path)?
             assert restored.len() == 5 && live.len() == 6

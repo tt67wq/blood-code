@@ -112,7 +112,7 @@ fn history_in(dir: str, frames: [session.Frame]) -> Vec<gateway.ChatMessage> nee
     let out = Vec.new<gateway.ChatMessage>()
     if cut.first_user_at is .Some(first) { out.push(history_user(dir, frames[first])) }
     for b in session.latest_blocks(frames) {
-        out.push(compactor.summary_message(b.summary))
+        out.push(block_message(b))
     }
     for f in frames {
         if !cut.in_tail(f) { continue }
