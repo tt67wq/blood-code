@@ -830,10 +830,23 @@ fn block_unit(cols: u64) -> u64 {
     return GUTTER + u
 }
 
+/// T-69: markdown 已按列宽排好的 box 表格行（框线/数据行）识别。
+fn is_box_table_line(s: str) -> bool {
+    if s.len() < 3 || s.byte(0) != 0xE2 || s.byte(1) != 0x94 { return false }
+    let b2 = s.byte(2)
+    if b2 == 0x8C || b2 == 0x9C || b2 == 0x94 { return true }
+    if b2 != 0x82 { return false }
+    if s.len() < 5 || s.byte(3) != 32 { return false }
+    let n = s.len()
+    if s.byte(n - 3) != 0xE2 || s.byte(n - 2) != 0x94 || s.byte(n - 1) != 0x82 { return false }
+    return true
+}
+
 /// T-58: ANSI 感知软件折行。SGR/OSC8 零宽不拆断；字符不拆（CJK 宽 2）；
 /// 断点处 SGR 活跃则行尾补 reset、续行 gutter 后重开；OSC8 跨物理行持续；
 /// 无换行残行原样返回（spinner 类路径不折不动）；空行只出 \n。
 /// cols=0（未知宽）只加 gutter 不折行；usable = max(cols-4, 10)。
+/// T-69: 预排好的 box 表格行跳过逐字节硬折（表格层已保证宽度 ≤ usable）。
 pub fn wrap_margined(line: str, cols: u64, th: Theme) -> Vec<str> {
     let out = Vec.new<str>()
     if !line.ends_with("\n") || line == "\n" {
@@ -857,6 +870,10 @@ pub fn wrap_margined(line: str, cols: u64, th: Theme) -> Vec<str> {
     let body = line[0..line.len() - 1]
     let usable = usable_cols(cols)
     let pad = std.text.repeat(" ", GUTTER)
+    if usable > 0 && is_box_table_line(body) {
+        out.push("${pad}${body}\n")
+        return out
+    }
     // 单遍扫描：cur 累积当前物理行内容；w 当前显示宽；active 活跃 SGR 串
     let cur = ""
     let w: u64 = 0

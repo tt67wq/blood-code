@@ -7,6 +7,10 @@ namespace vt
 /// T-60: 样式走 Theme（dark 构造锁定 T-56 原值；plain 全空）。
 /// 围栏头/分隔线可见宽（列）
 const MD_WIDTH: u64 = 24
+/// T-69: 表格最小列宽（至少 2 个 CJK 字符，避免单字竖排）
+const TABLE_MIN_COL: u64 = 4
+/// T-69: 窄终端退化 key:value 列表的终端列阈值
+const TABLE_LIST_BELOW_COLS: u64 = 40
 /// 常见关键字固定集合（空格分隔，整词匹配）
 const KEYWORDS: str = " fn let if else for while return def class import struct pub const true false nil null mut match loop var func switch case break continue enum type use from export new self async await yield try catch finally throw static void int float bool string "
 
@@ -518,36 +522,44 @@ fn fit_widths(raw: Vec<Vec<str>>, cols: u64, max_total: u64) -> Vec<u64> {
     }
     if max_total == 0 { return widths }
     // 固定开销：每列左右各 1 空格 + 列间 1 个 │ + 两侧框线
-    let overhead = cols * 2 + (cols - 1) + 2
-    if overhead + total_widths(widths) <= max_total { return widths }
-    // 最宽列优先收缩：每轮把最宽列压到预算内或最低 1，直至达标
-    loop {
-        let total = total_widths(widths)
-        if total <= max_total - overhead { break }
-        let widest = widest_col(widths)
-        if widths[widest] <= 1 { break }
-        let target = max_total - overhead
-        let excess = total - target
-        let shrink = if excess < widths[widest] - 1 { excess } else { widths[widest] - 1 }
-        widths[widest] = widths[widest] - shrink
+    let overhead = table_overhead(cols)
+    if overhead >= max_total { return widths }
+    let budget = max_total - overhead
+    if total_widths(widths) <= budget { return widths }
+    // T-69: 先给每列保留 min(内容宽, TABLE_MIN_COL) 的地板，再把剩余预算
+    // 轮流补给未达自然宽的列（水填平），避免逐列压到 1 导致单字竖排。
+    let out = Vec.filled<u64>(cols, 1)
+    let floor_total: u64 = 0
+    for j in 0..cols {
+        out[j] = if widths[j] < TABLE_MIN_COL { widths[j] } else { TABLE_MIN_COL }
+        floor_total += out[j]
     }
-    return widths
+    if floor_total > budget { return out }
+    let left = budget - floor_total
+    while left > 0 {
+        let progressed = false
+        let j = 0
+        while j < cols && left > 0 {
+            if out[j] < widths[j] {
+                out[j] = out[j] + 1
+                left -= 1
+                progressed = true
+            }
+            j += 1
+        }
+        if !progressed { break }
+    }
+    return out
+}
+
+fn table_overhead(cols: u64) -> u64 {
+    return cols * 2 + (cols - 1) + 2
 }
 
 fn total_widths(widths: Vec<u64>) -> u64 {
     let t: u64 = 0
     for w in widths.view_of() { t += w }
     return t
-}
-
-fn widest_col(widths: Vec<u64>) -> u64 {
-    let at: u64 = 0
-    let best = widths[0]
-    for i in 1..widths.len() {
-        if widths[i] > best { at = i
-        }
-    }
-    return at
 }
 
 /// box-drawing 表格输出：格内先 render_inline（粗体/code/链接），列宽按
@@ -564,7 +576,16 @@ fn emit_table(cells: Vec<Vec<str>>, aligns: Vec<u64>, th: Theme, cols_arg: u64, 
         rendered.push(rr)
     }
     let max_total = if cols_arg == 0 { 0 } else { usable_cols_local(cols_arg) }
+    if cols_arg > 0 && cols_arg < TABLE_LIST_BELOW_COLS {
+        emit_table_list(rendered, th, max_total, mut out)
+        return
+    }
     let widths = fit_widths(rendered, cols, max_total)
+    if max_total > 0 && table_overhead(cols) + total_widths(widths) > max_total {
+        // 列太多，最小列宽也不够放：退化 key:value 列表
+        emit_table_list(rendered, th, max_total, mut out)
+        return
+    }
     out.push(Line { text: "${table_border(widths, "┌", "┬", "┐")}\n", err: false })
     out.push(Line { text: "${table_row(rendered[0], widths, aligns, th)}\n", err: false })
     out.push(Line { text: "${table_border(widths, "├", "┼", "┤")}\n", err: false })
@@ -580,6 +601,39 @@ fn emit_table(cells: Vec<Vec<str>>, aligns: Vec<u64>, th: Theme, cols_arg: u64, 
 fn usable_cols_local(cols: u64) -> u64 {
     if cols <= 14 { return 10 }
     return cols - 4
+}
+
+/// T-69: 窄屏退化：每数据行先输出 `首表头: 首值`，其余列合并为
+/// `k2: v2, k3: v3` 列表行；每行按可用宽在行内折行。
+fn emit_table_list(rendered: Vec<Vec<str>>, th: Theme, limit: u64, mut out: Vec<Line>) {
+    let count = rendered[0].len()
+    let i = 2
+    while i < rendered.len() {
+        if count > 0 {
+            push_list_line("${rendered[0][0]}: ${rendered[i][0]}", limit, th, mut out)
+        }
+        if count > 1 {
+            let rest = ""
+            let j = 1
+            while j < count {
+                if j > 1 { rest.push(", ") }
+                rest.push("${rendered[0][j]}: ${rendered[i][j]}")
+                j += 1
+            }
+            push_list_line(rest, limit, th, mut out)
+        }
+        i += 1
+    }
+}
+
+fn push_list_line(line: str, limit: u64, th: Theme, mut out: Vec<Line>) {
+    if limit == 0 {
+        out.push(Line { text: "${line}\n", err: false })
+        return
+    }
+    for part in wrap_vis(line, limit, th).view_of() {
+        out.push(Line { text: "${part}\n", err: false })
+    }
 }
 
 /// 框线行：┌┬┐ / ├┼┤ / └┴┘，每列 ─ 补到列宽+2。

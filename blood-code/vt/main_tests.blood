@@ -1572,7 +1572,7 @@ test "vt t69: 20-col CJK table falls back to key-value list through wrap_margine
     let out = ""
     for l in lines.view_of() {
         for r in wrap_margined(l.text, cols, Theme.dark()).view_of() {
-            out.push(r.clone())
+            out.push(r)
         }
     }
     let plain = strip_esc(out)
