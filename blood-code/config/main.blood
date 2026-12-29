@@ -41,7 +41,11 @@ pub fn effort_flag() -> Option<str> needs { std.sys.Env } {
 
 /// T-90: raw --model name from the process argument table (None when absent/dangling).
 pub fn model_flag() -> Option<str> needs { std.sys.Env } {
-    return .None
+    return loop (i: u64 = 0) {
+        let .Some(a) = std.sys.Env.arg(i) else { break .None }
+        if a == "--model" { break std.sys.Env.arg(i + 1) }
+        continue(i + 1)
+    }
 }
 
 /// level -> wire reasoning_effort value through the settings mapping.
@@ -49,6 +53,22 @@ pub fn model_flag() -> Option<str> needs { std.sys.Env } {
 pub fn effort_wire(efforts: Map<str, str>, level: str) -> Option<str> {
     if level.is_empty() { return .None }
     return efforts.lookup(level)
+}
+
+/// T-90: providers.<provider>.model_metadata key list in JSON order.
+/// Missing or malformed model_metadata yields an empty list.
+fn load_known_models(cur: std.json.Cursor, provider: str) -> Vec<str> fails { std.Malformed } {
+    let out = Vec.new<str>()
+    let mc = try {
+        cur.field("providers")?.field(provider)?.field("model_metadata")?
+    } catch { std.json.Bad { .. } => return out }
+    loop {
+        let f = try { mc.next_field()? } catch { std.json.Bad { .. } => break }
+        let .Some(field) = f else { break }
+        let key = std.text.from_utf8_slice(field.key_raw)?
+        out.push(key)
+    }
+    return out
 }
 
 /// providers.<provider>.model_metadata.<model>.reasoning_efforts as
@@ -107,7 +127,13 @@ pub fn load() -> Settings needs { std.sys.Fs, std.sys.Env } fails { MissingSetti
     let cur = std.json.Cursor.new(text)
     let provider = cur.field("provider")?.as_str()?
     let base_url = cur.field("providers")?.field(provider)?.field("base_url")?.as_str()?
-    let model = cur.field("models")?.field(provider)?.as_str()?
+    let configured_model = cur.field("models")?.field(provider)?.as_str()?
+    let model = configured_model.clone()
+    let model_override = model_flag()
+    if model_override is .Some(m) && !m.is_empty() {
+        model = m.clone()
+    }
+    let known_models = load_known_models(cur, provider)?
     let efforts = load_efforts(cur, provider, model)?
     // effort 选择：--effort flag 优先；无 flag 时读 settings 顶层 effort
     // （fx 宽松口径：缺失/非字符串/未映射 → ""，不报错）。两种来源都按
@@ -143,5 +169,5 @@ pub fn load() -> Settings needs { std.sys.Fs, std.sys.Env } fails { MissingSetti
     // 缺失/空/类型不对/非对象 → ""（关闭不报错，同 context_window 宽松口径）。
     let prompt_suggestion_model = load_suggestion_model(cur)
     let theme = load_theme(cur)
-    return Settings { provider: provider, base_url: base_url, model: model, efforts: efforts, effort: effort, context_window: context_window, auto_compact_tokens: auto_compact_tokens, auto_compact_percent: auto_compact_percent, prompt_suggestion_model: prompt_suggestion_model, theme: theme }
+    return Settings { provider: provider, base_url: base_url, model: model, efforts: efforts, effort: effort, context_window: context_window, auto_compact_tokens: auto_compact_tokens, auto_compact_percent: auto_compact_percent, prompt_suggestion_model: prompt_suggestion_model, theme: theme, known_models: known_models }
 }

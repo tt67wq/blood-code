@@ -72,6 +72,7 @@ blood-code "一句话"                  # 新会话单轮
 blood-code --list                   # 最近 20 条会话列表
 blood-code --slim <id>              # 将压缩后续聊所需的首问、摘要和尾段复制为新会话，保留原会话
 blood-code --effort <level> ...     # 对话模式可加；level 须在模型 reasoning_efforts 映射内
+blood-code --model <name> ...      # 覆盖本次运行的模型（不写回 settings）
 ```
 
 会话存储：`~/.blood-code/sessions/v2/<id>/log.jsonl`。

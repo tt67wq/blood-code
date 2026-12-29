@@ -72,6 +72,7 @@ blood-code "prompt"                 # new session, single turn
 blood-code --list                   # list the 20 most recent sessions
 blood-code --slim <id>              # copy a compacted session’s resumable history to a new ID and keep the original
 blood-code --effort <level> ...     # valid in conversation modes; level must be in the model's reasoning_efforts map
+blood-code --model <name> ...      # override the model for this run (not written back to settings)
 ```
 
 Sessions are stored at `~/.blood-code/sessions/v2/<id>/log.jsonl`.

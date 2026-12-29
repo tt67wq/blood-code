@@ -32,14 +32,18 @@ pub fn check_effort(level: str, efforts: Map<str, str>) -> str fails { BadArgs }
 
 /// T-90: validate a --model name against known provider models.
 pub fn check_model(name: str, provider: str, known: [str]) -> str fails { BadArgs } {
-    return name.clone()
+    for k in known {
+        if k == name { return name.clone() }
+    }
+    fail BadArgs { why: "--model ${name}: unknown model for provider ${provider}" }
 }
 
 pub fn parse_args(args: [str]) -> Args fails { BadArgs } {
-    // T-18: --effort <level> 可出现在任意位置（ask/resume/vt 都接受）；
-    // 剥掉旗标对后按原形态解析。悬空/重复 BadArgs；level 合法性由
-    // check_effort 对 settings 映射校验（dispatch 在进模式前做）。
+    // T-18/T-90: --effort <level> 与 --model <name> 可出现在任意位置
+    // （ask/resume/vt 都接受）；剥掉旗标对后按原形态解析。悬空/重复 BadArgs；
+    // level/model 合法性由 check_effort / check_model 在进模式前校验。
     let effort = ""
+    let model = ""
     let rest = Vec.new<str>()
     loop (i: u64 = 0) {
         if i >= args.len() { break }
@@ -51,34 +55,41 @@ pub fn parse_args(args: [str]) -> Args fails { BadArgs } {
             if effort.is_empty() { fail BadArgs { why: "--effort needs <level>" } }
             continue(i + 2)
         }
+        if a == "--model" {
+            if !model.is_empty() { fail BadArgs { why: "--model given more than once" } }
+            if i + 1 >= args.len() { fail BadArgs { why: "--model needs <name>" } }
+            model = args[i + 1].clone()
+            if model.is_empty() { fail BadArgs { why: "--model needs <name>" } }
+            continue(i + 2)
+        }
         rest.push(a.clone())
         continue(i + 1)
     }
-    return parse_mode(rest.view_of(), effort)?
+    return parse_mode(rest.view_of(), effort, model)?
 }
 
-/// The pre-T-18 argv shapes, with the extracted effort carried through.
-fn parse_mode(args: [str], effort: str) -> Args fails { BadArgs } {
+/// The pre-T-18 argv shapes, with extracted effort/model carried through.
+fn parse_mode(args: [str], effort: str, model: str) -> Args fails { BadArgs } {
     // T-16: 无参进 VT 交互（非 TTY 由入口拒进，报 usage）
-    if args.len() == 0u64 { return Args { mode: "vt", effort: effort.clone() } }
+    if args.len() == 0u64 { return Args { mode: "vt", effort: effort.clone(), model: model.clone() } }
     let first = args[0]
     if first == "--slim" {
-        if args.len() != 2 || !session.valid_id(args[1]) || !effort.is_empty() {
+        if args.len() != 2 || !session.valid_id(args[1]) || !effort.is_empty() || !model.is_empty() {
             fail BadArgs { why: "--slim needs a single session id" }
         }
         return Args { mode: "slim", id: args[1].clone() }
     }
     if first == "--list" {
-        return Args { mode: "list", effort: effort.clone() }
+        return Args { mode: "list", effort: effort.clone(), model: model.clone() }
     }
     if first == "--resume" {
         // T-16: --resume <id> 无一句话 → VT 交互预填历史
-        if args.len() == 2u64 { return Args { mode: "vt", id: args[1].clone(), effort: effort.clone() } }
+        if args.len() == 2u64 { return Args { mode: "vt", id: args[1].clone(), effort: effort.clone(), model: model.clone() } }
         if args.len() < 3u64 { fail BadArgs { why: "--resume needs <id> [and a message]" } }
-        return Args { mode: "resume", id: args[1].clone(), message: args[2].clone(), effort: effort.clone() }
+        return Args { mode: "resume", id: args[1].clone(), message: args[2].clone(), effort: effort.clone(), model: model.clone() }
     }
     if first.starts_with("--") { fail BadArgs { why: "unknown flag: ${first}" } }
-    return Args { mode: "ask", message: first.clone(), effort: effort.clone() }
+    return Args { mode: "ask", message: first.clone(), effort: effort.clone(), model: model.clone() }
 }
 
 /// Session directory for an id under the v2 root.
