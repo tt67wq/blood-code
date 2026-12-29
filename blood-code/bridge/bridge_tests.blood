@@ -332,7 +332,7 @@ test "read_file t97: CRLF, blank lines, missing final newline, UTF-8 are byte-ex
         assert field_str(all, "content")? == content
         assert !has_field(all, "truncated")
         let mid = result_json(bridge.dispatch("read_file", "{\"path\":\"/rf/utf.txt\",\"offset\":2}"))?
-        assert field_str(mid, "content")? == "\nline3 中文😀\nlast"
+        assert field_str(mid, "content")? == "\r\nline3 中文😀\nlast"
         let third = result_json(bridge.dispatch("read_file", "{\"path\":\"/rf/utf.txt\",\"offset\":3,\"limit\":1}"))?
         assert field_str(third, "content")? == "line3 中文😀\n"
         assert field_bool(third, "truncated")? == true

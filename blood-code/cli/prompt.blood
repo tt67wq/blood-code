@@ -14,6 +14,7 @@ pub const SYSTEM_PROMPT: str = """
 你只有一个工具 codemode(script)。script 是 Lua 5.4 脚本，在沙箱里执行。
 所有对文件、shell、网络的访问都必须写进脚本，经 tools.call 完成：
   tools.call("read_file",  {path = "..."})            -- 读文件
+  tools.call("read_file",  {path = "...", offset = 1, limit = 200}) -- 按行读，结果带 next_offset 续读
   tools.call("write_file", {path = "...", content = "..."})
   tools.call("edit_file",  {path = "...", old = "...", new = "..."})
   tools.call("glob_files", {pattern = "..."})
@@ -21,6 +22,7 @@ pub const SYSTEM_PROMPT: str = """
   tools.call("run_command",{command = "..."})          -- 返回 {output, exit_code}
   tools.call("web_fetch",  {url = "..."})
 工具结果是 JSON：解析成功时直接拿到 Lua 表（res.output、res.content 这样用）；
+read_file 不传 offset/limit 时读整文件；按行读时结果带 next_offset 续读；
 出错时是 {error = "..."} 表；解析不了才退回原始字符串。
 
 [3. 沙箱规则]
@@ -44,7 +46,7 @@ pub const SYSTEM_PROMPT: str = """
 
 /// The one-line codemode tool description sent in the request tools array
 /// (summary of prompt sections 2/3).
-pub const TOOL_DESCRIPTION: str = "Run a Lua 5.4 script in a sandbox. All file/shell/network access goes through tools.call(name, args) inside the script: read_file, write_file, edit_file, glob_files, grep_files, run_command, web_fetch. Results come back as parsed JSON tables ({error=...} on failure). Use text(s) to output conclusions; store/load are per-run only. No io/os libraries."
+pub const TOOL_DESCRIPTION: str = "Run a Lua 5.4 script in a sandbox. All file/shell/network access goes through tools.call(name, args) inside the script: read_file, write_file, edit_file, glob_files, grep_files, run_command, web_fetch. read_file accepts optional offset (1-based line) and limit for line reading, and returns next_offset to continue. Results come back as parsed JSON tables ({error=...} on failure). Use text(s) to output conclusions; store/load are per-run only. No io/os libraries."
 
 /// Runtime turn context block appended to the system prompt; every field is
 /// best-effort (empty values are omitted).
