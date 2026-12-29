@@ -53,19 +53,10 @@ blood-code/            # 仓库根：PLAN.md fixtures/ Makefile bin/(gitignore)
 
 ## 7. 里程碑台账
 
-M0–M5 + T-16..T-87 全部完成（详情见 git log 与 .agents/tasks/）；当前 639 测试绿，blood 0.0.26。
+M0–M5 + T-16..T-90 全部完成（详情见 git log 与 .agents/tasks/）；当前 648 测试绿，blood 0.0.26。
 已完成项见 §8 留档。
 
 ### 未完成
-
-- [ ] **支持 `--model <name>` 参数**（S，低风险，2026-12-29 新增）：现在模型只能来自 settings.json 的
-  `models.<provider>`，命令行只有 `--resume/--list/--slim/--effort`，`--model` 会被当 unknown flag 拒。
-  需求：`--model <name>` 任意位置可给（ask/resume/vt，同 `--effort`），覆盖本次进程的 `settings.model`；
-  重复/缺值 → BadArgs；校验模型存在（provider 的 `model_metadata` 有该模型）并联动 `--effort`（efforts 表按覆盖后的模型取）
-  与 `context_window`；`/status` 显示新模型；不写回 settings.json、不改 `prompt_suggestions.model`。
-  落点：`cli/resume.blood`（parse_args/parse_mode/check_effort）、`cli/main.blood`（dispatch/usage）、
-  `config/main.blood`（load 接受覆盖或 load 后按新模型重算 efforts/context_window）；测试：解析/覆盖生效/非法模型报错/
-  --effort 跟随/settings 不变。
 
 - [ ] **`/copy` 改为写入临时 md 文件**（S，低风险，2026-12-29 新增）：现在 `/copy`（`cli/vt.blood` `.Copy` 分支）
   把 `ctx.last_reply` 经 `copy_to_clipboard`（macOS `pbcopy` / Linux `xclip`）写进系统剪贴板，提示
@@ -127,7 +118,7 @@ M0–M5 + T-16..T-87 全部完成（详情见 git log 与 .agents/tasks/）；�
 
 ### PR 台账（tt67wq/blood-code，2026-12-29）
 
-- 已合入 main（639 测试绿）：#53 HistoryCut、#14 slim（含 #36）、#55+#56 草稿/排队（含 #39）、#43/#51/#57（`reset_through_seq`、切词、`/context --source`）。
+- 已合入 main（648 测试绿）：#53 HistoryCut、#14 slim（含 #36）、#55+#56 草稿/排队（含 #39）、#43/#51/#57（`reset_through_seq`、切词、`/context --source`）。
 - 已关（已被 main 取代）：#54（重复 B/T-81）、#52（重复 theme）、#20（重复窄表格）；#54 的 hardlink 防 TOCTOU / compactor 工具 ID 校验留作未来可选加固。
 - 2026-12-29 巡检（T-89，表 `.agents/tasks/T-89/triage.md`）：关闭已在 main 的 8 个；高/中价值候选 23+存疑 2 已录入「未完成」；低价值/不收 9 个不入 PLAN。未 push、未关单。
 
@@ -138,6 +129,7 @@ M0–M5 + T-16..T-87 全部完成（详情见 git log 与 .agents/tasks/）；�
 MITM 代理与 20+ 客户端适配、SQLite/MySQL 会话仓储、四个顶层工具（破坏 codemode 唯一工具）、模型主动 nudge 压缩（先不做）、多代 LSM 全量实现（先块化后按需高层折叠）；MIT 代码若照抄需评估署名条款。
 
 ### 已完成（留档）
+- `--model <name>` 参数（T-90，merge `1cfd51a`，648 测试绿）：`config.model_flag()` + `Settings.known_models`（model_metadata 键）；`load()` 用覆盖模型的 efforts/context_window；`parse_args` 剥 `--model`（重复/缺值/空 → BadArgs，`--slim` 拒）；`check_model` 未知模型 → `--model X: unknown model for provider <p>`；dispatch 先 model 后 effort；usage/README。
 - D `/expand` + 块 id（T-87，merge `e6d10f1`）：`SummaryBlock.id`（旧日志补 1..n，折叠块 max+1）；块消息头 `[conversation summary] b{id} seq {from}..{to}`（`block_message`）；`/expand <bN|#N|N|关键词>` 从 log 取 covered 原始帧（6000B UTF-8 截断、关键词最近 4 帧、每会话 3 次），落 user 帧并重注入 messages；slash help/补全/classify 接线。
 - C 摘要块化 + 多代折叠（T-83 `6784804` / T-85 `e2526ad`）：checkpoint 带 `blocks`（SummaryBlock id/from/to/level/summary；旧单 summary 迁移 1 块）；每次只折新增区间、旧块不重写（稳定前缀）；>4 块或 >4096B 经 gateway 折 level+1 高层块（失败 Warning 保留原块）。
 - `/context --source` 原文查询 + 依赖（PR #43/#51/#57，`a2ee10b`）：`cli/context_source.blood`；`reset_through_seq`（#43）；`slash_word_end` 切词（#51）。
