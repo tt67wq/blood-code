@@ -53,7 +53,7 @@ blood-code/            # 仓库根：PLAN.md fixtures/ Makefile bin/(gitignore)
 
 ## 7. 里程碑台账
 
-M0–M5 + T-16..T-92 全部完成（详情见 git log 与 .agents/tasks/）；当前 652 测试绿，blood 0.0.26。
+M0–M5 + T-16..T-94 全部完成（详情见 git log 与 .agents/tasks/）；当前 656 测试绿，blood 0.0.26。
 已完成项见 §8 留档。
 
 ### 未完成
@@ -62,7 +62,6 @@ M0–M5 + T-16..T-92 全部完成（详情见 git log 与 .agents/tasks/）；�
 来自 PR 巡检（T-89，表在 `.agents/tasks/T-89/triage.md`；**高/中价值**候选；低价值/不收见该文档）——未合并，待排期：
 
 **高价值**
-- [ ] #44 中断时保存本轮已显示的回复（S/低）：流中断把已显示正文写入 final_text/日志
 - [ ] #47 read_file 按行范围 + 续读位置（M/低）：offset/limit/next_offset/truncated
 - [ ] #19 长代码围栏标题整数下溢（S/低）：围栏头 ≥ MD_WIDTH 时不用无符号减法
 - [ ] #15 粘贴新图片避开会话已有附件（S/低）：next_image_slot 防覆盖旧 images/N.png
@@ -110,7 +109,7 @@ M0–M5 + T-16..T-92 全部完成（详情见 git log 与 .agents/tasks/）；�
 
 ### PR 台账（tt67wq/blood-code，2026-12-29）
 
-- 已合入 main（652 测试绿）：#53 HistoryCut、#14 slim（含 #36）、#55+#56 草稿/排队（含 #39）、#43/#51/#57（`reset_through_seq`、切词、`/context --source`）。
+- 已合入 main（656 测试绿）：#53 HistoryCut、#14 slim（含 #36）、#55+#56 草稿/排队（含 #39）、#43/#51/#57（`reset_through_seq`、切词、`/context --source`）。
 - 已关（已被 main 取代）：#54（重复 B/T-81）、#52（重复 theme）、#20（重复窄表格）；#54 的 hardlink 防 TOCTOU / compactor 工具 ID 校验留作未来可选加固。
 - 2026-12-29 巡检（T-89，表 `.agents/tasks/T-89/triage.md`）：关闭已在 main 的 8 个；高/中价值候选 23+存疑 2 已录入「未完成」；低价值/不收 9 个不入 PLAN。未 push、未关单。
 
@@ -121,6 +120,7 @@ M0–M5 + T-16..T-92 全部完成（详情见 git log 与 .agents/tasks/）；�
 MITM 代理与 20+ 客户端适配、SQLite/MySQL 会话仓储、四个顶层工具（破坏 codemode 唯一工具）、模型主动 nudge 压缩（先不做）、多代 LSM 全量实现（先块化后按需高层折叠）；MIT 代码若照抄需评估署名条款。
 
 ### 已完成（留档）
+- #44 中断保存已显示回复（T-94，merge `ed6dde3`，656 测试绿）：`run_turn` 每轮请求前重置 `partial`，两处流式回调在 `cancel is .Some(_)` 时把 delta 拼进 partial；`catch Cancelled` → `final_text = partial.clone()`（日志帧/messages/outcome 一致）；thinking 不入正文、跨轮隔离、正常完成仍用 `r.text`；其它取消点不变。
 - `/copy` 写临时 md + 路径进剪贴板（T-92，merge `4e60fda`，652 测试绿）：`cli/vt.blood` `copy_tmp_dir`（TMPDIR 去尾 `/`，缺省 `/tmp`）、`copy_file_path`（`${dir}/blood-code-copy-${t.id}.md`，覆盖写）、`write_copy_file`（`std.sys.write_text`，IoError→false）；dispatch `.Copy` 无回复→`No assistant reply to copy.`、写失败→`Failed to write <path>`、成功→`copy_to_clipboard(path)` 并输出 `Copied to <path> (path on clipboard)` / `(clipboard copy failed)`；slash help/README 更新。
 - `--model <name>` 参数（T-90，merge `1cfd51a`，648 测试绿）：`config.model_flag()` + `Settings.known_models`（model_metadata 键）；`load()` 用覆盖模型的 efforts/context_window；`parse_args` 剥 `--model`（重复/缺值/空 → BadArgs，`--slim` 拒）；`check_model` 未知模型 → `--model X: unknown model for provider <p>`；dispatch 先 model 后 effort；usage/README。
 - D `/expand` + 块 id（T-87，merge `e6d10f1`）：`SummaryBlock.id`（旧日志补 1..n，折叠块 max+1）；块消息头 `[conversation summary] b{id} seq {from}..{to}`（`block_message`）；`/expand <bN|#N|N|关键词>` 从 log 取 covered 原始帧（6000B UTF-8 截断、关键词最近 4 帧、每会话 3 次），落 user 帧并重注入 messages；slash help/补全/classify 接线。
