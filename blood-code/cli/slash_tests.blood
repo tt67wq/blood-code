@@ -61,6 +61,15 @@ test "slash classify_action maps quit exit clear reset compact new" {
     assert cli.classify_action(cli.Slash { name: "new", payload: "title" }) == cli.Action.New { id: "" }
 }
 
+test "compact focus: slash keeps the optional focus only for this invocation" {
+    let plain = cli.classify_action(slash_req("/compact"))
+    assert cli.classify_action(slash_req(" /compact \t  ")) == plain
+    let focused = slash_req(" /compact\t 保留  API 路径  ")
+    assert cli.classify_action(focused) == cli.Action.Compact
+    assert focused.payload == "保留  API 路径"
+    assert cli.classify_action(slash_req("/compact")) == plain
+}
+
 test "slash classify_action help returns the help lines" {
     let action = cli.classify_action(cli.Slash { name: "help", payload: "" })
     let .Output { lines } = action else {
@@ -109,7 +118,7 @@ test "slash classify_action unknown command yields one guidance line" {
 
 test "slash help_lines lists fx commands in fx order with padded columns" {
     let lines = cli.help_lines()
-    let cmds = ["/help", "/clear", "/new", "/reset", "/resume [number|id]", "/status", "/context", "/effort [level]", "/skills", "/copy", "/paste", "/image <path>", "/compact", "/rename <title>", "/editor", "/quit"]
+    let cmds = ["/help", "/clear", "/new", "/reset", "/resume [number|id]", "/status", "/context", "/effort [level]", "/skills", "/copy", "/paste", "/image <path>", "/compact [focus]", "/rename <title>", "/editor", "/quit"]
     let descs = [
         "show available slash commands",
         "start a fresh conversation while keeping managed processes",
@@ -123,7 +132,7 @@ test "slash help_lines lists fx commands in fx order with padded columns" {
         "copy the last assistant response",
         "attach a clipboard image to the next message",
         "attach an image by path",
-        "summarize context into a fresh window",
+        "summarize context with an optional one-time focus",
         "rename tab",
         "edit input in $$EDITOR",
         "exit the interactive shell",
@@ -171,8 +180,7 @@ test "slash effort_levels returns lexicographically sorted levels" {
 test "slash complete_command completes a unique prefix with trailing space for arg commands" {
     // 唯一匹配：/eff → /effort（带参命令，尾加空格）
     assert cli.complete_command("/eff", 0) == "/effort "
-    // 唯一匹配且无参：/comp → /compact（不加空格）
-    assert cli.complete_command("/comp", 0) == "/compact"
+    assert cli.complete_command("/comp", 0) == "/compact "
     // 精确已是命令：/help → /help（不加空格）
     assert cli.complete_command("/help", 0) == "/help"
 }
@@ -190,7 +198,7 @@ test "slash complete_command cycles matches and reports count" {
         seen.push(c.clone())
     }
     assert seen.contains("/clear")
-    assert seen.contains("/compact")
+    assert seen.contains("/compact ")
     assert seen.contains("/context")
     assert seen.contains("/copy")
     // 轮换一圈回到起点

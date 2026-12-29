@@ -268,6 +268,21 @@ test "summarize_prompt A: structured template names all five sections and caps l
     assert p.contains("修好了")
 }
 
+test "compact focus: add one instruction without changing the template or tool history" {
+    let messages = [
+        assistant_calls("[{\"id\":\"c1\"},{\"id\":\"c2\"}]"),
+        tool_result("c1", "第一个结果"),
+        tool_result("c2", "第二个结果"),
+    ]
+    let plain = summarize_prompt(messages[..])
+    let focused = summarize_prompt(messages[..], " \t保留  API 路径和错误码  ")
+    let cut = plain.find("[assistant]")?
+    assert focused == "${plain[0..cut]}本次摘要请在上述五个小节内重点关注 保留  API 路径和错误码\n\n${plain[cut..]}"
+    assert summarize_prompt(messages[..], " \t\n ") == plain
+    assert summarize_prompt(messages[..], "") == plain
+    assert summarize_prompt(messages[..]) == plain
+}
+
 test "compact_plan A: first user message is excluded from summarize_prompt prefix" {
     // plan.keep_from/through 不变；engine 喂摘要的 prefix 从首条 user 之后开始
     let long = std.text.repeat("这是一段很长的历史消息内容用来把预算撑爆，", 40)

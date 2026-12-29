@@ -108,7 +108,7 @@ During a turn, ESC / Ctrl+C only interrupt that turn and return to the prompt; t
 | `/copy` | Copy the last assistant reply to the system clipboard (pbcopy/xclip) |
 | `/paste` | Attach a clipboard image to the next message |
 | `/image <path>` (alias `/img`) | Attach an image by path to the next message |
-| `/compact` | Compact the context now |
+| `/compact [focus]` | Compact the context now. Optionally specify what to emphasize in this summary only. |
 | `/rename <title>` | Set the session title (also updates the current tab and terminal title in Rex) |
 | `/editor` | Open `$EDITOR` for multi-line input (fills the composer, does not submit) |
 | `/quit` (alias `/exit`) | Quit |

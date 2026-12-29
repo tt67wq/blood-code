@@ -696,6 +696,32 @@ test "vt t27b slash: cooked loop executes slash locally and /quit exits 0" {
     }
 }
 
+test "compact focus: single line stays local without a user frame, multiline stays text" {
+    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, http.LiteralLookup, std.tasks.PoolTasks, std.os.Libc } {
+        provide { std.sys.Stdio.Capture } {
+            let t = slash_turn_for("/s", "focus", "fake-model")?
+            let answer = std.text.repeat("x", 80)
+            t.log.append_user(1, "q")?
+            t.log.append_assistant(1, answer)?
+            let messages = base_messages()
+            messages.push(gateway.ChatMessage { role: "assistant", content: answer.clone() })
+            let ctx = VtContext {}
+            // 未达自动阈值，手动命令仍请求摘要。SimHost 没有网关，失败后保留原历史。
+            assert !compactor.should_compact(messages.view_of(), 40)
+            let single = submit_slash_or_text("/compact 保留错误码", mut t, mut messages, 40, false, mut ctx)?
+            assert single is .Handled
+            assert std.sys.Stdio.Capture.stderr_text()?.contains("compaction summary request failed")
+            let plain = dispatch_slash(slash_req("/compact  "), mut t, mut messages, 40, mut ctx)?
+            assert slash_text(plain).contains("compaction summary request failed")
+            let multi = "/compact 保留错误码\n第二行"
+            let next = submit_slash_or_text(multi, mut t, mut messages, 40, false, mut ctx)?
+            assert next is .Engine { text } && text == multi
+            assert messages.len() == 3 && messages[2].content == answer
+            assert session.replay("/s/log.jsonl")?.len() == 3
+        }
+    }
+}
+
 test "vt t27b slash: /compact forces summary, writes checkpoint and prints context compacted" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
         provide { std.sys.Stdio.Capture } {

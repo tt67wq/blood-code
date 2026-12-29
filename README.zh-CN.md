@@ -108,7 +108,7 @@ blood-code --effort <level> ...     # 任意模式可加；level 须在模型 re
 | `/copy` | 复制最后一条 assistant 回复到系统剪贴板（pbcopy/xclip） |
 | `/paste` | 取剪贴板图片挂到下条消息 |
 | `/image <path>`（别名 `/img`） | 按路径挂图到下条消息 |
-| `/compact` | 立即压缩上下文 |
+| `/compact [补充说明]` | 立即压缩上下文，可指定本次摘要要重点保留的内容 |
 | `/rename <title>` | 设会话标题（Rex 环境下改当前 tab 名与终端标题） |
 | `/editor` | 打开 `$EDITOR` 编辑多行输入（读回填入输入栏，不自动提交） |
 | `/quit`（别名 `/exit`） | 退出 |

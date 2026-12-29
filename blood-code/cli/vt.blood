@@ -1355,7 +1355,7 @@ pub fn dispatch_slash(s: Slash, mut t: Turn, mut messages: Vec<gateway.ChatMessa
                 for l in vt.event_lines(ev_of(ev), ctx.theme).view_of() {
                     events.push(vt.Line { text: l.text.clone(), err: l.err })
                 }
-            } })?
+            } }, s.payload)?
             for l in events.view_of() {
                 out.lines.push(vt.Line { text: l.text.clone(), err: l.err })
             }

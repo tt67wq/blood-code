@@ -205,7 +205,7 @@ pub fn run_turn(settings: config.Settings, mut t: Turn, mut messages: Vec<gatewa
             }
         }
         round = round + 1
-        let c = maybe_compact(mut t, mut messages, settings, budget, on_event, false)?
+        let c = maybe_compact(mut t, mut messages, settings, budget, on_event, .None)?
         if c.summary_failed { summary_failed = true }
         // T-18: effort rides Settings (no new parameter); thinking flows out as
         // display-only events — never appended to messages, never logged.
@@ -361,27 +361,26 @@ pub fn run_turn(settings: config.Settings, mut t: Turn, mut messages: Vec<gatewa
     }
 }
 
+/// The optional focus belongs to this summary only. Keep the pinned first user out of the prefix.
+fn summary_prompt(messages: [gateway.ChatMessage], p: compactor.Plan, focus: str) -> str {
+    let start = compactor.summarize_start(messages, p)
+    return compactor.summarize_prompt(messages[start..p.summarize_through], focus)
+}
+
 /// Compaction before a request: plan -> Chinese summary via gateway.chat
 /// (plain text, no tools) -> summary replaces the prefix -> checkpoint frame
 /// -> Compacted 事件。摘要失败绝不中断对话：一条 Warning 事件后继续不压缩（第一层）；
 /// summary_failed 上报给 run_turn，主请求若真溢出走硬失败路径（第二层，T-14）。
-fn maybe_compact(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, settings: config.Settings, budget: u64, on_event: TurnEvent -> (), force: bool) -> CompactOutcome
+fn maybe_compact(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, settings: config.Settings, budget: u64, on_event: TurnEvent -> (), manual_focus: Option<str>) -> CompactOutcome
     needs { std.sys.Fs, std.sys.Clock, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, GatewayConsole, std.tasks.Tasks }
     fails { std.sys.IoError, std.Malformed }
 {
-    if !force && !compactor.should_compact(messages.view_of(), budget) { return CompactOutcome { compacted: false, summary_failed: false } }
+    if manual_focus is .None && !compactor.should_compact(messages.view_of(), budget) { return CompactOutcome { compacted: false, summary_failed: false } }
     let p = compactor.plan(messages.view_of(), budget)
     if p.summarize_through <= 1u64 { return CompactOutcome { compacted: false, summary_failed: false } }
-    // 压缩升级 A：首条 user 固定保留（不压进摘要），prefix 从其后开始。
-    let summarize_from = compactor.summarize_start(messages.view_of(), p)
-    let prefix = Vec.new<gateway.ChatMessage>()
-    for i in summarize_from..p.summarize_through {
-        let m = messages[i]
-        prefix.push(gateway.ChatMessage { role: m.role.clone(), content: m.content.clone(), tool_calls_json: m.tool_calls_json.clone(), tool_call_id: m.tool_call_id.clone() })
-    }
     let req = [
         gateway.ChatMessage { role: "system", content: "你是对话压缩器。只输出摘要本身。" },
-        gateway.ChatMessage { role: "user", content: compactor.summarize_prompt(prefix.view_of()) },
+        gateway.ChatMessage { role: "user", content: summary_prompt(messages.view_of(), p, manual_focus ?? "") },
     ]
     let summary = try {
         let reply = gateway.chat(settings.base_url, settings.model, req, { _delta => () })?
@@ -431,12 +430,12 @@ fn maybe_compact(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, settings: 
 }
 
 /// T-27b: /compact 手动压缩入口：无视 should_compact 阈值，直接按 budget 计划摘要。
-/// 复用私有 maybe_compact 的同一实现路径（force=true 跳过阈值判断）。
-pub fn compact_now(settings: config.Settings, mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, on_event: TurnEvent -> ()) -> CompactOutcome
+/// 即使 focus 为空，.Some 也表示手动触发，跳过自动压缩阈值。
+pub fn compact_now(settings: config.Settings, mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, on_event: TurnEvent -> (), focus: str = "") -> CompactOutcome
     needs { std.sys.Fs, std.sys.Clock, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, GatewayConsole, std.tasks.Tasks }
     fails { std.sys.IoError, std.Malformed }
 {
-    return maybe_compact(mut t, mut messages, settings, budget, on_event, true)?
+    return maybe_compact(mut t, mut messages, settings, budget, on_event, .Some(focus.clone()))?
 }
 
 fn covered_seq(frames: [session.Frame], messages: [gateway.ChatMessage], through: u64) -> u64 {
