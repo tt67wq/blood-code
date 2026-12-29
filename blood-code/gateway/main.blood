@@ -290,6 +290,12 @@ pub fn chat_tools(base_url: str, model: str, messages: [ChatMessage], tool_descr
     return chat_tools_effort(base_url, model, messages, tool_description, "", cancel, { d, _k => if !d.is_empty() { on_delta(d) } })?
 }
 
+/// T-99: Chat Completions streaming request. Single constructor shared by
+/// every streaming call site so the phase timeouts live in one place.
+pub fn chat_request(base_url: str, body: str) -> http.ClientRequest {
+    return http.ClientRequest.post("${base_url}/chat/completions").with_json_body(body)
+}
+
 /// chat_tools with a reasoning_effort wire value ("" = field off the wire,
 /// request byte-identical to chat_tools). on_stream fires once per folded
 /// chunk with (text delta, thinking delta); either may be "". Thinking folds
@@ -305,7 +311,7 @@ pub fn chat_tools_effort(base_url: str, model: str, messages: [ChatMessage], too
     } else {
         request_body_tools_effort(model, messages, tool_description, effort)?
     }
-    let req = http.ClientRequest.post("${base_url}/chat/completions").with_json_body(body)
+    let req = chat_request(base_url, body)
     // Local cleartext gateway (M1): plain http on a private address.
     let config = http.StreamConfig { allow_http: true, allow_private_ips: true }
     let s: http.HttpStream = http.HttpStream.open(req, config)?
