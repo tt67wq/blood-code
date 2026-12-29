@@ -2427,3 +2427,99 @@ test "engine t94: normal completion keeps r.text once with cancel token present"
         }
     }
 }
+// ---- T-96: 误判中断：codemode text 输出含中断标记串不得当作用户中断 ----
+
+test "engine t96: marker text in tool output does not fake-cancel the turn" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+        let port: u16 = 39705
+        // 脚本只做 text 输出（不调用任何 tools.call），但打印内容正是 bridge 的中断标记串。
+        let m1 = "interrupted (Ctrl+C/Ctrl+D"
+        let m2 = "/ESC)"
+        let lua_src = "text(\"${m1}${m2}\")"
+        let script_args = "{\"script\":${std.json.encode(lua_src)}}"
+        let replies = [
+            sse_reply([tool_chunk("call_t96a", script_args), finish_chunk()], true),
+            sse_reply([delta_chunk("继续正常")], true),
+        ]
+        let td = std.r#test.TempDir.with_prefix("t96a")?
+        defer td.close()?
+        let dir = td.join("a1")?
+        let t0 = turn_with_log(dir, "a1")?
+        let src = std.tasks.CancelSource.new()
+        defer src.close()
+        let user_src = std.tasks.CancelSource.new()
+        defer user_src.close()
+        scope {
+            let server = fork { fake_gateway(port, replies, src.token())? }
+            try {
+                let t = t0
+                let events = Vec.new<str>()
+                let outcome: Option<TurnOutcome> = try run_turn(settings_for(port), mut t, mut base_messages(), 128_000, .Some(user_src.token()), { ev => events.push(event_line(ev)) })
+                src.cancel()
+                let poke: Option<std.os.Fd> = try { .Some(std.sys.Net.connect(.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f00_0001 }, port: port }, .None)?) } catch { std.sys.IoError { .. } => .None }
+                match poke { .Some(pfd) => std.sys.Net.close_quiet(move pfd), .None => () }
+                let served = server.join()?
+                let .Some(out) = outcome else { fail std.sys.IoError { path: "run_turn failed", kind: .Other { code: 1 } } }
+                assert served == 2
+                assert !out.cancelled
+                assert out.done
+                assert !out.hit_limit
+                assert round_status(out.hit_limit, out.done) == 0
+                assert out.final_text == "继续正常"
+                for ev in events.view_of() {
+                    assert !ev.contains("turn interrupted")
+                }
+                let frames = session.replay("${dir}/log.jsonl")?
+                assert frames.len() == 5
+                assert frames[frames.len() - 1].item_type == "assistant"
+                assert frames[frames.len() - 1].text == "继续正常"
+            } catch { e => { src.cancel(); fail e } }
+        }
+    }
+}
+
+test "engine t96: real cancel during a bridge run_command still ends the turn clean" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+        let port: u16 = 39706
+        let lua_src = "local r = tools.call(\"run_command\", { command = \"sleep 5\" })\ntext(r)"
+        let script_args = "{\"script\":${std.json.encode(lua_src)}}"
+        let replies = [
+            sse_reply([tool_chunk("call_t96b", script_args), finish_chunk()], true),
+            sse_reply([delta_chunk("SENTINEL")], true),
+        ]
+        let td = std.r#test.TempDir.with_prefix("t96b")?
+        defer td.close()?
+        let dir = td.join("b1")?
+        let t0 = turn_with_log(dir, "b1")?
+        let src = std.tasks.CancelSource.new()
+        defer src.close()
+        let user_src = std.tasks.CancelSource.new()
+        defer user_src.close()
+        scope {
+            let server = fork { fake_gateway(port, replies, src.token())? }
+            // 100ms 后模拟用户 Ctrl+C：run_command 子进程 sleep 5 正在跑，由 bridge 取消它
+            let poker = fork {
+                let _ = try { std.tasks.sleep(std.time.millis(100))? } catch { std.tasks.Cancelled { .. } => () }
+                user_src.cancel()
+            }
+            try {
+                let t = t0
+                let events = Vec.new<str>()
+                let outcome: Option<TurnOutcome> = try run_turn(settings_for(port), mut t, mut base_messages(), 128_000, .Some(user_src.token()), { ev => events.push(event_line(ev)) })
+                poker.join_ok()
+                src.cancel()
+                let poke: Option<std.os.Fd> = try { .Some(std.sys.Net.connect(.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f00_0001 }, port: port }, .None)?) } catch { std.sys.IoError { .. } => .None }
+                match poke { .Some(pfd) => std.sys.Net.close_quiet(move pfd), .None => () }
+                let served = server.join()?
+                let .Some(out) = outcome else { fail std.sys.IoError { path: "run_turn failed", kind: .Other { code: 1 } } }
+                assert served == 1
+                assert out.cancelled
+                assert out.done
+                assert round_status(out.hit_limit, out.done) == 0
+                assert events[events.len() - 1].contains("turn interrupted")
+                let frames = session.replay("${dir}/log.jsonl")?
+                assert frames[frames.len() - 1].item_type == "assistant"
+            } catch { e => { src.cancel(); fail e } }
+        }
+    }
+}
