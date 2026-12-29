@@ -55,14 +55,6 @@ fn parse_mode(args: [str], effort: str) -> Args fails { BadArgs } {
     // T-16: 无参进 VT 交互（非 TTY 由入口拒进，报 usage）
     if args.len() == 0u64 { return Args { mode: "vt", effort: effort.clone() } }
     let first = args[0]
-    // T-16: --tui 指 VT 纯终端（全屏方案已删除）
-    if first == "--tui" {
-        if args.len() == 1u64 { return Args { mode: "vt", effort: effort.clone() } }
-        if args.len() == 3u64 && args[1] == "--resume" {
-            return Args { mode: "vt", id: args[2].clone(), effort: effort.clone() }
-        }
-        fail BadArgs { why: "--tui takes no message; use --tui [--resume <id>] [--effort <level>]" }
-    }
     if first == "--list" {
         return Args { mode: "list", effort: effort.clone() }
     }

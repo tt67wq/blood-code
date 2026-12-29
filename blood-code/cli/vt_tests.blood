@@ -9,21 +9,17 @@ test "vt wiring: parse_args empty argv enters vt" {
     assert a.mode == "vt" && a.id == ""
     let r = parse_args(["--resume", "abc123"])?
     assert r.mode == "vt" && r.id == "abc123"
-    let t = parse_args(["--tui"])?
-    assert t.mode == "vt"
-    let tr = parse_args(["--tui", "--resume", "abc123"])?
-    assert tr.mode == "vt" && tr.id == "abc123"
     // 既有形态原样
     assert parse_args(["--list"])? .mode == "list"
     let ask = parse_args(["一句话"])?
     assert ask.mode == "ask" && ask.message == "一句话"
     let res = parse_args(["--resume", "abc", "一句话"])?
     assert res.mode == "resume" && res.id == "abc" && res.message == "一句话"
-    // --tui 不许带一句话
-    let bad = try { let _ = parse_args(["--tui", "extra"])?
+    // --tui 别名已删：按 unknown flag 拒绝
+    let bad_tui = try { let _ = parse_args(["--tui"])?
         ""
     } catch { BadArgs { why } => why }
-    assert !bad.is_empty()
+    assert bad_tui.contains("unknown flag: --tui")
     let bad2 = try { let _ = parse_args(["--resume"])?
         ""
     } catch { BadArgs { why } => why }
@@ -264,9 +260,9 @@ test "vt wiring: parse_args accepts --effort in ask/resume/vt modes" {
     assert a.mode == "ask" && a.message == "一句话" && a.effort == "high"
     let b = parse_args(["--effort", "high", "--resume", "abc", "一句话"])?
     assert b.mode == "resume" && b.id == "abc" && b.message == "一句话" && b.effort == "high"
-    let c = parse_args(["--tui", "--effort", "xhigh"])?
+    let c = parse_args(["--effort", "xhigh"])?
     assert c.mode == "vt" && c.effort == "xhigh"
-    let d = parse_args(["--tui", "--resume", "abc", "--effort", "high"])?
+    let d = parse_args(["--resume", "abc", "--effort", "high"])?
     assert d.mode == "vt" && d.id == "abc" && d.effort == "high"
     let f = parse_args(["--resume", "abc", "--effort", "high"])?
     assert f.mode == "vt" && f.id == "abc" && f.effort == "high"
