@@ -4427,8 +4427,8 @@ test "vt t106 resume: /resume redraws recent conversation after resumed line" {
             let td = std.r#test.TempDir.with_prefix("t106a")?
             defer td.close()?
             let home = td.join("home")?
-            let _ = t49_make_session(home.clone(), "t106-old", "/work/dir", "旧问题甲", "旧答复甲")?
-            let cur_dir = t49_make_session(home.clone(), "t106-cur", "/work/dir", "当前问题", "当前答复")?
+            let _ = t49_make_session(home, "t106-old", "/work/dir", "旧问题甲", "旧答复甲")?
+            let cur_dir = t49_make_session(home, "t106-cur", "/work/dir", "当前问题", "当前答复")?
             let cur_log = session.Log.open_existing(cur_dir)?
             let settings = config.Settings { provider: "magpie", base_url: "http://127.0.0.1:1/v1", model: "fake-model" }
             let t = Turn { msg: "", settings: settings, home: home.clone(), id: "t106-cur", dir: cur_dir, log: cur_log }
@@ -4459,8 +4459,8 @@ test "vt t106 resume: >20 visible messages show hint line and last 20 with full 
             let td = std.r#test.TempDir.with_prefix("t106b")?
             defer td.close()?
             let home = td.join("home")?
-            let _ = t106_make_turns(home.clone(), "t106-old", "/work/dir", 12u64)?
-            let cur_dir = t49_make_session(home.clone(), "t106-cur", "/work/dir", "当前问题", "当前答复")?
+            let _ = t106_make_turns(home, "t106-old", "/work/dir", 12u64)?
+            let cur_dir = t49_make_session(home, "t106-cur", "/work/dir", "当前问题", "当前答复")?
             let cur_log = session.Log.open_existing(cur_dir)?
             let settings = config.Settings { provider: "magpie", base_url: "http://127.0.0.1:1/v1", model: "fake-model" }
             let t = Turn { msg: "", settings: settings, home: home.clone(), id: "t106-cur", dir: cur_dir, log: cur_log }
@@ -4510,8 +4510,8 @@ test "vt t106 resume: empty history redraws only the resumed line" {
             let td = std.r#test.TempDir.with_prefix("t106c")?
             defer td.close()?
             let home = td.join("home")?
-            let _ = t106_make_turns(home.clone(), "t106-empty", "/work/dir", 0u64)?
-            let cur_dir = t49_make_session(home.clone(), "t106-cur", "/work/dir", "当前问题", "当前答复")?
+            let _ = t106_make_turns(home, "t106-empty", "/work/dir", 0u64)?
+            let cur_dir = t49_make_session(home, "t106-cur", "/work/dir", "当前问题", "当前答复")?
             let cur_log = session.Log.open_existing(cur_dir)?
             let settings = config.Settings { provider: "magpie", base_url: "http://127.0.0.1:1/v1", model: "fake-model" }
             let t = Turn { msg: "", settings: settings, home: home.clone(), id: "t106-cur", dir: cur_dir, log: cur_log }
