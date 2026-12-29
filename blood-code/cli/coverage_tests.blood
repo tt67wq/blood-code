@@ -1,0 +1,172 @@
+namespace cli
+
+test "coverage: identical answers across a real cut keep the entire tail on resume" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sim.SimClockStore(), std.sim.SimClock } {
+        for answer in ["NO", "OK"] {
+            let dir = resume_dir("/home", answer)
+            let log = open_log("/home", answer, "/repo")?
+            log.append_user(1, "first")?
+            log.append_assistant(1, std.text.repeat("a", 100000))?
+            log.append_user(2, "next task")?
+            log.append_assistant(2, "OK")?
+            // 保留窗口正好放下最后三条，切点前后回答可能同文。
+            log.append_user(3, std.text.repeat("b", 79996))?
+            log.append_assistant(3, answer)?
+            log.append_user(4, "go")?
+            let path = "${dir}/log.jsonl"
+            let frames = session.replay(path)?
+            let messages = history_from(dir, frames.view_of())
+            messages.insert(0, gateway.ChatMessage { role: "system", content: "sys" })?
+            assert compactor.should_compact(messages.view_of(), 50000)
+            let plan = compactor.plan(messages.view_of(), 50000)
+            assert plan.keep_from == 5 && plan.summarize_through == 5
+            let covers = covered_seq(frames.view_of(), messages.view_of(), plan.summarize_through)
+            assert covers == 5
+            let live = compact_messages(messages.view_of(), plan, "summary")
+            log.append_checkpoint(covers, "summary")?
+            let restored = history(path)?
+            assert restored.len() == 5 && live.len() == 6
+            for i in 0..restored.len() {
+                assert restored[i].role == live[i + 1].role
+                assert restored[i].content == live[i + 1].content
+            }
+        }
+    }
+}
+
+test "coverage: repeated users after an in-memory reset align from the log end" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sim.SimClockStore(), std.sim.SimClock } {
+        let log = open_log("/home", "reset", "/repo")?
+        log.append_user(1, "q")?
+        let messages = base_messages()
+        reset_messages(mut messages)
+        for turn in 2..5 {
+            log.append_user(turn, "q")?
+            log.append_title("q")?
+            messages.push(gateway.ChatMessage { role: "user", content: "q" })
+        }
+        let frames = session.replay("${resume_dir("/home", "reset")}/log.jsonl")?
+        // 首问仍在摘要之前，三次同文提问的来源依次是 3、5、7；标题不占消息位置。
+        assert covered_seq(frames.view_of(), messages.view_of(), 2) == 3
+        assert covered_seq(frames.view_of(), messages.view_of(), 3) == 5
+        assert covered_seq(frames.view_of(), messages.view_of(), 4) == 7
+    }
+}
+
+test "coverage: a memory-only answer cannot borrow a matching frame from before reset" {
+    let frames = [
+        session.Frame { kind: "item", seq: 2, turn: 1, item_type: "user", text: "old" },
+        session.Frame { kind: "item", seq: 3, turn: 1, item_type: "assistant", text: "OK" },
+        session.Frame { kind: "item", seq: 4, turn: 2, item_type: "user", text: "q" },
+    ]
+    let messages = base_messages()
+    messages.push(gateway.ChatMessage { role: "assistant", content: "OK" })
+    assert covered_seq(frames[..], messages.view_of(), messages.len()) == 0
+}
+
+test "coverage: a prior summary covers its own seq range even when written after the tail" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sim.SimClockStore(), std.sim.SimClock } {
+        let log = open_log("/home", "prior", "/repo")?
+        log.append_user(1, "first")?
+        log.append_assistant(1, "OK")?
+        log.append_user(2, compactor.summary_message("old").content)?
+        log.append_assistant(2, "OK")?
+        log.append_checkpoint(3, "old")?
+        log.append_user(3, "first")?
+        let frames = session.replay("${resume_dir("/home", "prior")}/log.jsonl")?
+        let floor = session.history_cut(frames.view_of()).covers
+        let messages = history_from("", frames.view_of())
+        messages.insert(0, gateway.ChatMessage { role: "system", content: "sys" })?
+        // 合成的旧摘要与尾段真实 user 同文。checkpoint 的物理前一帧 (5) 也在尾段。
+        assert covered_seq(frames.view_of(), messages.view_of(), 3, floor) == 3
+        assert covered_seq(frames.view_of(), messages.view_of(), 4, floor) == 4
+        assert covered_seq(frames.view_of(), messages.view_of(), 5, floor) == 5
+    }
+}
+
+test "coverage: repeated tool groups stay whole on either side of the cut" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sim.SimClockStore(), std.sim.SimClock } {
+        let log = open_log("/home", "tools", "/repo")?
+        log.append_user(1, "q")?
+        for _ in 0..2 {
+            log.append_assistant_tools(1, "[{\"id\":\"a\"},{\"id\":\"b\"}]")?
+            log.append_tool_result(1, "a", "OK")?
+            log.append_tool_result(1, "b", "OK")?
+        }
+        let frames = session.replay("${resume_dir("/home", "tools")}/log.jsonl")?
+        let messages = history_from("", frames.view_of())
+        messages.insert(0, gateway.ChatMessage { role: "system", content: "sys" })?
+        // 即使传入工具组中间的边界，也只能退回整组之前。
+        assert covered_seq(frames.view_of(), messages.view_of(), 3) == 2
+        assert covered_seq(frames.view_of(), messages.view_of(), 4) == 2
+        assert covered_seq(frames.view_of(), messages.view_of(), 5) == 5
+        assert covered_seq(frames.view_of(), messages.view_of(), 8) == 8
+    }
+}
+
+test "coverage: reset is local until a successful checkpoint and survives the next compaction" {
+    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, http.LiteralLookup, std.tasks.PoolTasks } {
+        let t = slash_turn_for(resume_dir("/home", "old"), "old", "fake-model")?
+        t.log.append_user(1, "old first")?
+        t.log.append_assistant(1, "OK")?
+        t.log.append_checkpoint(3, "old summary")?
+        let path = "${t.dir}/log.jsonl"
+        let before = std.sys.Fs.read_text(path)?
+        assert !before.contains("reset_through_seq")
+        let messages = slash_messages()
+        for m in history(path)?.view_of() { messages.push(m.clone()) }
+        let ctx = VtContext {}
+        let _ = dispatch_slash(slash_req("/reset"), mut t, mut messages, 200, mut ctx)?
+        assert std.sys.Fs.read_text(path)? == before && messages.len() == 1
+        assert history(path)?[0].content == "old first" && t.reset_seq == 4
+
+        t.log.append_user(2, "new first")?
+        t.log.append_assistant(2, "OK")?
+        t.log.append_user(3, "tail")?
+        messages.push(gateway.ChatMessage { role: "user", content: "new first" })
+        messages.push(gateway.ChatMessage { role: "assistant", content: "OK" })
+        messages.push(gateway.ChatMessage { role: "user", content: "tail" })
+        let frames = session.replay(path)?
+        let (covers, scope) = checkpoint_range(frames.view_of(), messages.view_of(), 3, t.reset_seq)
+        assert covers == 6 && scope.reset_through_seq == 4
+        t.log.append_checkpoint(covers, "current", scope)?
+        let reopened = slash_messages()
+        for m in history(path)?.view_of() { reopened.push(m.clone()) }
+        assert reopened.len() == 4 && reopened[1].content == "new first" && reopened[3].content == "tail"
+        let next = session.replay(path)?
+        let (end, inherited) = checkpoint_range(next.view_of(), reopened.view_of(), 4, 0)
+        assert end == 7 && inherited.reset_through_seq == 4
+        t.log.append_checkpoint(end, "later", inherited)?
+        let saved = history(path)?
+        assert saved.len() == 2 && saved[0].content == "new first"
+        assert saved[1].content == compactor.summary_message("later").content
+    }
+}
+
+test "vt reset compact: identical user text in an uncompacted log belongs to the active session" {
+    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, http.LiteralLookup, std.tasks.PoolTasks } {
+        std.sim.EnvCtrl.set("PWD", "/ws")
+        let t = slash_turn_for(resume_dir("/home", "old"), "old", "fake-model")?
+        t.log.append_user(1, "repeat")?
+        t.log.append_assistant(1, "reply")?
+        let messages = slash_messages()
+        let ctx = VtContext {}
+        let _ = dispatch_slash(slash_req("/reset"), mut t, mut messages, 200, mut ctx)?
+        t.log.append_user(2, "repeat")?
+        messages.push(gateway.ChatMessage { role: "user", content: "repeat" })
+        let frames = session.replay("${t.dir}/log.jsonl")?
+        assert covered_seq(frames.view_of(), messages.view_of(), 2, t.reset_seq) == 4
+
+        // 旧日志可能已经写过 covers=0 的摘要。切回时仍按原覆盖范围重放。
+        t.log.append_checkpoint(0, "legacy")?
+        let _ = dispatch_slash(slash_req("/new"), mut t, mut messages, 200, mut ctx)?
+        assert t.id != "old" && t.reset_seq == 0
+        let _ = dispatch_slash(slash_req("/reset"), mut t, mut messages, 200, mut ctx)?
+        let _ = dispatch_slash(slash_req("/resume old"), mut t, mut messages, 200, mut ctx)?
+        assert t.id == "old" && messages.len() == 5 && t.reset_seq == 0
+        assert messages[1].content == compactor.summary_message("legacy").content
+        let legacy = session.replay("${t.dir}/log.jsonl")?
+        assert covered_seq(legacy.view_of(), messages.view_of(), 2, t.reset_seq) == 0
+        assert covered_seq(legacy.view_of(), messages.view_of(), 3, t.reset_seq) == 2
+    }
+}

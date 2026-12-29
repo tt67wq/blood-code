@@ -1,0 +1,47 @@
+namespace session
+
+test "history cut: coverage is a sequence number, independent of checkpoint position and frame index" {
+    let frames = [
+        Frame { kind: "session_created", seq: 1, turn: 0, item_type: "", text: "" },
+        Frame { kind: "item", seq: 4, turn: 1, item_type: "user", text: "old" },
+        Frame { kind: "item", seq: 6, turn: 0, item_type: "context_checkpoint", text: "", covers_through_seq: 4, summary: "old" },
+        Frame { kind: "item", seq: 7, turn: 2, item_type: "user", text: "" },
+        Frame { kind: "item", seq: 8, turn: 2, item_type: "user", text: "pin" },
+        Frame { kind: "item", seq: 9, turn: 2, item_type: "assistant", text: "tail" },
+        Frame { kind: "item", seq: 10, turn: 0, item_type: "context_checkpoint", text: "", covers_through_seq: 8, reset_through_seq: 6, summary: "latest" },
+    ]
+    let cut = history_cut(frames[..])
+    assert cut.checkpoint_at == .Some(6) && cut.first_user_at == .Some(4)
+    assert cut.covers == 8 && cut.reset_through_seq == 6
+    for i in 0..frames.len() { assert cut.in_tail(frames[i]) == (i == 5) }
+}
+
+test "history cut: no checkpoint and a checkpoint with zero coverage keep the entire tail" {
+    let frames = [
+        Frame { kind: "item", seq: 1, turn: 1, item_type: "user", text: "first" },
+        Frame { kind: "item", seq: 2, turn: 0, item_type: "context_checkpoint", text: "", summary: "old" },
+    ]
+    let plain = history_cut(frames[0..1])
+    assert plain.checkpoint_at is .None && plain.first_user_at is .None
+    assert plain.in_tail(frames[0])
+    let copied = history_cut(frames[..])
+    assert copied.first_user_at is .None && copied.in_tail(frames[0])
+    assert !copied.in_tail(frames[1])
+}
+
+test "history cut: ordinary checkpoints keep the v2 layout and optional coordinates round-trip" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sim.SimClockStore(), std.sim.SimClock } {
+        std.sys.Fs.make_dir_all("/s")?
+        let log = Log.create("/s", "s", "/work")?
+        log.append_user(1, "old")?
+        log.append_checkpoint(2, "legacy")?
+        assert !std.sys.Fs.read_text("/s/log.jsonl")?.contains("reset_through_seq")
+        log.append_user(4, "pin")?
+        log.append_checkpoint(4, "new", CheckpointScope { turn: 4, reset_through_seq: 3 })?
+        let frames = replay("/s/log.jsonl")?
+        let cut = history_cut(frames.view_of())
+        assert cut.first_user_at == .Some(3) && cut.covers == 4
+        assert frames[2].turn == 0 && frames[2].reset_through_seq == 0
+        assert frames[4].turn == 4 && frames[4].reset_through_seq == 3
+    }
+}

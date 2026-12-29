@@ -1,0 +1,56 @@
+namespace session
+
+fn last_title_at(frames: [Frame]) -> u64 {
+    loop (i: u64 = frames.len()) {
+        if i == 0 { break frames.len() }
+        i -= 1
+        let f = frames[i]
+        if f.kind == "item" && f.item_type == "title" && !f.text.is_empty() { break i }
+        continue(i)
+    }
+}
+
+/// Frame indices and sequence boundaries for rebuilding a conversation. The checkpoint can be written
+/// after part of its own tail, so only its coverage determines that tail.
+@derive(Copy)
+pub struct HistoryCut {
+    pub checkpoint_at: Option<u64> = .None,
+    pub first_user_at: Option<u64> = .None,
+    pub covers: u64 = 0,
+    pub reset_through_seq: u64 = 0,
+}
+
+pub fn history_cut(frames: [Frame]) -> HistoryCut {
+    let cut = HistoryCut {}
+    for i in 0..frames.len() {
+        let f = frames[i]
+        if f.kind == "item" && f.item_type == "context_checkpoint" {
+            cut.checkpoint_at = .Some(i)
+            cut.covers = f.covers_through_seq
+            cut.reset_through_seq = std.num.min(f.reset_through_seq, cut.covers)
+        }
+    }
+    if cut.checkpoint_at is .None { return cut }
+    for i in 0..frames.len() {
+        let f = frames[i]
+        if f.seq > cut.covers { break }
+        if f.seq <= cut.reset_through_seq { continue }
+        if f.kind == "item" && f.item_type == "user" && !f.text.is_empty() {
+            cut.first_user_at = .Some(i)
+            break
+        }
+    }
+    return cut
+}
+
+pub fn HistoryCut.in_tail(cut: HistoryCut, f: view Frame) -> bool {
+    return f.kind == "item" && f.item_type != "context_checkpoint" && (cut.checkpoint_at is .None || f.seq > cut.covers)
+}
+
+/// Optional coordinates when a checkpoint starts a new context or a copied log.
+/// Neither the turn number nor a frame's position is a substitute for its seq.
+@derive(Copy)
+pub struct CheckpointScope {
+    pub turn: u64 = 0,
+    pub reset_through_seq: u64 = 0,
+}

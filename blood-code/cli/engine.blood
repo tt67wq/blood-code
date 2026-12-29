@@ -372,8 +372,10 @@ fn maybe_compact(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, settings: 
     if !force && !compactor.should_compact(messages.view_of(), budget) { return CompactOutcome { compacted: false, summary_failed: false } }
     let p = compactor.plan(messages.view_of(), budget)
     if p.summarize_through <= 1u64 { return CompactOutcome { compacted: false, summary_failed: false } }
+    // 压缩升级 A：首条 user 固定保留（不压进摘要），prefix 从其后开始。
+    let summarize_from = compactor.summarize_start(messages.view_of(), p)
     let prefix = Vec.new<gateway.ChatMessage>()
-    for i in 1..p.summarize_through {
+    for i in summarize_from..p.summarize_through {
         let m = messages[i]
         prefix.push(gateway.ChatMessage { role: m.role.clone(), content: m.content.clone(), tool_calls_json: m.tool_calls_json.clone(), tool_call_id: m.tool_call_id.clone() })
     }
@@ -417,13 +419,14 @@ fn maybe_compact(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, settings: 
         },
         e => fail e,
     }
-    let covers = covered_seq(frames.view_of(), messages.view_of(), p.summarize_through, t.reset_seq)
+    let (covers, scope) = checkpoint_range(frames.view_of(), messages.view_of(), p.summarize_through, t.reset_seq)
+    // Publish before replacing the live prefix. A failed append leaves the old window intact.
+    t.log.append_checkpoint(covers, summary, scope)?
     let compacted = compact_messages(messages.view_of(), p, summary)
     messages.clear()
     for m in compacted.view_of() {
         messages.push(gateway.ChatMessage { role: m.role.clone(), content: m.content.clone(), tool_calls_json: m.tool_calls_json.clone(), tool_call_id: m.tool_call_id.clone() })
     }
-    t.log.append_checkpoint(covers, summary)?
     on_event(.Compacted { summary: summary })
     return CompactOutcome { compacted: true, summary_failed: false }
 }
@@ -437,111 +440,64 @@ pub fn compact_now(settings: config.Settings, mut t: Turn, mut messages: Vec<gat
     return maybe_compact(mut t, mut messages, settings, budget, on_event, true)?
 }
 
-/// 被摘要前缀 messages[1..through) 末条消息对应的落盘帧 seq（T-14 covers 保真）。
-/// 消息列与落盘帧顺序一致：按 role/content/tool_call_id 贪心配对（system 无帧跳过；
-/// checkpoint 顶替的 summary 消息映射到该 checkpoint 自己的 covers_through_seq，
-/// 即上一次摘要已覆盖的范围）。配对提前耗尽时退回已匹配的最后一帧；
-/// 一帧都没配上只跳过 /reset 已丢弃的上下文（未重置时为 0）。
-/// 最后向前收紧：covers 不许停在 assistant(tool_calls) 帧上（其后 tool_result
-/// 不在摘要里）——回退到工具轮开始之前，孤儿工具轮不许出现在 resume 重建里。
-fn covered_seq(frames: [session.Frame], messages: [gateway.ChatMessage], through: u64, reset_seq: u64 = 0) -> u64 {
-    // 消息列与帧列的对齐规则（history_from 重建 + 本轮追加）：
-    // - 最新 checkpoint 的 summary 顶替 messages[1]，对齐从它覆盖的序号之后开始；
-    // - 更早 checkpoint 的 summary 顶替消息映射到该 cp 自己的 covers_through_seq；
-    // - 其余消息与帧按 role/content/tool_call_id 顺序配对；角色不同可跳过，
-    //   同角色内容不同即失配（宁可少盖也不吞未摘要的帧）。
-    // covers = 已配对前缀里最后一个安全帧的 seq（带 tool_calls 的 assistant 帧
-    // 不安全：它的 tool_result 不在摘要里，不许劈开工具轮）。
-    // /reset 前的消息和 checkpoint 都不再参与本次配对，即使内容相同。
-    let fi = 0u64
-    while reset_seq > 0 && fi < frames.len() && frames[fi].seq <= reset_seq { fi += 1u64 }
-    let cp_at = frames.len()
-    for i in fi..frames.len() {
-        let f = frames[i]
-        if f.kind == "item" && f.item_type == "context_checkpoint" { cp_at = i }
-    }
-    let start_mi = 1u64
-    let best = reset_seq
-    if cp_at < frames.len() && messages.len() > 1u64 {
-        let cp = frames[cp_at]
-        let m1 = messages[1]
-        if m1.role == "user" && m1.content == compactor.summary_message(cp.summary).content {
-            best = std.num.max(best, cp.covers_through_seq)
-            // covers 与 cp 帧之间可能还有未覆盖的尾巴帧（seq > covers），必须回放对齐
-            while fi < frames.len() && frames[fi].seq <= best { fi += 1u64 }
-            start_mi = 2u64
-        }
-    }
-    for mi in start_mi..through {
-        if mi >= messages.len() { break }
-        let m = messages[mi]
-        if m.role == "system" { continue }
-        let found = false
-        loop {
-            if fi >= frames.len() { break }
-            let f = frames[fi]
-            if f.kind == "item" && f.item_type == "context_checkpoint" {
-                if m.role == "user" && m.content == compactor.summary_message(f.summary).content {
-                    // 旧 cp 的 summary 顶替消息：映射到它声明的覆盖范围
-                    if f.covers_through_seq > best { best = f.covers_through_seq }
-                    fi += 1u64
-                    found = true
-                    break
-                }
-                fi += 1u64
-                continue
-            }
-            if f.kind != "item" {
-                fi += 1u64
-                continue
-            }
-            let role_ok = (m.role == "user" && f.item_type == "user") ||
-                (m.role == "assistant" && f.item_type == "assistant") ||
-                (m.role == "tool" && f.item_type == "tool_result")
-            if !role_ok {
-                // 更早的未配对历史帧（如旧 checkpoint 的尾巴）：跳过继续找
-                fi += 1u64
-                continue
-            }
-            let text_ok = if m.role == "tool" {
-                f.tool_call_id == m.tool_call_id && f.text == m.content
-            } else if m.role == "assistant" {
-                f.text == m.content && f.tool_calls_json == m.tool_calls_json
-            } else {
-                f.text == m.content
-            }
-            if !text_ok { break }
-            if covers_ok(frames, fi) && f.seq > best { best = f.seq }
-            fi += 1u64
-            found = true
+fn checkpoint_range(frames: [session.Frame], messages: [gateway.ChatMessage], through: u64, reset_seq: u64) -> (u64, session.CheckpointScope) {
+    let cut = session.history_cut(frames)
+    let reset = std.num.max(reset_seq, cut.reset_through_seq)
+    let floor = std.num.max(reset, cut.covers)
+    return (covered_seq(frames, messages, through, floor), session.CheckpointScope { reset_through_seq: reset })
+}
+
+/// 从末尾逐条对齐消息与来源帧。先消耗整个保留段，再取摘要前缀的末帧。
+/// /reset 只清内存，日志可能多出旧前缀；同文帧按位置区分，不能跨过保留段找锚。
+fn covered_seq(frames: [session.Frame], messages: [gateway.ChatMessage], through: u64, floor: u64 = 0) -> u64 {
+    if through == 0 || through > messages.len() { return floor }
+    let before = frames.len()
+    let i = messages.len()
+    while i > 0 {
+        i -= 1
+        let .Some(at) = previous_chat_frame(frames, before, floor) else { break }
+        let f = frames[at]
+        if !matches_message(f, messages[i]) {
+            // ISSUE-4：尾端可能还有一条未落盘的 pending user，不占用来源帧。
+            if i >= through && i + 1 == messages.len() && messages[i].role == "user" { continue }
             break
         }
-        if !found { break }
+        before = at
+        if i >= through { continue }
+        // 防御不完整的工具组切点：调用帧和非末条结果都不能作为覆盖终点。
+        if !f.tool_calls_json.is_empty() || (i + 1 < messages.len() && messages[i + 1].role == "tool") { continue }
+        return f.seq
     }
-    return best
+    // 固定首问和旧摘要可能没有新的来源帧。无法对齐时也只沿用已知覆盖范围。
+    return floor
 }
 
-/// frames[at] 之前（不含 at）最后一个可安全作为 covers 终点的帧的 seq。
-/// 带 tool_calls 的 assistant 帧不安全（工具轮会被劈开）；checkpoint 帧取它自己的
-/// covers_through_seq（其覆盖范围已由上一次摘要保证）；session_created 等非 item 帧给 0。
-fn safe_cover_before(frames: [session.Frame], at: u64) -> u64 {
-    loop (i: u64 = at) {
-        if i == 0u64 { break 0 }
-        i -= 1u64
+/// 只消费 history_from 会回放的原始消息，略过标题、checkpoint 和未知帧。
+fn previous_chat_frame(frames: [session.Frame], before: u64, floor: u64) -> Option<u64> {
+    let i = before
+    while i > 0 {
+        i -= 1
         let f = frames[i]
-        if f.kind != "item" { break 0 }
-        if f.item_type == "context_checkpoint" { break f.covers_through_seq }
-        if covers_ok(frames, i) { break f.seq }
-        continue(i)
+        if f.seq <= floor { break }
+        if f.kind == "item" && (f.item_type == "user" || f.item_type == "assistant" || f.item_type == "tool_result") {
+            return .Some(i)
+        }
     }
+    return .None
 }
 
-/// frames[at] 作为 covers 终点是否安全：不能是带 tool_calls 的 assistant 帧
-///（它的 tool_result 还在后面，摘要没盖到）。
-fn covers_ok(frames: [session.Frame], at: u64) -> bool {
-    if at >= frames.len() { return false }
-    let f = frames[at]
-    return !(f.kind == "item" && f.item_type == "assistant" && !f.tool_calls_json.is_empty())
+fn matches_message(f: view session.Frame, m: view gateway.ChatMessage) -> bool {
+    if f.item_type == m.role || (m.role == "tool" && f.item_type == "tool_result") {
+        let text_ok = if m.role == "tool" {
+            f.tool_call_id == m.tool_call_id && f.text == m.content
+        } else if m.role == "assistant" {
+            f.text == m.content && f.tool_calls_json == m.tool_calls_json
+        } else {
+            f.text == m.content
+        }
+        return text_ok
+    }
+    return false
 }
 
 /// Execute one codemode tool_call: parse the script, run the sandbox with the
