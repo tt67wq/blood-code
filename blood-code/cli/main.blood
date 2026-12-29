@@ -240,6 +240,11 @@ pub fn compact_messages_blocks(messages: [gateway.ChatMessage], p: compactor.Pla
     return out
 }
 
+/// T-87: block message header with stable id and covered seq range.
+pub fn block_message(b: session.SummaryBlock) -> gateway.ChatMessage {
+    return compactor.summary_message(b.summary)
+}
+
 /// Best-effort git branch for the turn context ("" outside a repo).
 fn git_branch() -> str needs { std.sys.Process, std.sys.Clock, std.sys.Fs } {
     let out = try { std.sys.Process.run(std.sys.command("git branch --show-current"))? } catch {

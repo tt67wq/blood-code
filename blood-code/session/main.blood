@@ -20,6 +20,7 @@ pub fn seal(payload: str) -> str {
 
 @derive(std.Eq, std.Show)
 pub struct SummaryBlock {
+    pub id: u64 = 0,
     pub from_seq: u64,
     pub to_seq: u64,
     pub level: u64 = 0,

@@ -78,7 +78,7 @@ test "slash classify_action help returns the help lines" {
         return
     }
     let want = cli.help_lines()
-    assert want.len() == 16
+    assert want.len() == 17
     assert lines.len() == want.len()
     for i in 0..lines.len() {
         assert lines[i] == want[i]
@@ -119,7 +119,7 @@ test "slash classify_action unknown command yields one guidance line" {
 
 test "slash help_lines lists fx commands in fx order with padded columns" {
     let lines = cli.help_lines()
-    let cmds = ["/help", "/clear", "/new", "/reset", "/resume [number|id]", "/status", "/context", "/effort [level]", "/skills", "/copy", "/paste", "/image <path>", "/compact", "/rename <title>", "/editor", "/quit"]
+    let cmds = ["/help", "/clear", "/new", "/reset", "/resume [number|id]", "/status", "/context", "/expand <block id|keyword>", "/effort [level]", "/skills", "/copy", "/paste", "/image <path>", "/compact", "/rename <title>", "/editor", "/quit"]
     let descs = [
         "show available slash commands",
         "start a fresh conversation while keeping managed processes",
@@ -128,6 +128,7 @@ test "slash help_lines lists fx commands in fx order with padded columns" {
         "resume a saved session",
         "show runtime configuration and the session ID",
         "show context usage or inspect summary sources with --source [keyword]",
+        "expand original frames from a summary block or keyword",
         "choose the reasoning effort for the current model",
         "list available skills",
         "copy the last assistant response",
@@ -142,9 +143,10 @@ test "slash help_lines lists fx commands in fx order with padded columns" {
     for i in 0..lines.len() {
         let line = lines[i]
         assert line.starts_with(cmds[i])
-        // "<cmd padded>  <description>"：命令列宽 19 + 两空格 = 描述从第 21 字符起
-        assert line.len() == 21 + descs[i].len()
-        assert line[21..].clone() == descs[i]
+        // 列宽 19 不够长的命令不挤占其它行：长命令后直接两空格接描述
+        let desc_at = if cmds[i].len() > 19u64 { cmds[i].len() + 2u64 } else { 21u64 }
+        assert line.len() == desc_at + descs[i].len()
+        assert line[desc_at..].clone() == descs[i]
     }
 }
 
@@ -206,8 +208,18 @@ test "slash complete_command cycles matches and reports count" {
     // 轮换一圈回到起点
     assert cli.complete_command("/c", 0) == seen[0]
     assert cli.complete_command("/c", n) == seen[0]
-    // "/e" 命中 effort/editor/exit
-    assert cli.complete_count("/e") == 3
+    // "/e" 命中 effort/editor/exit/expand
+    assert cli.complete_count("/e") == 4
+    let seen_e = Vec.new<str>()
+    for i in 0..4u64 {
+        let c = cli.complete_command("/e", i)
+        assert c.starts_with("/e")
+        seen_e.push(c.clone())
+    }
+    assert seen_e.contains("/effort ")
+    assert seen_e.contains("/editor")
+    assert seen_e.contains("/exit")
+    assert seen_e.contains("/expand ")
     assert seen.len() == 4
 }
 
@@ -476,4 +488,32 @@ test "slash t52: editor is completable without trailing space" {
     // 唯一前缀 /ed → /editor（无参不带尾空格）
     assert cli.complete_count("/ed") == 1
     assert cli.complete_command("/ed", 0) == "/editor"
+}
+
+test "slash t87: expand classifies to Output, appears after context, completes with args" {
+    let action = cli.classify_action(cli.Slash { name: "expand", payload: "b1" })
+    let .Output { lines } = action else {
+        assert false
+        return
+    }
+    assert lines.len() == 0
+    let help = cli.help_lines()
+    assert help.len() == 17
+    let context_at = 999u64
+    for i in 0..help.len() {
+        if help[i].starts_with("/context") { context_at = i }
+    }
+    assert context_at == 6u64
+    assert help[context_at + 1].starts_with("/expand <block id|keyword>")
+    let found = false
+    for (cmd, has_args) in cli.completable_commands().view_of() {
+        if cmd == "expand" {
+            found = true
+            assert has_args
+        }
+    }
+    assert found
+    assert cli.complete_count("/exp") == 1
+    assert cli.complete_command("/exp", 0) == "/expand "
+    assert cli.complete_command("/expa", 0) == "/expand "
 }

@@ -69,7 +69,7 @@ test "coverage: a prior summary covers its own seq range even when written after
         let log = open_log("/home", "prior", "/repo")?
         log.append_user(1, "first")?
         log.append_assistant(1, "OK")?
-        log.append_user(2, compactor.summary_message("old").content)?
+        log.append_user(2, block_message(session.SummaryBlock { id: 1, from_seq: 1, to_seq: 3, level: 0, summary: "old" }).content)?
         log.append_assistant(2, "OK")?
         log.append_checkpoint(3, "old")?
         log.append_user(3, "first")?
@@ -139,7 +139,7 @@ test "coverage: reset is local until a successful checkpoint and survives the ne
         t.log.append_checkpoint(end, "later", inherited)?
         let saved = history(path)?
         assert saved.len() == 2 && saved[0].content == "new first"
-        assert saved[1].content == compactor.summary_message("later").content
+        assert saved[1].content == block_message(session.SummaryBlock { id: 1, from_seq: 5, to_seq: 7, level: 0, summary: "later" }).content
     }
 }
 
@@ -164,7 +164,7 @@ test "vt reset compact: identical user text in an uncompacted log belongs to the
         let _ = dispatch_slash(slash_req("/reset"), mut t, mut messages, 200, mut ctx)?
         let _ = dispatch_slash(slash_req("/resume old"), mut t, mut messages, 200, mut ctx)?
         assert t.id == "old" && messages.len() == 5 && t.reset_seq == 0
-        assert messages[1].content == compactor.summary_message("legacy").content
+        assert messages[1].content == block_message(session.SummaryBlock { id: 1, from_seq: 1, to_seq: 0, level: 0, summary: "legacy" }).content
         let legacy = session.replay("${t.dir}/log.jsonl")?
         assert covered_seq(legacy.view_of(), messages.view_of(), 2, t.reset_seq) == 0
         assert covered_seq(legacy.view_of(), messages.view_of(), 3, t.reset_seq) == 2
@@ -182,15 +182,15 @@ test "t83 compact_messages_blocks: system/pin/blocks/tail order and tail fields 
     ]
     let plan = compactor.Plan { keep_from: 4, summarize_through: 4 }
     let blocks = [
-        session.SummaryBlock { from_seq: 1, to_seq: 2, level: 0, summary: "one" },
-        session.SummaryBlock { from_seq: 3, to_seq: 4, level: 1, summary: "two" },
+        session.SummaryBlock { id: 1, from_seq: 1, to_seq: 2, level: 0, summary: "one" },
+        session.SummaryBlock { id: 2, from_seq: 3, to_seq: 4, level: 1, summary: "two" },
     ]
     let out = compact_messages_blocks(messages[..], plan, blocks[..])
     assert out.len() == 6
     assert out[0].role == "system" && out[0].content == "sys"
     assert out[1].role == "user" && out[1].content == "pin"
-    assert out[2].role == "user" && out[2].content == compactor.summary_message("one").content
-    assert out[3].role == "user" && out[3].content == compactor.summary_message("two").content
+    assert out[2].role == "user" && out[2].content == block_message(session.SummaryBlock { id: 1, from_seq: 1, to_seq: 2, level: 0, summary: "one" }).content
+    assert out[3].role == "user" && out[3].content == block_message(session.SummaryBlock { id: 2, from_seq: 3, to_seq: 4, level: 1, summary: "two" }).content
     assert out[4].role == "user" && out[4].content == "tail" && out[4].images.len() == 1 && out[4].images[0] == "a.png"
     assert out[5].role == "tool" && out[5].content == "result" && out[5].tool_call_id == "call_x"
 }

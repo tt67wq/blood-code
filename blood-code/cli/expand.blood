@@ -1,0 +1,16 @@
+namespace cli
+
+pub const EXPAND_MAX_BYTES: u64 = 6000
+pub const EXPAND_MAX_FRAMES: u64 = 4
+pub const EXPAND_MAX_PER_SESSION: u64 = 3
+
+/// T-87: /expand handler (stub).
+pub fn expand_command(payload: str, mut t: Turn, mut messages: Vec<gateway.ChatMessage>, mut out: SlashOutcome)
+    needs { std.sys.Fs, std.sys.Clock }
+    fails { std.sys.IoError }
+{
+    let _ = payload
+    let _ = t.turn
+    let _ = messages.len()
+    let _ = out.lines.len()
+}

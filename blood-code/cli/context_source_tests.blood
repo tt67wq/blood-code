@@ -16,7 +16,7 @@ test "context source: explicit flag reads the active checkpoint locally and rese
         assert result.lines.len() == 2
         assert result.lines[0].text == "checkpoint seq 5 / covered seq 1..4\n"
         assert result.lines[1].text == "seq 4 user: two words\n"
-        assert messages.len() == 3 && messages[2].content == compactor.summary_message("current").content
+        assert messages.len() == 3 && messages[2].content == block_message(session.SummaryBlock { id: 1, from_seq: 1, to_seq: 4, level: 0, summary: "current" }).content
         assert ctx.last_prompt_tokens == 90 && ctx.last_reply == "unchanged"
         assert t.log.seq_now() == 5 && std.sys.Fs.read_text(path)? == before
 
@@ -25,7 +25,7 @@ test "context source: explicit flag reads the active checkpoint locally and rese
         assert hidden.lines.len() == 1 && hidden.lines[0].text.contains("no active checkpoint")
         // Even repeating the same first question and summary text cannot revive a reset window.
         messages.push(gateway.ChatMessage { role: "user", content: "pin" })
-        messages.push(compactor.summary_message("current"))
+        messages.push(block_message(session.SummaryBlock { id: 1, from_seq: 1, to_seq: 4, level: 0, summary: "current" }))
         let again = dispatch_slash(slash_req("/context --source"), mut t, mut messages, 200, mut ctx)?
         assert again.lines.len() == 1 && again.lines[0].text.contains("no active checkpoint")
         assert std.sys.Fs.read_text(path)? == before
@@ -54,7 +54,7 @@ test "context source: only covered original frames survive reset, pins, titles a
     ]
     let messages = slash_messages()
     messages.push(gateway.ChatMessage { role: "user", content: "repeat" })
-    messages.push(compactor.summary_message("latest"))
+    messages.push(block_message(session.SummaryBlock { id: 1, from_seq: 3, to_seq: 8, level: 0, summary: "latest" }))
     let lines = source_lines(frames[..], messages.view_of(), "", 2)
     assert lines.len() == 3
     assert lines[0] == "checkpoint seq 11 / covered seq 3..8"
@@ -62,8 +62,8 @@ test "context source: only covered original frames survive reset, pins, titles a
     assert lines[2] == "seq 5 assistant: answer"
     let miss = source_lines(frames[..], messages.view_of(), "old", 0)
     assert miss.len() == 2 && miss[1].contains("no matches")
-    messages[2] = compactor.summary_message("old")
-    messages.push(compactor.summary_message("latest"))
+    messages[2] = block_message(session.SummaryBlock { id: 1, from_seq: 3, to_seq: 8, level: 0, summary: "old" })
+    messages.push(block_message(session.SummaryBlock { id: 1, from_seq: 3, to_seq: 8, level: 0, summary: "latest" }))
     let stale = source_lines(frames[..], messages.view_of(), "", 0)
     assert stale.len() == 1 && stale[0].contains("no active checkpoint")
     frames[6].seq = 8
@@ -95,11 +95,12 @@ test "context source: slim copies with zero coverage or just the pin have no ori
         let messages = slash_messages()
         assert context_sources(t, messages.view_of(), "")[0].contains("no active checkpoint")
         t.log.append_checkpoint(0, "copy")?
-        messages.push(compactor.summary_message("copy"))
+        messages.push(block_message(session.SummaryBlock { id: 1, from_seq: 1, to_seq: 0, level: 0, summary: "copy" }))
         assert context_sources(t, messages.view_of(), "")[1].contains("no original")
         t.log.append_user(1, "pin")?
         t.log.append_checkpoint(3, "copy")?
         messages.insert(1, gateway.ChatMessage { role: "user", content: "pin" })?
+        messages[2] = block_message(session.SummaryBlock { id: 1, from_seq: 1, to_seq: 3, level: 0, summary: "copy" })
         assert context_sources(t, messages.view_of(), "pin")[1].contains("no original")
         t.log.append_checkpoint(9, "copy")?
         assert context_sources(t, messages.view_of(), "")[0].contains("invalid checkpoint")
@@ -117,7 +118,7 @@ test "context source: separate tool frames, visible late UTF-8 matches and bound
         t.log.append_checkpoint(5, "summary")?
         let messages = slash_messages()
         messages.push(gateway.ChatMessage { role: "user", content: "pin" })
-        messages.push(compactor.summary_message("summary"))
+        messages.push(block_message(session.SummaryBlock { id: 1, from_seq: 1, to_seq: 5, level: 0, summary: "summary" }))
         let hit = context_sources(t, messages.view_of(), "中文 目标")
         assert hit.len() == 2 && hit[1].starts_with("seq 5 tool_result (b): ...")
         assert hit[1].contains("中文 目标") && hit[1].ends_with("...")
@@ -127,6 +128,7 @@ test "context source: separate tool frames, visible late UTF-8 matches and bound
         assert lines[3].starts_with("seq 3 assistant tool_calls: ")
         for i in 0..12 { t.log.append_assistant(2, "hit ${i}")? }
         t.log.append_checkpoint(18, "summary")?
+        messages[2] = block_message(session.SummaryBlock { id: 1, from_seq: 1, to_seq: 18, level: 0, summary: "summary" })
         let many = context_sources(t, messages.view_of(), "hit")
         assert many.len() == 10 && many[1] == "seq 18 assistant: hit 11"
         assert many[9].contains("latest 8")
@@ -150,8 +152,8 @@ test "t83 context source: multi-block active summary exposes originals and rejec
         let frames = session.replay("/s/log.jsonl")?
         let messages = slash_messages()
         messages.push(gateway.ChatMessage { role: "user", content: "pin" })
-        messages.push(compactor.summary_message("block one"))
-        messages.push(compactor.summary_message("block two"))
+        messages.push(block_message(session.SummaryBlock { id: 1, from_seq: 1, to_seq: 3, level: 0, summary: "block one" }))
+        messages.push(block_message(session.SummaryBlock { id: 2, from_seq: 4, to_seq: 5, level: 1, summary: "block two" }))
         messages.push(gateway.ChatMessage { role: "user", content: "tail" })
         let lines = source_lines(frames.view_of(), messages.view_of(), "", t.reset_seq)
         assert lines.len() == 4
@@ -159,7 +161,7 @@ test "t83 context source: multi-block active summary exposes originals and rejec
         assert lines[1] == "seq 5 assistant: second answer"
         assert lines[2] == "seq 4 user: second question"
         assert lines[3] == "seq 3 assistant: first answer"
-        messages[2] = compactor.summary_message("changed")
+        messages[2] = block_message(session.SummaryBlock { id: 1, from_seq: 1, to_seq: 3, level: 0, summary: "changed" })
         let stale = source_lines(frames.view_of(), messages.view_of(), "", t.reset_seq)
         assert stale.len() == 1 && stale[0].contains("no active checkpoint")
     }

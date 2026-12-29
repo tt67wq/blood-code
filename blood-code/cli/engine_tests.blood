@@ -219,7 +219,7 @@ test "engine: compaction emits Compacted and writes checkpoint frame" {
                 // 压缩升级 A：首条 user 固定保留（messages[1] 是 base 的 "q"），摘要退到 messages[2]
                 assert out.messages[1].role == "user"
                 assert out.messages[1].content == "q"
-                assert out.messages[2].content == compactor.summary_message("要点：早期讨论了长内容").content
+                assert out.messages[2].content == block_message(session.SummaryBlock { id: 1, from_seq: 1, to_seq: 0, level: 0, summary: "要点：早期讨论了长内容" }).content
                 let frames = session.replay("${dir}/log.jsonl")?
                 // created + user + checkpoint + assistant final
                 assert frames.len() == 4
@@ -230,6 +230,7 @@ test "engine: compaction emits Compacted and writes checkpoint frame" {
                 assert frames[2].covers_through_seq == 0
                 assert frames[2].summary == "要点：早期讨论了长内容"
                 assert frames[2].blocks.len() == 1
+                assert frames[2].blocks[0].id == 1
                 assert frames[2].blocks[0].from_seq == 1
                 assert frames[2].blocks[0].to_seq == frames[2].covers_through_seq
                 assert frames[2].blocks[0].level == 0
@@ -256,7 +257,7 @@ test "engine: covered_seq never regresses below the previous checkpoint when mes
     let messages = Vec.new<gateway.ChatMessage>()
     messages.push(gateway.ChatMessage { role: "system", content: "sys" })
     messages.push(gateway.ChatMessage { role: "user", content: x1.clone() })
-    messages.push(gateway.ChatMessage { role: "user", content: compactor.summary_message("旧摘要").content })
+    messages.push(gateway.ChatMessage { role: "user", content: block_message(session.SummaryBlock { id: 1, from_seq: 1, to_seq: 3, level: 0, summary: "旧摘要" }).content })
     messages.push(gateway.ChatMessage { role: "assistant", content: x1.clone() })
     messages.push(gateway.ChatMessage { role: "user", content: "q" })
     let c = covered_seq(f.view_of(), messages.view_of(), 4u64)
@@ -597,11 +598,12 @@ test "engine: mid-turn compaction keeps whole tool turns; resume rebuild has no 
                 assert frames[6].covers_through_seq < frames[4].seq
                 assert frames[6].covers_through_seq == 4
                 assert frames[6].blocks.len() == 1
+                assert frames[6].blocks[0].id == 1
                 assert frames[6].blocks[0].from_seq == 1 && frames[6].blocks[0].to_seq == 4
                 assert frames[6].blocks[0].level == 0 && frames[6].blocks[0].summary == "要点：早期提问与巨大工具输出"
                 let hist = history_from("", frames.view_of())
                 assert hist[0].content == seed
-                assert hist[1].content == compactor.summary_message("要点：早期提问与巨大工具输出").content
+                assert hist[1].content == block_message(session.SummaryBlock { id: 1, from_seq: 1, to_seq: 4, level: 0, summary: "要点：早期提问与巨大工具输出" }).content
                 let ids = Vec.new<str>()
                 for i in 0..hist.len() {
                     let m = hist[i]
@@ -738,7 +740,7 @@ test "engine t83: second compaction appends block, summary prompt skips old bloc
         let t0 = Turn { msg: "第二次提问", settings: settings_for(port1), home: "/home", id: "c3", dir: dir.clone(), log: log, turn: 2u64 }
         let summary1 = "要点一：早期长内容"
         let summary2 = "要点二：含第一次回答与第二次提问"
-        let msg1 = compactor.summary_message(summary1).content
+        let msg1 = block_message(session.SummaryBlock { id: 1, from_seq: 1, to_seq: 3, level: 0, summary: summary1.clone() }).content
         // 第一段：第一次压缩（摘要请求 + 主请求）
         let replies1 = [
             sse_reply([delta_chunk(summary1)], true),
@@ -803,7 +805,7 @@ test "engine t83: second compaction appends block, summary prompt skips old bloc
                 assert out2.messages[0].role == "system" && out2.messages[0].content == "sys"
                 assert out2.messages[1].role == "user" && out2.messages[1].content == long
                 assert out2.messages[2].role == "user" && out2.messages[2].content == msg1
-                assert out2.messages[3].content == compactor.summary_message(summary2).content
+                assert out2.messages[3].content == block_message(session.SummaryBlock { id: 2, from_seq: 4, to_seq: 6, level: 0, summary: summary2.clone() }).content
                 assert out2.messages[4].content == "第三次提问"
                 assert out2.messages[5].content == "第二次压缩后回答"
             } catch { e => { src2.cancel(); fail e } }
@@ -826,10 +828,12 @@ test "engine t83: second compaction appends block, summary prompt skips old bloc
         assert frames[7].covers_through_seq == 6
         assert frames[4].summary == summary1
         assert frames[4].blocks.len() == 1
+        assert frames[4].blocks[0].id == 1
         assert frames[4].blocks[0].from_seq == 1 && frames[4].blocks[0].to_seq == 3
         assert frames[4].blocks[0].level == 0 && frames[4].blocks[0].summary == summary1
         assert frames[7].summary == summary2
         assert frames[7].blocks.len() == 2
+        assert frames[7].blocks[0].id == 1 && frames[7].blocks[1].id == 2
         assert frames[7].blocks[0].from_seq == 1 && frames[7].blocks[0].to_seq == 3
         assert frames[7].blocks[0].level == 0 && frames[7].blocks[0].summary == summary1
         assert frames[7].blocks[1].from_seq == 4 && frames[7].blocks[1].to_seq == 6
@@ -839,8 +843,8 @@ test "engine t83: second compaction appends block, summary prompt skips old bloc
         assert hist.len() == 5
         assert hist[0].role == "user"
         assert hist[0].content == long
-        assert hist[1].content == compactor.summary_message(summary1).content
-        assert hist[2].content == compactor.summary_message(summary2).content
+        assert hist[1].content == block_message(session.SummaryBlock { id: 1, from_seq: 1, to_seq: 3, level: 0, summary: summary1.clone() }).content
+        assert hist[2].content == block_message(session.SummaryBlock { id: 2, from_seq: 4, to_seq: 6, level: 0, summary: summary2.clone() }).content
         assert hist[3].role == "user"
         assert hist[3].content == "第三次提问"
         assert hist[4].role == "assistant"
@@ -2043,28 +2047,32 @@ test "engine t85: fifth block folds oldest two and renders folded blocks" {
                 assert cp.summary == "leaf five"
                 assert cp.covers_through_seq == 6
                 assert cp.blocks.len() == 4
+                assert cp.blocks[0].id == 6
                 assert cp.blocks[0].from_seq == 1 && cp.blocks[0].to_seq == 2
                 assert cp.blocks[0].level == 1 && cp.blocks[0].summary == "folded high"
+                assert cp.blocks[1].id == 3
                 assert cp.blocks[1].from_seq == 3 && cp.blocks[1].to_seq == 3
                 assert cp.blocks[1].level == 0 && cp.blocks[1].summary == "old two"
+                assert cp.blocks[2].id == 4
                 assert cp.blocks[2].from_seq == 3 && cp.blocks[2].to_seq == 3
                 assert cp.blocks[2].level == 0 && cp.blocks[2].summary == "old three"
+                assert cp.blocks[3].id == 5
                 assert cp.blocks[3].from_seq == 4 && cp.blocks[3].to_seq == 6
                 assert cp.blocks[3].level == 0 && cp.blocks[3].summary == "leaf five"
                 let hist = history_from("", frames.view_of())
                 assert hist.len() == 5
                 assert hist[0].content == "pin question"
-                assert hist[1].content == compactor.summary_message("folded high").content
-                assert hist[2].content == compactor.summary_message("old two").content
-                assert hist[3].content == compactor.summary_message("old three").content
-                assert hist[4].content == compactor.summary_message("leaf five").content
+                assert hist[1].content == block_message(session.SummaryBlock { id: 6, from_seq: 1, to_seq: 2, level: 1, summary: "folded high" }).content
+                assert hist[2].content == block_message(session.SummaryBlock { id: 3, from_seq: 3, to_seq: 3, level: 0, summary: "old two" }).content
+                assert hist[3].content == block_message(session.SummaryBlock { id: 4, from_seq: 3, to_seq: 3, level: 0, summary: "old three" }).content
+                assert hist[4].content == block_message(session.SummaryBlock { id: 5, from_seq: 4, to_seq: 6, level: 0, summary: "leaf five" }).content
                 assert messages.len() == 6
                 assert messages[0].role == "system" && messages[0].content == "sys"
                 assert messages[1].content == "pin question"
-                assert messages[2].content == compactor.summary_message("folded high").content
-                assert messages[3].content == compactor.summary_message("old two").content
-                assert messages[4].content == compactor.summary_message("old three").content
-                assert messages[5].content == compactor.summary_message("leaf five").content
+                assert messages[2].content == block_message(session.SummaryBlock { id: 6, from_seq: 1, to_seq: 2, level: 1, summary: "folded high" }).content
+                assert messages[3].content == block_message(session.SummaryBlock { id: 3, from_seq: 3, to_seq: 3, level: 0, summary: "old two" }).content
+                assert messages[4].content == block_message(session.SummaryBlock { id: 4, from_seq: 3, to_seq: 3, level: 0, summary: "old three" }).content
+                assert messages[5].content == block_message(session.SummaryBlock { id: 5, from_seq: 4, to_seq: 6, level: 0, summary: "leaf five" }).content
             } catch { e => { src.cancel(); fail e } }
         }
     }
@@ -2111,17 +2119,20 @@ test "engine t85: fold HTTP failure warns and writes unfolded five blocks" {
                 let cp = frames[6]
                 assert cp.summary == "leaf five"
                 assert cp.blocks.len() == 5
+                assert cp.blocks[0].id == 1
                 assert cp.blocks[0].from_seq == 1 && cp.blocks[0].to_seq == 1
                 assert cp.blocks[0].level == 0 && cp.blocks[0].summary == "old zero"
+                assert cp.blocks[1].id == 2
                 assert cp.blocks[1].from_seq == 2 && cp.blocks[1].to_seq == 2
                 assert cp.blocks[1].level == 0 && cp.blocks[1].summary == "old one"
-                assert cp.blocks[2].summary == "old two"
-                assert cp.blocks[3].summary == "old three"
+                assert cp.blocks[2].id == 3 && cp.blocks[2].summary == "old two"
+                assert cp.blocks[3].id == 4 && cp.blocks[3].summary == "old three"
+                assert cp.blocks[4].id == 5
                 assert cp.blocks[4].from_seq == 4 && cp.blocks[4].to_seq == 6
                 assert cp.blocks[4].level == 0 && cp.blocks[4].summary == "leaf five"
                 assert messages.len() == 7
-                assert messages[2].content == compactor.summary_message("old zero").content
-                assert messages[6].content == compactor.summary_message("leaf five").content
+                assert messages[2].content == block_message(session.SummaryBlock { id: 1, from_seq: 1, to_seq: 1, level: 0, summary: "old zero" }).content
+                assert messages[6].content == block_message(session.SummaryBlock { id: 5, from_seq: 4, to_seq: 6, level: 0, summary: "leaf five" }).content
             } catch { e => { src.cancel(); fail e } }
         }
     }
@@ -2166,6 +2177,7 @@ test "engine t85: empty fold reply warns and keeps unfolded five blocks" {
                 let cp = frames[6]
                 assert cp.summary == "leaf five"
                 assert cp.blocks.len() == 5
+                assert cp.blocks[0].id == 1 && cp.blocks[4].id == 5
                 assert cp.blocks[4].from_seq == 4 && cp.blocks[4].to_seq == 6
                 assert cp.blocks[4].level == 0 && cp.blocks[4].summary == "leaf five"
             } catch { e => { src.cancel(); fail e } }
@@ -2206,6 +2218,7 @@ test "engine t85: within threshold does not issue an extra fold request" {
                 assert frames.len() == 7
                 let cp = frames[6]
                 assert cp.blocks.len() == 4
+                assert cp.blocks[0].id == 1 && cp.blocks[1].id == 2 && cp.blocks[2].id == 3 && cp.blocks[3].id == 4
                 assert cp.blocks[0].summary == "old zero"
                 assert cp.blocks[1].summary == "old one"
                 assert cp.blocks[2].summary == "old two"
