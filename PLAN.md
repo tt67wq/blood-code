@@ -53,19 +53,11 @@ blood-code/            # 仓库根：PLAN.md fixtures/ Makefile bin/(gitignore)
 
 ## 7. 里程碑台账
 
-M0–M5 + T-16..T-90 全部完成（详情见 git log 与 .agents/tasks/）；当前 648 测试绿，blood 0.0.26。
+M0–M5 + T-16..T-92 全部完成（详情见 git log 与 .agents/tasks/）；当前 652 测试绿，blood 0.0.26。
 已完成项见 §8 留档。
 
 ### 未完成
 
-- [ ] **`/copy` 改为写入临时 md 文件（路径进剪贴板）**（S，低风险，2026-12-29 新增）：现在 `/copy`（`cli/vt.blood` `.Copy` 分支）
-  把 `ctx.last_reply` 经 `copy_to_clipboard`（macOS `pbcopy` / Linux `xclip`）写进系统剪贴板，提示
-  `Copied to clipboard.` / `Failed to copy to clipboard.` / `No assistant reply to copy.`（`copy_result_line`）。
-  需求：`/copy` 不再把正文写剪贴板，改为把最后一条 assistant 回复（`ctx.last_reply`）写入临时 `.md` 文件
-  （`${TMPDIR or /tmp}/blood-code-copy-<session id>.md`，覆盖写），再把该**文件路径**经 `copy_to_clipboard` 写进剪贴板；
-  输出含路径的提示（如 `Copied to <path>` + 剪贴板成败）；无回复仍 `No assistant reply to copy.`；写失败给出失败提示不崩溃。
-  落点：`cli/vt.blood`（`.Copy` 分支、`copy_result_line`、路径/写文件 helper）、`cli/slash.blood`（help 文案 `/copy`）、
-  README 命令表；测试：写文件内容 == last_reply、路径输出、剪贴板收到路径、无回复/写失败分支、覆盖写。
 
 来自 PR 巡检（T-89，表在 `.agents/tasks/T-89/triage.md`；**高/中价值**候选；低价值/不收见该文档）——未合并，待排期：
 
@@ -118,7 +110,7 @@ M0–M5 + T-16..T-90 全部完成（详情见 git log 与 .agents/tasks/）；�
 
 ### PR 台账（tt67wq/blood-code，2026-12-29）
 
-- 已合入 main（648 测试绿）：#53 HistoryCut、#14 slim（含 #36）、#55+#56 草稿/排队（含 #39）、#43/#51/#57（`reset_through_seq`、切词、`/context --source`）。
+- 已合入 main（652 测试绿）：#53 HistoryCut、#14 slim（含 #36）、#55+#56 草稿/排队（含 #39）、#43/#51/#57（`reset_through_seq`、切词、`/context --source`）。
 - 已关（已被 main 取代）：#54（重复 B/T-81）、#52（重复 theme）、#20（重复窄表格）；#54 的 hardlink 防 TOCTOU / compactor 工具 ID 校验留作未来可选加固。
 - 2026-12-29 巡检（T-89，表 `.agents/tasks/T-89/triage.md`）：关闭已在 main 的 8 个；高/中价值候选 23+存疑 2 已录入「未完成」；低价值/不收 9 个不入 PLAN。未 push、未关单。
 
@@ -129,6 +121,7 @@ M0–M5 + T-16..T-90 全部完成（详情见 git log 与 .agents/tasks/）；�
 MITM 代理与 20+ 客户端适配、SQLite/MySQL 会话仓储、四个顶层工具（破坏 codemode 唯一工具）、模型主动 nudge 压缩（先不做）、多代 LSM 全量实现（先块化后按需高层折叠）；MIT 代码若照抄需评估署名条款。
 
 ### 已完成（留档）
+- `/copy` 写临时 md + 路径进剪贴板（T-92，merge `4e60fda`，652 测试绿）：`cli/vt.blood` `copy_tmp_dir`（TMPDIR 去尾 `/`，缺省 `/tmp`）、`copy_file_path`（`${dir}/blood-code-copy-${t.id}.md`，覆盖写）、`write_copy_file`（`std.sys.write_text`，IoError→false）；dispatch `.Copy` 无回复→`No assistant reply to copy.`、写失败→`Failed to write <path>`、成功→`copy_to_clipboard(path)` 并输出 `Copied to <path> (path on clipboard)` / `(clipboard copy failed)`；slash help/README 更新。
 - `--model <name>` 参数（T-90，merge `1cfd51a`，648 测试绿）：`config.model_flag()` + `Settings.known_models`（model_metadata 键）；`load()` 用覆盖模型的 efforts/context_window；`parse_args` 剥 `--model`（重复/缺值/空 → BadArgs，`--slim` 拒）；`check_model` 未知模型 → `--model X: unknown model for provider <p>`；dispatch 先 model 后 effort；usage/README。
 - D `/expand` + 块 id（T-87，merge `e6d10f1`）：`SummaryBlock.id`（旧日志补 1..n，折叠块 max+1）；块消息头 `[conversation summary] b{id} seq {from}..{to}`（`block_message`）；`/expand <bN|#N|N|关键词>` 从 log 取 covered 原始帧（6000B UTF-8 截断、关键词最近 4 帧、每会话 3 次），落 user 帧并重注入 messages；slash help/补全/classify 接线。
 - C 摘要块化 + 多代折叠（T-83 `6784804` / T-85 `e2526ad`）：checkpoint 带 `blocks`（SummaryBlock id/from/to/level/summary；旧单 summary 迁移 1 块）；每次只折新增区间、旧块不重写（稳定前缀）；>4 块或 >4096B 经 gateway 折 level+1 高层块（失败 Warning 保留原块）。
