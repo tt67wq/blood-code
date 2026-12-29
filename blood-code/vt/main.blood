@@ -7,7 +7,6 @@ namespace vt
 //   pct=used/window 封顶 100）；window 0=未知回退旧形态（分母=budget）。
 //   compact at 恒为真实触发预算（压缩判据零改动，诚实显示）。
 // - resume 预填：打印全部重建历史（checkpoint 摘要 + 尾部 user/assistant），不截断。
-// - --tui 改指 VT；旧全屏保留为 --full-tui。
 // - 输入：cooked 行编辑起步（契约首选；终端自带行编辑与 ISIG，进程零 termios
 //   改动）。Zig 交互序列 enter_seq/leave_seq 与 raw 编辑器 LineState/redraw_seq
 //   是规格对照的纯函数面（测试锁定字节形态），cooked 路径不写它们——写了
