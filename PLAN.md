@@ -53,7 +53,7 @@ blood-code/            # 仓库根：PLAN.md fixtures/ Makefile bin/(gitignore)
 
 ## 7. 里程碑台账
 
-M0–M5 + T-16..T-99 全部完成（详情见 git log 与 .agents/tasks/）；当前 659 测试绿，blood 0.0.26。
+M0–M5 + T-16..T-101 全部完成（详情见 git log 与 .agents/tasks/）；当前 670 测试绿，blood 0.0.26。
 已完成项见 §8 留档。
 
 ### 未完成
@@ -62,7 +62,6 @@ M0–M5 + T-16..T-99 全部完成（详情见 git log 与 .agents/tasks/）；�
 来自 PR 巡检（T-89，表在 `.agents/tasks/T-89/triage.md`；**高/中价值**候选；低价值/不收见该文档）——未合并，待排期：
 
 **高价值**
-- [ ] #47 read_file 按行范围 + 续读位置（M/低）：offset/limit/next_offset/truncated
 - [ ] #19 长代码围栏标题整数下溢（S/低）：围栏头 ≥ MD_WIDTH 时不用无符号减法
 - [ ] #15 粘贴新图片避开会话已有附件（S/低）：next_image_slot 防覆盖旧 images/N.png
 - [ ] #23 断流/长度截断时停止执行本轮工具调用（M/中）：仅 done && !truncated 才执行 tool_calls
@@ -109,7 +108,7 @@ M0–M5 + T-16..T-99 全部完成（详情见 git log 与 .agents/tasks/）；�
 
 ### PR 台账（tt67wq/blood-code，2026-12-29）
 
-- 已合入 main（659 测试绿）：#53 HistoryCut、#14 slim（含 #36）、#55+#56 草稿/排队（含 #39）、#43/#51/#57（`reset_through_seq`、切词、`/context --source`）。
+- 已合入 main（670 测试绿）：#53 HistoryCut、#14 slim（含 #36）、#55+#56 草稿/排队（含 #39）、#43/#51/#57（`reset_through_seq`、切词、`/context --source`）。
 - 已关（已被 main 取代）：#54（重复 B/T-81）、#52（重复 theme）、#20（重复窄表格）；#54 的 hardlink 防 TOCTOU / compactor 工具 ID 校验留作未来可选加固。
 - 2026-12-29 巡检（T-89，表 `.agents/tasks/T-89/triage.md`）：关闭已在 main 的 8 个；高/中价值候选 23+存疑 2 已录入「未完成」；低价值/不收 9 个不入 PLAN。未 push、未关单。
 
@@ -120,6 +119,7 @@ M0–M5 + T-16..T-99 全部完成（详情见 git log 与 .agents/tasks/）；�
 MITM 代理与 20+ 客户端适配、SQLite/MySQL 会话仓储、四个顶层工具（破坏 codemode 唯一工具）、模型主动 nudge 压缩（先不做）、多代 LSM 全量实现（先块化后按需高层折叠）；MIT 代码若照抄需评估署名条款。
 
 ### 已完成（留档）
+- #47 read_file 行范围（T-97，merge `2eee9e9`，670 测试绿）：`read_file {path, offset?, limit?}`；都不传走 `read_file_whole`（旧行为不变）；`offset`（1 起始）/`limit`（最多行数），`bridge/read_lines.blood` 64 KiB 分块扫描、完整行原样（CRLF/空行/末行无换行/UTF-8）；limit 或 1 MiB 上限截断 → `truncated:true` + `next_offset`；单行 >1 MiB → error 含 `continue at offset N+1`；`offset=0`/`limit=0` → ToolError；`cli/prompt.blood` SYSTEM_PROMPT 示例 + TOOL_DESCRIPTION 说明续读。
 - Chat Completions 流式超时（T-99，merge `0bc8afb`，659 测试绿，ISSUE-7）：`gateway.chat_request(base_url, body)` 统一构造请求并 `.with_timeout(http.ClientTimeout.streaming())`（connect 10s / headers 120s / total 0 / idle 60s）；`gateway.chat_tools_effort` 与 `cli/engine.blood` `chat_prechecked` 均接入（原默认 total 60s 会把慢模型长思考请求在 60 秒切断）。
 - ISSUE-6 误判中断修复（T-96，merge `1121664`，658 测试绿）：`run_tool_call` 的 `bridge_interrupted` 改为看取消令牌（`tok.is_cancelled()`），不再嗅 `text_output` 里的 bridge 中断标记串；回归测试：脚本 text 输出含该串 + 未取消令牌不中断（served==2）。
 - #44 中断保存已显示回复（T-94，merge `ed6dde3`，656 测试绿）：`run_turn` 每轮请求前重置 `partial`，两处流式回调在 `cancel is .Some(_)` 时把 delta 拼进 partial；`catch Cancelled` → `final_text = partial.clone()`（日志帧/messages/outcome 一致）；thinking 不入正文、跨轮隔离、正常完成仍用 `r.text`；其它取消点不变。
