@@ -53,7 +53,7 @@ blood-code/            # 仓库根：PLAN.md fixtures/ Makefile bin/(gitignore)
 
 ## 7. 里程碑台账
 
-M0–M5 + T-16..T-94 全部完成（详情见 git log 与 .agents/tasks/）；当前 656 测试绿，blood 0.0.26。
+M0–M5 + T-16..T-96 全部完成（详情见 git log 与 .agents/tasks/）；当前 658 测试绿，blood 0.0.26。
 已完成项见 §8 留档。
 
 ### 未完成
@@ -109,7 +109,7 @@ M0–M5 + T-16..T-94 全部完成（详情见 git log 与 .agents/tasks/）；�
 
 ### PR 台账（tt67wq/blood-code，2026-12-29）
 
-- 已合入 main（656 测试绿）：#53 HistoryCut、#14 slim（含 #36）、#55+#56 草稿/排队（含 #39）、#43/#51/#57（`reset_through_seq`、切词、`/context --source`）。
+- 已合入 main（658 测试绿）：#53 HistoryCut、#14 slim（含 #36）、#55+#56 草稿/排队（含 #39）、#43/#51/#57（`reset_through_seq`、切词、`/context --source`）。
 - 已关（已被 main 取代）：#54（重复 B/T-81）、#52（重复 theme）、#20（重复窄表格）；#54 的 hardlink 防 TOCTOU / compactor 工具 ID 校验留作未来可选加固。
 - 2026-12-29 巡检（T-89，表 `.agents/tasks/T-89/triage.md`）：关闭已在 main 的 8 个；高/中价值候选 23+存疑 2 已录入「未完成」；低价值/不收 9 个不入 PLAN。未 push、未关单。
 
@@ -120,6 +120,7 @@ M0–M5 + T-16..T-94 全部完成（详情见 git log 与 .agents/tasks/）；�
 MITM 代理与 20+ 客户端适配、SQLite/MySQL 会话仓储、四个顶层工具（破坏 codemode 唯一工具）、模型主动 nudge 压缩（先不做）、多代 LSM 全量实现（先块化后按需高层折叠）；MIT 代码若照抄需评估署名条款。
 
 ### 已完成（留档）
+- ISSUE-6 误判中断修复（T-96，merge `1121664`，658 测试绿）：`run_tool_call` 的 `bridge_interrupted` 改为看取消令牌（`tok.is_cancelled()`），不再嗅 `text_output` 里的 bridge 中断标记串；回归测试：脚本 text 输出含该串 + 未取消令牌不中断（served==2）。
 - #44 中断保存已显示回复（T-94，merge `ed6dde3`，656 测试绿）：`run_turn` 每轮请求前重置 `partial`，两处流式回调在 `cancel is .Some(_)` 时把 delta 拼进 partial；`catch Cancelled` → `final_text = partial.clone()`（日志帧/messages/outcome 一致）；thinking 不入正文、跨轮隔离、正常完成仍用 `r.text`；其它取消点不变。
 - `/copy` 写临时 md + 路径进剪贴板（T-92，merge `4e60fda`，652 测试绿）：`cli/vt.blood` `copy_tmp_dir`（TMPDIR 去尾 `/`，缺省 `/tmp`）、`copy_file_path`（`${dir}/blood-code-copy-${t.id}.md`，覆盖写）、`write_copy_file`（`std.sys.write_text`，IoError→false）；dispatch `.Copy` 无回复→`No assistant reply to copy.`、写失败→`Failed to write <path>`、成功→`copy_to_clipboard(path)` 并输出 `Copied to <path> (path on clipboard)` / `(clipboard copy failed)`；slash help/README 更新。
 - `--model <name>` 参数（T-90，merge `1cfd51a`，648 测试绿）：`config.model_flag()` + `Settings.known_models`（model_metadata 键）；`load()` 用覆盖模型的 efforts/context_window；`parse_args` 剥 `--model`（重复/缺值/空 → BadArgs，`--slim` 拒）；`check_model` 未知模型 → `--model X: unknown model for provider <p>`；dispatch 先 model 后 effort；usage/README。
