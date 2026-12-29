@@ -11,7 +11,8 @@ A personal coding agent CLI written in [Blood](https://github.com/anomalyco/bloo
 
 - **codemode**: the only model-facing tool. A Lua sandbox (vendored via FFI) calls 7 built-in tools through the `tools.*` bridge: `read_file`, `write_file`, `edit_file`, `glob_files`, `grep_files`, `run_command`, `web_fetch`. At the protocol level there is only one kind of tool call.
 - **Streaming gateway**: OpenAI chat completions over SSE (`pkg/http` + `http.tls`), incremental streaming output.
-- **Session v2 JSONL**: every frame is sealed with crc32c and stored under `~/.blood-code/sessions/v2/<id>/`; `--resume` / `--list`; on exit prints `Continue session with: blood-code --resume <id>`.
+- **Session v2 JSONL**: every frame is sealed with crc32c and stored under `~/.blood-code/sessions/v2/<id>/`; `--resume` / `--list`; on exit prints `Continue session with: blood-code --continue ["prompt"]    # resume the latest session with user input in this directory
+blood-code --resume <id>`.
 - **Context compaction**: automatic compaction based on the settings budget (older messages replaced by a summary); `/compact` triggers it manually.
 - **Skills**: `/skills` lists and activates skills discovered in four roots: `~/.claude/skills`, `~/.agents/skills`, and workspace `.claude/skills`, `.agents/skills`.
 - **Images**: Cmd+V / `/paste` attaches clipboard images (macOS), `/image <path>` attaches by path; image paths in submitted text are promoted to attachments (`[image #N]`) and restored on resume.
@@ -43,6 +44,7 @@ Config lives under `~/.blood-code/`; settings are read from `~/.blood-code/setti
 |---|---|
 | `provider` | Active provider name |
 | `models.<provider>` | Model name used for that provider |
+| `effort` | Top level; default reasoning effort level applied when `--effort` is absent (unmapped = ignored) |
 | `providers.<provider>.base_url` | Gateway base URL (requests go to `<base_url>/chat/completions`) |
 | `providers.<provider>.auth` | Gateway auth settings |
 | `providers.<provider>.model_metadata.<model>.context_window` | Model context window, used for the compaction budget and status line |
@@ -65,10 +67,7 @@ Environment variables:
 
 ```sh
 blood-code                          # VT interactive mode (default; requires a real terminal)
-blood-code --tui                    # same as above
-blood-code --continue ["prompt"]    # resume the latest session with user input in this directory
-blood-code --tui --resume <id>      # resume into VT interactive mode (history pre-filled)
-blood-code --resume <id>            # same as above
+blood-code --resume <id>            # resume a session into VT interactive (history pre-filled)
 blood-code --resume <id> "prompt"   # resume, single turn (streams to stdout)
 blood-code "prompt"                 # new session, single turn
 blood-code --list                   # list the 20 most recent sessions

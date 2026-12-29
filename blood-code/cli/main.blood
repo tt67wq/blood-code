@@ -192,6 +192,12 @@ pub fn compact_messages(messages: [gateway.ChatMessage], p: compactor.Plan, summ
     if messages.len() == 0u64 { return out }
     let sys = messages[0]
     out.push(gateway.ChatMessage { role: sys.role.clone(), content: sys.content.clone() })
+    // 压缩升级 A：首条 user 消息固定保留（摘要之前、system 之后）。
+    let keep_first = compactor.keeps_first_user(messages)
+    if keep_first {
+        let fu = messages[1]
+        out.push(gateway.ChatMessage { role: fu.role.clone(), content: fu.content.clone(), images: fu.images.clone() })
+    }
     out.push(compactor.summary_message(summary))
     for i in p.keep_from..messages.len() {
         let m = messages[i]
@@ -261,7 +267,7 @@ pub fn main() -> u8 {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.os.Libc, std.os.ExitCleanup, std.tasks.PoolTasks, std.sys.ProcSys } {
         try { dispatch(std.os.args())? } catch {
             NoMessage {} => {
-                std.sys.Stdio.eprintln("usage: blood-code [\"一句话\" | --resume <id> [\"一句话\"] | --list | --tui [--resume <id>]] [--effort <level>] (interactive needs a terminal)")
+                std.sys.Stdio.eprintln("usage: blood-code [\"一句话\" | --resume <id> [\"一句话\"] | --list] [--effort <level>] (interactive needs a terminal)")
                 2
             },
             BadArgs { why } => {

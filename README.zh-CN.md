@@ -11,7 +11,8 @@
 
 - **codemode**：唯一模型工具。Lua 沙箱（vendor Lua FFI）内通过 `tools.*` 桥调用 7 个内置工具：`read_file`、`write_file`、`edit_file`、`glob_files`、`grep_files`、`run_command`、`web_fetch`；协议层只有一种 tool_call。
 - **SSE 流式网关**：OpenAI chat completions 协议（`pkg/http` + `http.tls`），增量流式输出。
-- **会话 v2 JSONL**：每帧 crc32c 封帧，落盘于 `~/.blood-code/sessions/v2/<id>/`；`--resume` / `--list`；退出时打印 `Continue session with: blood-code --resume <id>`。
+- **会话 v2 JSONL**：每帧 crc32c 封帧，落盘于 `~/.blood-code/sessions/v2/<id>/`；`--resume` / `--list`；退出时打印 `Continue session with: blood-code --continue ["一句话"]     # 继续当前目录最近一次有用户输入的会话
+blood-code --resume <id>`。
 - **上下文压缩**：按 settings 预算自动压缩（摘要顶替旧消息），`/compact` 可手动触发。
 - **skills**：`/skills` 列出并启用；从 `~/.claude/skills`、`~/.agents/skills` 与工作区 `.claude/skills`、`.agents/skills` 四根发现。
 - **图片**：Cmd+V / `/paste` 粘贴剪贴板图片（macOS），`/image <path>` 按路径挂图；提交文本里的图片路径自动提升为附件（`[image #N]`），resume 时还原。
@@ -43,6 +44,7 @@ make lint     # blood lint
 |---|---|
 | `provider` | 当前 provider 名 |
 | `models.<provider>` | 该 provider 使用的模型名 |
+| `effort` | 顶层；未给 `--effort` 时的默认推理力度（须在 reasoning_efforts 映射内，未映射忽略） |
 | `providers.<provider>.base_url` | 网关地址（请求发往 `<base_url>/chat/completions`） |
 | `providers.<provider>.auth` | 网关鉴权配置 |
 | `providers.<provider>.model_metadata.<model>.context_window` | 模型上下文窗口，用于压缩预算与状态行 |
@@ -65,10 +67,7 @@ make lint     # blood lint
 
 ```sh
 blood-code                          # VT 交互（无参即进；需要真终端）
-blood-code --tui                    # 同上
-blood-code --continue ["一句话"]     # 继续当前目录最近一次有用户输入的会话
-blood-code --tui --resume <id>      # 续会话进 VT 交互（预填历史）
-blood-code --resume <id>            # 同上
+blood-code --resume <id>            # 续会话进 VT 交互（预填历史）
 blood-code --resume <id> "一句话"    # 续会话单轮（stdout 流式输出）
 blood-code "一句话"                  # 新会话单轮
 blood-code --list                   # 最近 20 条会话列表
