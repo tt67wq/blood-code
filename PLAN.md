@@ -53,7 +53,7 @@ blood-code/            # 仓库根：PLAN.md fixtures/ Makefile bin/(gitignore)
 
 ## 7. 里程碑台账
 
-M0–M5 + T-16..T-111 全部完成（详情见 git log 与 .agents/tasks/）；当前 679 测试绿，blood 0.0.26。
+M0–M5 + T-16..T-114 全部完成（详情见 git log 与 .agents/tasks/）；当前 681 测试绿，blood 0.0.26。
 已完成项见 §8 留档。
 
 ### 未完成
@@ -114,6 +114,7 @@ M0–M5 + T-16..T-111 全部完成（详情见 git log 与 .agents/tasks/）；�
 MITM 代理与 20+ 客户端适配、SQLite/MySQL 会话仓储、四个顶层工具（破坏 codemode 唯一工具）、模型主动 nudge 压缩（先不做）、多代 LSM 全量实现（先块化后按需高层折叠）；MIT 代码若照抄需评估署名条款。
 
 ### 已完成（留档）
+- 工具卡片头宽度饱和减法（T-113，merge `fae921e`，681 测试绿）：`vt/main.blood` `.ToolStart` 的 `fill` 改 `if w > hw { w - hw } else { 0 }`，长工具名（模型幻觉，head 宽 > 72）不再 u64 下溢；短名输出不变。
 - #19 围栏标题下溢（T-110，merge `61cec9e`，679 测试绿）：`vt/markdown.blood` 开围栏 `fill` 改饱和减法（`hw >= MD_WIDTH → 0`），长 info（如 `rust file=src/main.rs title=…`）不再 u64 下溢崩溃；`head` 原样不截断；测试覆盖长 info/边界 24/23/CJK 按显示宽/正文+闭围栏。
 - #15 粘贴新图片避开已有附件（T-108，merge `328bd44`，678 测试绿）：`cli/vt.blood` 新增 `clipboard_image_slot(dir, pending_len) = next_image_slot(dir, pending_len+1)`；`attach_clipboard_image`（`/paste` 与 raw Cmd+V 共用）改用它，不再拿 pending 个数当文件槽位覆盖历史 `images/N.png`；提示行 `📎 #k` 仍为 pending 序号（与 `[image #k]` 占位一致）；`/image` 与路径提升本就走 `copy_image_into`。
 - 会话内 `/resume` 重绘最近对话（T-106，merge `37ec289`，676 测试绿）：`vt.prefill_recent_lines(history, th, cols, max_msgs)`（可见消息判据同 `prefill_lines_cols`，取最后 max_msgs 条，user rail 沿用全文编号，截断前置 dim 提示行 `… N earlier messages not shown (total T)`；`prefill_lines_cols` 改为委托它）；`resume_into` 在 `resumed` 行后接 `RESUME_REDRAW_MAX=20` 重绘（`ctx.cols` 由 `submit_slash_or_text` 顶部 `out_cols()` 刷新）；`/resume <arg>` 与 resume_pick 都生效；空历史只留 resumed 行。
