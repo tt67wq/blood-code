@@ -447,3 +447,59 @@ test "read_file t97: offset 0 and limit 0 are rejected as error JSON" {
         assert field_str(neg, "error")?.contains("non-negative integer")
     }
 }
+
+// ---- T-120 (#6): whole-file read keeps a complete trailing multibyte UTF-8 char at EOF / the 1 MiB cap ----
+
+test "read_file t120: whole-file read keeps a trailing multibyte char with no newline" {
+    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, http.LiteralLookup, std.tasks.PoolTasks } {
+        std.sys.Fs.make_dir_all("/rf")?
+        std.sys.write_text("/rf/cafe.txt", "café")?
+        let v = result_json(bridge.dispatch("read_file", "{\"path\":\"/rf/cafe.txt\"}"))?
+        assert field_str(v, "content")? == "café"
+        assert !has_field(v, "error")
+        std.sys.write_text("/rf/zh.txt", "中文")?
+        let z = result_json(bridge.dispatch("read_file", "{\"path\":\"/rf/zh.txt\"}"))?
+        assert field_str(z, "content")? == "中文"
+        assert !has_field(z, "error")
+        std.sys.write_text("/rf/emoji.txt", "ok🙂")?
+        let e = result_json(bridge.dispatch("read_file", "{\"path\":\"/rf/emoji.txt\"}"))?
+        assert field_str(e, "content")? == "ok🙂"
+        assert !has_field(e, "error")
+    }
+}
+
+test "read_file t120: 1 MiB boundary cases" {
+    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, http.LiteralLookup, std.tasks.PoolTasks } {
+        std.sys.Fs.make_dir_all("/rf")?
+        let a_1048574 = rf_repeat("a", 1_048_574u64)
+        // 恰好 1 MiB、末尾完整多字节字符：不截断，整段保留
+        std.sys.write_text("/rf/exact.txt", "${a_1048574}é")?
+        let v1 = result_json(bridge.dispatch("read_file", "{\"path\":\"/rf/exact.txt\"}"))?
+        assert field_str(v1, "content")? == "${a_1048574}é"
+        assert field_str(v1, "content")?.len() == 1_048_576
+        assert !has_field(v1, "truncated")
+        // 截断、切点正好是完整字符边界：保留完整的 é
+        std.sys.write_text("/rf/cut_clean.txt", "${a_1048574}éb")?
+        let v2 = result_json(bridge.dispatch("read_file", "{\"path\":\"/rf/cut_clean.txt\"}"))?
+        assert field_bool(v2, "truncated")? == true
+        assert field_str(v2, "content")? == "${a_1048574}é"
+        assert field_str(v2, "content")?.len() == 1_048_576
+        // 截断切穿一个字符：半个 é 整体省掉
+        let a_1048575 = rf_repeat("a", 1_048_575u64)
+        std.sys.write_text("/rf/cut_split.txt", "${a_1048575}é")?
+        let v3 = result_json(bridge.dispatch("read_file", "{\"path\":\"/rf/cut_split.txt\"}"))?
+        assert field_bool(v3, "truncated")? == true
+        assert field_str(v3, "content")? == a_1048575
+        assert field_str(v3, "content")?.len() == 1_048_575
+    }
+}
+
+test "read_file t120: genuinely corrupt UTF-8 at EOF still fails" {
+    // 真 EOF 的孤立首字节仍是 std.Malformed；被 1 MiB 上限截断才按字符边界回退
+    let bad: [u8] = [0x63u8, 0x61u8, 0x66u8, 0xC3u8]
+    let m: Option<str> = try { .Some(utf8_prefix(bad, 4u64)?) } catch { std.Malformed { .. } => .None }
+    assert m.is_none()
+    let full: [u8] = [0x63u8, 0x61u8, 0x66u8, 0xC3u8, 0xA9u8]
+    assert utf8_prefix(full, 4u64)? == "caf"
+    assert utf8_prefix(full, 5u64)? == "café"
+}
