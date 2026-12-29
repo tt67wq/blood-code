@@ -259,7 +259,7 @@ test "compact_messages keeps system first, summary second, tail verbatim" {
     let p = compactor.plan(messages.view_of(), budget)
     assert p.summarize_through >= 2
     assert p.keep_from == p.summarize_through
-    let compacted = cli.compact_messages(messages.view_of(), p, "要点：早期讨论了长内容")
+    let compacted = compact_messages(messages.view_of(), p, "要点：早期讨论了长内容")
     // 压缩升级 A：[system, 固定保留的首条 user, 摘要, 尾巴...]
     assert compacted.len() == 3 + (messages.len() - p.keep_from)
     assert compacted[0].role == "system"
@@ -390,7 +390,7 @@ test "compact_messages A: first user message is always kept verbatim, never summ
     let budget: u64 = 200
     let p = compactor.plan(messages.view_of(), budget)
     assert p.summarize_through >= 3
-    let compacted = cli.compact_messages(messages.view_of(), p, "要点：早期讨论了长内容")
+    let compacted = compact_messages(messages.view_of(), p, "要点：早期讨论了长内容")
     // [system, 首条 user, 摘要, 尾巴...]
     assert compacted[0].role == "system"
     assert compacted[1].role == "user"
