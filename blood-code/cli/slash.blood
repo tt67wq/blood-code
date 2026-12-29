@@ -94,6 +94,7 @@ pub fn help_lines() -> Vec<str> {
     out.push(help_line("/reset", "reset the current session context"))
     out.push(help_line("/resume [number|id]", "resume a saved session"))
     out.push(help_line("/status", "show runtime configuration and the session ID"))
+    out.push(help_line("/context", "show context usage breakdown (system / summary / recent / tool)"))
     out.push(help_line("/effort [level]", "choose the reasoning effort for the current model"))
     out.push(help_line("/skills", "list available skills"))
     out.push(help_line("/copy", "copy the last assistant response"))
@@ -129,7 +130,7 @@ pub fn classify_action(s: Slash) -> Action {
         return Action.Output { lines: help_lines() }
     }
     // status / effort / resume 的行由 T-27b 填；分类层不校验 payload
-    if s.name == "status" || s.name == "effort" || s.name == "resume" || s.name == "skills" {
+    if s.name == "status" || s.name == "context" || s.name == "effort" || s.name == "resume" || s.name == "skills" {
         let lines = Vec.new<str>()
         return Action.Output { lines: lines }
     }
@@ -178,6 +179,7 @@ pub fn completable_commands() -> Vec<(str, bool)> {
     let out = Vec.new<(str, bool)>()
     out.push(("help", false))
     out.push(("status", false))
+    out.push(("context", false))
     out.push(("effort", true))
     out.push(("skills", true))
     out.push(("copy", false))
