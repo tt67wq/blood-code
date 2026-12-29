@@ -525,8 +525,11 @@ pub fn event_lines(ev: view Ev, th: Theme) -> Vec<Line> {
             // T-57: 宽度自适应 clamp(内容需要宽, 40, 72)；头行名 ACCENT、rail 灰
             let lines = script.lines()
             let shown = if lines.len() > CODE_PREVIEW_LINES { CODE_PREVIEW_LINES } else { lines.len() }
-            let w = card_width("╭─ ${name} ", lines.view_of(), shown, lines.len())
-            out.push(Line { text: "${th.dim}╭─ ${th.accent}${name}${th.reset} ${th.dim}${std.text.repeat("─", w - std.text.str_width("╭─ ${name} "))}${th.reset}\n", err: false })
+            let head = "╭─ ${name} "
+            let hw = std.text.str_width(head)
+            let w = card_width(head, lines.view_of(), shown, lines.len())
+            let fill = if w > hw { w - hw } else { 0u64 }
+            out.push(Line { text: "${th.dim}╭─ ${th.accent}${name}${th.reset} ${th.dim}${std.text.repeat("─", fill)}${th.reset}\n", err: false })
             for i in 0..shown {
                 out.push(Line { text: "${th.dim}│${th.reset} ${lines[i]}\n", err: false })
             }

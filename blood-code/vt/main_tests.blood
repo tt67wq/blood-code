@@ -1811,3 +1811,29 @@ test "vt t79: 997;2n probe reply resolves light prefill (not just prompt)" {
     assert lines[2].text.contains("${Theme.light().code}code${Theme.light().reset}")
     assert !lines[2].text.contains("${Theme.dark().code}code")
 }
+// ---- T-113: 工具卡片头宽度饱和减法（长工具名不触发 u64 下溢）----
+
+test "vt t113: long tool name saturates header dash fill to zero" {
+    // 90 字符 ASCII 名：head 宽 94 > 72 → w 封顶 72 → fill 饱和为 0（无 ─），name 原样输出
+    let name = std.text.repeat("x", 90)
+    let s = event_lines(Ev.ToolStart { name: name.clone(), id: "c1" }, Theme.dark())
+    assert s.len() == 1
+    assert s[0].text == "\u{1b}[38;5;245m╭─ \u{1b}[1;38;5;255m${name}\u{1b}[0m \u{1b}[38;5;245m\u{1b}[0m\n"
+    assert !s[0].err
+}
+
+test "vt t113: tool name width 68 boundary fills zero, width 20 fills 16" {
+    // name 宽 68 → head 宽 3+68+1=72 → w=72 → fill 0
+    let n68 = std.text.repeat("a", 68)
+    let s68 = event_lines(Ev.ToolStart { name: n68.clone(), id: "c1" }, Theme.dark())
+    assert s68.len() == 1
+    assert s68[0].text == "\u{1b}[38;5;245m╭─ \u{1b}[1;38;5;255m${n68}\u{1b}[0m \u{1b}[38;5;245m\u{1b}[0m\n"
+    // name 宽 20 → head 宽 24 → w=clamp(max(24, 无预览), 40, 72)=40 → fill 16
+    let n20 = std.text.repeat("b", 20)
+    let s20 = event_lines(Ev.ToolStart { name: n20.clone(), id: "c2" }, Theme.dark())
+    assert s20.len() == 1
+    assert s20[0].text == "\u{1b}[38;5;245m╭─ \u{1b}[1;38;5;255m${n20}\u{1b}[0m \u{1b}[38;5;245m${std.text.repeat("─", 16)}\u{1b}[0m\n"
+    // 短名字 codemode 保持原样：head 宽 12、w 40 → 28 个 ─
+    let sc = event_lines(Ev.ToolStart { name: "codemode", id: "c3" }, Theme.dark())
+    assert sc[0].text == "\u{1b}[38;5;245m╭─ \u{1b}[1;38;5;255mcodemode\u{1b}[0m \u{1b}[38;5;245m${std.text.repeat("─", 28)}\u{1b}[0m\n"
+}
