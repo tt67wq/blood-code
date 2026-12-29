@@ -1,0 +1,135 @@
+namespace cli
+
+test "context source: explicit flag reads the active checkpoint locally and reset hides it" {
+    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, http.LiteralLookup, std.tasks.PoolTasks } {
+        let t = slash_turn_for("/s", "s", "fake")?
+        t.log.append_user(1, "pin")?
+        t.log.append_assistant(1, "earlier")?
+        t.log.append_user(2, "two words")?
+        t.log.append_checkpoint(4, "current")?
+        let path = "/s/log.jsonl"
+        let before = std.sys.Fs.read_text(path)?
+        let messages = slash_messages()
+        for m in history(path)?.view_of() { messages.push(m.clone()) }
+        let ctx = VtContext { last_prompt_tokens: 90, last_reply: "unchanged" }
+        let result = dispatch_slash(slash_req("/context --source\ttwo words"), mut t, mut messages, 200, mut ctx)?
+        assert result.lines.len() == 2
+        assert result.lines[0].text == "checkpoint seq 5 / covered seq 1..4\n"
+        assert result.lines[1].text == "seq 4 user: two words\n"
+        assert messages.len() == 3 && messages[2].content == compactor.summary_message("current").content
+        assert ctx.last_prompt_tokens == 90 && ctx.last_reply == "unchanged"
+        assert t.log.seq_now() == 5 && std.sys.Fs.read_text(path)? == before
+
+        let _ = dispatch_slash(slash_req("/reset"), mut t, mut messages, 200, mut ctx)?
+        let hidden = dispatch_slash(slash_req("/context --source"), mut t, mut messages, 200, mut ctx)?
+        assert hidden.lines.len() == 1 && hidden.lines[0].text.contains("no active checkpoint")
+        // Even repeating the same first question and summary text cannot revive a reset window.
+        messages.push(gateway.ChatMessage { role: "user", content: "pin" })
+        messages.push(compactor.summary_message("current"))
+        let again = dispatch_slash(slash_req("/context --source"), mut t, mut messages, 200, mut ctx)?
+        assert again.lines.len() == 1 && again.lines[0].text.contains("no active checkpoint")
+        assert std.sys.Fs.read_text(path)? == before
+
+        // A fixed 18-byte CRC suffix on this truncated line would start inside 中.
+        std.sys.write_text(path, "${before}a中xxxxxxxxxxxxxxxx\n")?
+        for command in ["/context", "/context --sources", "/context --source=two"] {
+            let normal = dispatch_slash(slash_req(command), mut t, mut messages, 200, mut ctx)?
+            assert normal.lines.len() == 3 && normal.lines[0].text.starts_with("context: ")
+        }
+        let broken = dispatch_slash(slash_req("/context --source"), mut t, mut messages, 200, mut ctx)?
+        assert broken.lines.len() == 1 && broken.lines[0].text.contains("bad log line 6")
+    }
+}
+
+test "context source: only covered original frames survive reset, pins, titles and checkpoints" {
+    let frames = [
+        session.Frame { kind: "item", seq: 2, turn: 1, item_type: "assistant", text: "old" },
+        session.Frame { kind: "item", seq: 4, turn: 2, item_type: "user", text: "repeat" },
+        session.Frame { kind: "item", seq: 5, turn: 2, item_type: "assistant", text: "answer" },
+        session.Frame { kind: "item", seq: 6, turn: 0, item_type: "context_checkpoint", text: "", summary: "old", covers_through_seq: 5 },
+        session.Frame { kind: "item", seq: 7, turn: 0, item_type: "title", text: "repeat" },
+        session.Frame { kind: "item", seq: 8, turn: 3, item_type: "user", text: "repeat" },
+        session.Frame { kind: "item", seq: 9, turn: 3, item_type: "assistant", text: "answer" },
+        session.Frame { kind: "item", seq: 11, turn: 0, item_type: "context_checkpoint", text: "", summary: "latest", covers_through_seq: 8, reset_through_seq: 2 },
+    ]
+    let messages = slash_messages()
+    messages.push(gateway.ChatMessage { role: "user", content: "repeat" })
+    messages.push(compactor.summary_message("latest"))
+    let lines = source_lines(frames[..], messages.view_of(), "", 2)
+    assert lines.len() == 3
+    assert lines[0] == "checkpoint seq 11 / covered seq 3..8"
+    assert lines[1] == "seq 8 user: repeat"
+    assert lines[2] == "seq 5 assistant: answer"
+    let miss = source_lines(frames[..], messages.view_of(), "old", 0)
+    assert miss.len() == 2 && miss[1].contains("no matches")
+    messages[2] = compactor.summary_message("old")
+    messages.push(compactor.summary_message("latest"))
+    let stale = source_lines(frames[..], messages.view_of(), "", 0)
+    assert stale.len() == 1 && stale[0].contains("no active checkpoint")
+    frames[6].seq = 8
+    assert source_lines(frames[..], messages.view_of(), "", 0)[0].contains("invalid sequence")
+}
+
+test "context source: a scoped checkpoint after reset exposes only new originals" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sim.SimClockStore(), std.sim.SimClock } {
+        let t = slash_turn_for("/s", "s", "fake")?
+        t.log.append_user(1, "pin")?
+        t.log.append_assistant(1, "old")?
+        t.log.append_checkpoint(3, "summary")?
+        t.reset_seq = t.log.seq_now()
+        t.log.append_user(2, "pin")?
+        t.log.append_assistant(2, "new")?
+        t.log.append_checkpoint(6, "summary", session.CheckpointScope { reset_through_seq: t.reset_seq })?
+        let messages = slash_messages()
+        for m in history("/s/log.jsonl")?.view_of() { messages.push(m.clone()) }
+        let lines = context_sources(t, messages.view_of(), "")
+        assert lines.len() == 2 && lines[1] == "seq 6 assistant: new"
+        messages[1].content = "different"
+        assert context_sources(t, messages.view_of(), "")[0].contains("no active checkpoint")
+    }
+}
+
+test "context source: slim copies with zero coverage or just the pin have no originals" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sim.SimClockStore(), std.sim.SimClock } {
+        let t = slash_turn_for("/s", "s", "fake")?
+        let messages = slash_messages()
+        assert context_sources(t, messages.view_of(), "")[0].contains("no active checkpoint")
+        t.log.append_checkpoint(0, "copy")?
+        messages.push(compactor.summary_message("copy"))
+        assert context_sources(t, messages.view_of(), "")[1].contains("no original")
+        t.log.append_user(1, "pin")?
+        t.log.append_checkpoint(3, "copy")?
+        messages.insert(1, gateway.ChatMessage { role: "user", content: "pin" })?
+        assert context_sources(t, messages.view_of(), "pin")[1].contains("no original")
+        t.log.append_checkpoint(9, "copy")?
+        assert context_sources(t, messages.view_of(), "")[0].contains("invalid checkpoint")
+    }
+}
+
+test "context source: separate tool frames, visible late UTF-8 matches and bounded terminal output" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sim.SimClockStore(), std.sim.SimClock } {
+        let t = slash_turn_for("/s", "s", "fake")?
+        t.log.append_user(1, "pin")?
+        t.log.append_assistant_tools(1, "[{\"id\":\"a\"},{\"id\":\"b\"}]")?
+        t.log.append_tool_result(1, "a", "other")?
+        let long = std.text.repeat("长", 7000)
+        t.log.append_tool_result(1, "b\x1b", "${long}\r\n\x1b\u{9b}中文 目标\u{7f}${long}")?
+        t.log.append_checkpoint(5, "summary")?
+        let messages = slash_messages()
+        messages.push(gateway.ChatMessage { role: "user", content: "pin" })
+        messages.push(compactor.summary_message("summary"))
+        let hit = context_sources(t, messages.view_of(), "中文 目标")
+        assert hit.len() == 2 && hit[1].starts_with("seq 5 tool_result (b): ...")
+        assert hit[1].contains("中文 目标") && hit[1].ends_with("...")
+        assert hit[1].len() < 240 && vt.sanitize_title(hit[1]) == hit[1]
+        let lines = context_sources(t, messages.view_of(), "")
+        assert lines.len() == 4 && lines[2] == "seq 4 tool_result (a): other"
+        assert lines[3].starts_with("seq 3 assistant tool_calls: ")
+        for i in 0..12 { t.log.append_assistant(2, "hit ${i}")? }
+        t.log.append_checkpoint(18, "summary")?
+        let many = context_sources(t, messages.view_of(), "hit")
+        assert many.len() == 10 && many[1] == "seq 18 assistant: hit 11"
+        assert many[9].contains("latest 8")
+        assert context_sources(t, messages.view_of(), long)[0].contains("keyword too long")
+    }
+}

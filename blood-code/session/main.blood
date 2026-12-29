@@ -257,6 +257,8 @@ fn check_line(line: str) -> str fails { BadLine } {
     let n = line.len()
     if n < 18u64 { fail BadLine { line: 0u64 } }
     let payload_len = n - 18u64
+    // A truncated line can put the fixed-size suffix inside a UTF-8 scalar.
+    if !std.text.is_char_boundary(line, payload_len) { fail BadLine { line: 0u64 } }
     let suffix = line[payload_len..n]
     if !std.text.starts_with(suffix, ",\"crc\":\"") { fail BadLine { line: 0u64 } }
     if !std.text.ends_with(suffix, "\"}") { fail BadLine { line: 0u64 } }

@@ -3,6 +3,16 @@ namespace cli
 // T-27a: slash 命令核心模块测试（纯函数，不接线）。
 // 组 1：parse_slash 的切词/trim/边界；组 2：classify_action 的分支与行数。
 
+test "slash: options need a whole first word and leave the remaining query intact" {
+    assert after_slash_word("--find", "--find") == .Some("")
+    assert after_slash_word("--find\t  API 测试  ", "--find") == .Some("\t  API 测试  ")
+    assert after_slash_word("--finder", "--find") is .None
+    assert after_slash_word("text --find", "--find") is .None
+    assert complete_count("/skills\t") == 0
+    assert skill_arg_prefix("/skills\t") == .Some("")
+    assert skill_arg_prefix("/skills a ") is .None
+}
+
 test "slash parse_slash splits name and trims payload" {
     let .Some(effort) = cli.parse_slash("/effort high") else {
         assert false
@@ -117,7 +127,7 @@ test "slash help_lines lists fx commands in fx order with padded columns" {
         "reset the current session context",
         "resume a saved session",
         "show runtime configuration and the session ID",
-        "show context usage breakdown (system / summary / recent / tool)",
+        "show context usage or inspect summary sources with --source [keyword]",
         "choose the reasoning effort for the current model",
         "list available skills",
         "copy the last assistant response",
