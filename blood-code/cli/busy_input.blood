@@ -1,0 +1,85 @@
+namespace cli
+
+/// 方向键和 kitty / modifyOtherKeys 可跨多次 read。只有单个 ESC 需要消歧，
+/// 已知的 CSI / SS3 前缀继续等字节，不随空轮询过期。
+fn busy_prefix(stream: view terminal.InputStream, pending: view std.bytes.Bytes) -> bool {
+    return stream.cursor.mode is .Key && pending.len() > 1 && pending.byte(0) == 27
+        && (pending.byte(1) == '[' || pending.byte(1) == 'O')
+}
+
+fn busy_interrupt(ev: view terminal.Event) -> bool {
+    let .Key { code, mods, kind } = ev else { return false }
+    if kind == terminal.KEY_RELEASE { return false }
+    if code == terminal.KEY_ESCAPE { return true }
+    if mods & terminal.MOD_CTRL == 0 && code != 3 && code != 4 { return false }
+    let line = vt.LineState.new(80)
+    let _ = vt.LineState.feed(mut line, ev, true)
+    return line.quit_pending
+}
+
+/// 跨 read 保存半包和解码状态。普通 raw 直接与空闲编辑器交接这两个字段。
+struct BusyScan {
+    stream: terminal.InputStream = terminal.input_stream(),
+    pending: std.bytes.Bytes = std.bytes.Bytes.new(),
+}
+
+/// 两种 raw 路径共用一个解码循环。编辑器消费事件，降级路径只保留非中断键
+/// 的原字节。Paste 的 span 指向 compact 前的完整缓冲区。
+fn BusyScan.decode(mut s: BusyScan, now: u64, flush_esc: bool, accept: (terminal.Event, [u8], std.bytes.Bytes) -> ()) -> bool {
+    if s.stream.observed == s.pending.len() && busy_prefix(s.stream, s.pending) { return false }
+    let bs = s.pending.view_of()
+    // 未闭合的粘贴也不能吞掉中断字节。只检查本次追加的字节。
+    let from = std.num.min(s.stream.observed, bs.len())
+    let quit = std.bytes.find_byte2(bs, from, bs.len(), 3, 4) < bs.len()
+    loop {
+        let start = s.stream.cursor.at
+        if s.stream.cursor.mode is .Key && start < bs.len() && bs[start] == 27 {
+            let next = start + 1
+            // ESC 加普通键只剥 ESC，余下字节仍交给解码器。
+            if (next == bs.len() && (flush_esc || quit)) || (next < bs.len() && bs[next] != '[' && bs[next] != 'O') {
+                quit = true
+                s.stream.cursor.at = next
+                continue
+            }
+        }
+        let ev = terminal.decode(mut s.stream, bs, now)
+        let end = s.stream.cursor.at
+        // 同一个 kitty 文本序列可以产生多个事件，后续事件不再消耗字节。
+        if end == start && ev is .None { break }
+        if busy_interrupt(ev) {
+            quit = true
+            continue
+        }
+        let raw = bs[start..end]
+        // terminal 将 CR 和 LF 都解为 Enter；仅裸 LF 还原成 Ctrl+J。
+        if ev is .Key { code, mods, kind } && code == terminal.KEY_ENTER && mods == 0 && raw.len() > 0 && raw[raw.len() - 1] == 10 {
+            accept(terminal.Event.Key { code: 10u32, mods: terminal.MOD_CTRL, kind }, raw, s.pending)
+        } else {
+            accept(ev, raw, s.pending)
+        }
+    }
+    terminal.compact_input(mut s.stream, mut s.pending)
+    return quit
+}
+
+/// 普通 raw：Enter 留在草稿，裸 LF 是 Ctrl+J；其余编辑沿用 LineState。
+fn busy_feed(mut ed: vt.Editor, bytes: [u8], now: u64) -> bool {
+    ed.buf.push_bytes(bytes)
+    let scan = BusyScan { stream: ed.stream, pending: std.mem.replace(mut ed.buf, std.bytes.Bytes.new()) }
+    let quit = scan.decode(now, false, { ev, _raw, pending =>
+        if ev is .Key { .. } {
+            let _ = vt.LineState.feed(mut ed.line, ev, true)
+        } else if ev is .Paste { span } {
+            let _ = ed.line.input.paste(std.bytes.Bytes.view_span(pending, span).to_str() ?? "")
+        }
+    })
+    ed.stream = scan.stream
+    ed.buf = scan.pending
+    return quit
+}
+
+fn BusyScan.drain(mut s: BusyScan, mut ahead: std.bytes.Bytes, idle: bool) -> bool {
+    return s.decode(std.perf.now_ns(), idle, { _ev, raw, _buf =>
+        for b in raw { ahead.push_byte(if b == 13 { 10 } else { b }) }
+    })
+}

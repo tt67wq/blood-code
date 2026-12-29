@@ -93,6 +93,8 @@ Prompt character: `❯`.
 
 During a turn, ESC / Ctrl+C only interrupt that turn and return to the prompt; the process does not exit.
 
+In raw mode you can edit a draft while the model is responding or a tool is running. Enter keeps the draft in the editor until the turn ends. Press Enter at the idle prompt to send it.
+
 ## Slash commands
 
 | Command | Description |

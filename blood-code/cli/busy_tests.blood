@@ -1,0 +1,313 @@
+namespace cli
+
+test "vt busy draft: raw Enter leaves the draft intact, only Ctrl+J and Shift+Enter split lines" {
+    let ed = vt.Editor.new(80, vt.Theme.plain())
+    let _ = vt.Editor.feed_bytes(mut ed, "开头", 1)
+    ed.line.record_history("上一句")
+    let keys = BusyKeys.editing(ed)
+    let .Some(draft) = std.mem.replace(mut keys.draft, .None) else { assert false; return }
+    assert !busy_feed(mut draft, "你我\x7f好\n第\x1b[13;2u三\r", 2)
+    assert vt.Editor.text(draft) == "开头你好\n第\n三"
+    assert vt.Editor.text(ed) == "开头"
+    keys.draft = .Some(draft)
+    keys.restore(mut ed)
+    assert vt.Editor.text(ed) == "开头你好\n第\n三"
+    assert vt.Editor.take_edits(mut ed).is_empty()
+    assert !ed.busy && ed.line.history.len() == 1
+    let _ = vt.Editor.feed_bytes(mut ed, b"\r", 3)
+    assert vt.Editor.take_edits(mut ed)[0] == (vt.Edit.Submit { text: "开头你好\n第\n三" })
+}
+
+test "vt busy draft: cursor edits, split arrows, paste and UTF-8 continue across handoff" {
+    let ed = vt.Editor.new(80, vt.Theme.plain())
+    let _ = vt.Editor.feed_bytes(mut ed, "甲乙\x1b[D", 1)
+    let keys = BusyKeys.editing(ed)
+    let .Some(draft) = std.mem.replace(mut keys.draft, .None) else { assert false; return }
+    assert !busy_feed(mut draft, "丙\x1b", 2)
+    assert !busy_feed(mut draft, b"[D", 3)
+    assert !busy_feed(mut draft, "\x1b[200~一\n二\x1b[201~", 4)
+    assert vt.Editor.text(draft) == "甲一\n二丙乙"
+    assert !busy_feed(mut draft, b"\xe4\xb8", 5)
+    keys.draft = .Some(draft)
+    keys.restore(mut ed)
+    let _ = vt.Editor.feed_bytes(mut ed, b"\xad", 6)
+    assert vt.Editor.text(ed) == "甲一\n二中丙乙"
+}
+
+test "vt busy draft: interrupts retain the draft without submitting it" {
+    for interrupt in ["\x03", "\x04", "\x1b[27u", "\x1b[99;5u", "\x1b[100;5u", "\x1b[99;5:2u", "\x1b[27;5;99~", "\x1b[27;5;100~"] {
+        let ed = vt.Editor.new(80, vt.Theme.plain())
+        ed.line.input.set_text("保留")
+        let keys = BusyKeys.editing(ed)
+        let .Some(draft) = std.mem.replace(mut keys.draft, .None) else { assert false; return }
+        assert !busy_feed(mut draft, "临时", 1)
+        keys.quit_pending = busy_feed(mut draft, "x\r${interrupt}y", 2)
+        assert keys.quit_pending
+        keys.draft = .Some(draft)
+        keys.restore(mut ed)
+        assert vt.Editor.text(ed) == "保留临时xy"
+        assert !ed.busy && !ed.line.quit_pending && vt.Editor.take_edits(mut ed).is_empty()
+    }
+    let ed = vt.Editor.new(80, vt.Theme.plain())
+    assert !busy_feed(mut ed, b"\x1b", 1)
+    assert busy_feed(mut ed, b"", 30_000_001)
+}
+
+test "vt busy draft: spinner, stream, tool card and final partial line own separate rows" {
+    provide { std.sys.Stdio.Capture, std.os.Libc } {
+        let ed = vt.Editor.new(80, vt.Theme.plain())
+        let screen = BusyView.new(.Editing, 80, ed.theme)
+        screen.paint(ed, 0, true)
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("thinking… 0.0s\r\n\r  ❯ ")
+        assert !busy_feed(mut ed, "草稿\n尾", 1)
+        screen.paint(ed, 1, true)
+        let before = std.sys.Stdio.Capture.stdout_text()?
+        assert before.ends_with("❯ 草稿\x1b[K\n\r    尾\x1b[K")
+        screen.event(.Delta { text: "流" }, ed.theme)
+        screen.paint(ed, 2, false)
+        assert std.sys.Stdio.Capture.stdout_text()? == before
+        screen.event(.Delta { text: "式\n未完" }, ed.theme)
+        screen.paint(ed, 2, false)
+        let streamed = std.sys.Stdio.Capture.stdout_text()?
+        assert streamed.contains("\x1b[2A\r\x1b[J  blood-code: 流式\r\n\r  ❯ 草稿")
+        assert !streamed.contains("未完")
+        screen.event(.ToolStart { name: "codemode", id: "t", script: "脚本" }, ed.theme)
+        screen.paint(ed, 3, false)
+        assert !busy_feed(mut ed, "\x7f改", 4)
+        screen.paint(ed, 4, true)
+        let tool = std.sys.Stdio.Capture.stdout_text()?
+        assert tool.contains("\x1b[1A\r\x1b[J  未完\r\n  ╭─ codemode")
+        assert tool.ends_with("❯ 草稿\x1b[K\n\r    改\x1b[K")
+        screen.event(.ToolDone { id: "t", result: "结果", ms: 12 }, ed.theme)
+        screen.event(.Delta { text: "收尾" }, ed.theme)
+        screen.finish(ed.theme)
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        assert out.contains("\x1b[1A\r\x1b[J  │ 结果\r\n  ╰")
+        assert out.ends_with(" Took 12ms \r\n  收尾\r\n")
+        assert !out.contains("blood-code: 收尾")
+        assert vt.Editor.text(ed) == "草稿\n改"
+    }
+}
+
+test "vt busy draft: real pump drains events before join and returns edits without a second read" {
+    provide { std.sys.Stdio.Capture, std.os.Libc, std.tasks.PoolTasks } {
+        let idle = vt.Editor.new(80, vt.Theme.plain())
+        let keys = BusyKeys.editing(idle)
+        let events = std.sync.Channel.unbounded<vt.Ev>()
+        let cancel = std.tasks.CancelSource.new()
+        let stop = std.tasks.CancelSource.new()
+        defer events.release()
+        defer cancel.close()
+        defer stop.close()
+        scope {
+            match events.try_send(.Delta { text: "流式\n" }) { .Ok(_) => (), .Err(_) => assert false }
+            let task = fork { keyboard_pump(events, cancel.share(), stop.token(), true, keys.draft.clone(), idle.theme, { mut chunk => {
+                chunk.push_str("中午\x7f文\r")
+                stop.cancel()
+            } }) }
+            let done = task.join_ok()
+            done.restore(mut idle)
+            assert !done.quit_pending && !cancel.token().is_cancelled()
+            assert vt.Editor.text(idle) == "中文"
+            let out = std.sys.Stdio.Capture.stdout_text()?
+            assert out == "  blood-code: 流式\r\n\r  ❯ 中文\x1b[K\r\x1b[J"
+        }
+    }
+}
+
+test "vt busy draft: cancellation reaches the engine token and final events still drain" {
+    provide { std.sys.Stdio.Capture, std.os.Libc, std.tasks.PoolTasks } {
+        let events = std.sync.Channel.unbounded<vt.Ev>()
+        let cancel = std.tasks.CancelSource.new()
+        let stop = std.tasks.CancelSource.new()
+        defer events.release()
+        defer cancel.close()
+        defer stop.close()
+        scope {
+            match events.try_send(.Delta { text: "残行" }) { .Ok(_) => (), .Err(_) => assert false }
+            let task = fork { keyboard_pump(events, cancel.share(), stop.token(), true, .Some(vt.Editor.new(80, vt.Theme.plain())), vt.Theme.plain(), { mut chunk => {
+                chunk.push_str("保留\r\x03\x1b")
+                stop.cancel()
+            } }) }
+            let done = task.join_ok()
+            assert done.quit_pending && cancel.token().is_cancelled()
+            let idle = vt.Editor.new(80, vt.Theme.plain())
+            done.restore(mut idle)
+            let _ = vt.Editor.feed_bytes(mut idle, b"", std.perf.now_ns() + 60_000_000)
+            assert vt.Editor.text(idle) == "保留"
+            assert vt.Editor.take_edits(mut idle).is_empty()
+            assert std.sys.Stdio.Capture.stdout_text()? == "  blood-code: 残行\r\n"
+        }
+    }
+}
+
+test "vt busy draft: wide draft wraps before the edge and clears only rows it actually painted" {
+    provide { std.sys.Stdio.Capture, std.os.Libc } {
+        let ed = vt.Editor.new(16, vt.Theme.plain())
+        let screen = BusyView.new(.Editing, 16, ed.theme)
+        assert !busy_feed(mut ed, "一二三四五六", 1)
+        screen.paint(ed, 0, true)
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        assert !out.contains("thinking…")
+        assert out.ends_with("❯ 一二三四五\x1b[K\n\r    六\x1b[K")
+        screen.event(.Delta { text: "正文\n" }, ed.theme)
+        assert std.sys.Stdio.Capture.stdout_text()?.ends_with("\x1b[2A\r\x1b[J  blood-code: 正文\r\n")
+        assert vt.Editor.text(ed) == "一二三四五六"
+    }
+}
+
+test "vt busy draft: a trailing ESC cancels even when stop arrives before the next poll" {
+    provide { std.sys.Stdio.Capture, std.os.Libc, std.tasks.PoolTasks } {
+        let events = std.sync.Channel.unbounded<vt.Ev>()
+        let cancel = std.tasks.CancelSource.new()
+        let stop = std.tasks.CancelSource.new()
+        defer events.release()
+        defer cancel.close()
+        defer stop.close()
+        let keys = keyboard_pump(events, cancel.share(), stop.token(), true, .Some(vt.Editor.new(80, vt.Theme.plain())), vt.Theme.plain(), { mut chunk => {
+            chunk.push_str("草稿\x1b")
+            stop.cancel()
+        } })
+        assert keys.quit_pending && cancel.token().is_cancelled()
+    }
+}
+
+test "vt busy draft: cooked fallback still normalizes CR, keeps type-ahead and streams to the right fd" {
+    provide { std.sys.Stdio.Capture, std.os.Libc, std.tasks.PoolTasks } {
+        let events = std.sync.Channel.unbounded<vt.Ev>()
+        let cancel = std.tasks.CancelSource.new()
+        let stop = std.tasks.CancelSource.new()
+        defer events.release()
+        defer cancel.close()
+        defer stop.close()
+        match events.try_send(.Thinking { text: "想法" }) { .Ok(_) => (), .Err(_) => assert false }
+        match events.try_send(.Warning { text: "提醒" }) { .Ok(_) => (), .Err(_) => assert false }
+        let keys = keyboard_pump(events, cancel.share(), stop.token(), false, .None, vt.Theme.plain(), { mut chunk => {
+            chunk.push_str("一\r二")
+            stop.cancel()
+        } })
+        assert keys.ahead.to_str()? == "一\n二"
+        assert !keys.quit_pending && keys.draft is .None
+        assert std.sys.Stdio.Capture.stdout_text()? == "  ⋯ thinking\n  想法\n"
+        assert std.sys.Stdio.Capture.stderr_text()? == "  ⚠ 提醒\n"
+    }
+}
+
+test "vt busy draft: viewport follows the caret without scrolling a tall paste into history" {
+    let ed = vt.Editor.new(80, vt.Theme.plain())
+    assert !busy_feed(mut ed, "\x1b[200~甲\n乙\n丙\n丁\x1b[201~", 1)
+    let visible = busy_block(ed, 2)
+    assert visible.geom.caret_row == 1 && visible.geom.total == 2
+    assert visible.seq.to_str()? == "\r  ❯ 丙\x1b[K\n\r    丁\x1b[K"
+    assert vt.Editor.text(ed) == "甲\n乙\n丙\n丁"
+}
+
+test "vt busy draft: cancellation is not hidden by a partial paste or adjacent text" {
+    for keys in ["\x1b[200~abc\x04", "a\x1bb", "\x1b[27;2u"] {
+        let ed = vt.Editor.new(80, vt.Theme.plain())
+        assert busy_feed(mut ed, keys, 1)
+    }
+}
+
+test "vt busy draft: stop before the first poll drains queued events once without starting a prompt" {
+    provide { std.sys.Stdio.Capture, std.os.Libc, std.tasks.PoolTasks } {
+        let events = std.sync.Channel.unbounded<vt.Ev>()
+        let cancel = std.tasks.CancelSource.new()
+        let stop = std.tasks.CancelSource.new()
+        defer events.release()
+        defer cancel.close()
+        defer stop.close()
+        match events.try_send(.Delta { text: "第一行\n最" }) { .Ok(_) => (), .Err(_) => assert false }
+        match events.try_send(.Delta { text: "后一行" }) { .Ok(_) => (), .Err(_) => assert false }
+        stop.cancel()
+        let keys = keyboard_pump(events, cancel.share(), stop.token(), true, .Some(vt.Editor.new(80, vt.Theme.plain())), vt.Theme.plain(), { mut chunk => chunk.push_str("\x03") })
+        assert !keys.quit_pending && events.len() == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "  blood-code: 第一行\r\n  最后一行\r\n"
+    }
+}
+
+test "vt busy draft: split ESC keeps T-25 cancellation semantics across reads" {
+    let ed = vt.Editor.new(80, vt.Theme.plain())
+    assert !busy_feed(mut ed, b"\x1b[27;", 1)
+    assert busy_feed(mut ed, b"2u", 2)
+    let alt = vt.Editor.new(80, vt.Theme.plain())
+    assert !busy_feed(mut alt, b"\x1b", 1)
+    assert busy_feed(mut alt, b"x", 2)
+}
+
+test "vt busy draft: releases, arrows and split CSI-u and SS3 survive idle polls" {
+    let ed = vt.Editor.new(80, vt.Theme.plain())
+    assert !busy_feed(mut ed, "a\x1b", 1)
+    assert !busy_feed(mut ed, "[A\x1bO", 2)
+    assert !busy_feed(mut ed, "", 60_000_000)
+    assert !busy_feed(mut ed, "D\x1b[99u\x1b[99;5:3u\x1b[100;5:3u\x1b[27;1:3u", 61_000_000)
+    assert vt.Editor.text(ed) == "ca"
+    assert !busy_feed(mut ed, "\x1b[99;", 62_000_000)
+    assert !busy_feed(mut ed, "", 120_000_000)
+    assert busy_feed(mut ed, "5u后", 121_000_000)
+    assert vt.Editor.text(ed) == "c后a"
+    assert !busy_feed(mut ed, "\x1b[27;5;", 122_000_000)
+    assert busy_feed(mut ed, "100~", 123_000_000)
+    assert busy_feed(mut ed, "\x1b[97;1;97:98u\x03", 124_000_000)
+}
+
+test "vt busy draft: temporary raw spinner clears only its own line" {
+    provide { std.sys.Stdio.Capture, std.os.Libc } {
+        let ed = vt.Editor.new(80, vt.Theme.plain())
+        let screen = BusyView.new(.TemporaryRaw, 80, ed.theme)
+        screen.paint(ed, 0, false)
+        screen.event(.Delta { text: "确认\n" }, ed.theme)
+        screen.finish(ed.theme)
+        assert std.sys.Stdio.Capture.stdout_text()? == "${vt.spinner_line(0, 0, ed.theme)}${vt.spinner_clear()}  blood-code: 确认\r\n"
+    }
+}
+
+test "vt busy draft: Enter in either key protocol preserves text and caret across multiple reads" {
+    let ed = vt.Editor.new(80, vt.Theme.plain())
+    assert !busy_feed(mut ed, "甲丙\x1b[D\r", 1)
+    assert !busy_feed(mut ed, "\x1b[13u乙\x1b[27;1;13~", 2)
+    assert vt.Editor.text(ed) == "甲乙丙"
+    assert ed.line.input.caret() == "甲乙".len()
+    assert vt.Editor.take_edits(mut ed).is_empty() && ed.line.history.is_empty()
+}
+
+test "vt busy draft: temporary raw pump decodes split control keys before returning type-ahead" {
+    provide { std.sys.Stdio.Capture, std.os.Libc, std.tasks.PoolTasks } {
+        let events = std.sync.Channel.unbounded<vt.Ev>()
+        let reads = std.sync.Channel.unbounded<str>()
+        let cancel = std.tasks.CancelSource.new()
+        let stop = std.tasks.CancelSource.new()
+        defer events.release()
+        defer reads.release()
+        defer cancel.close()
+        defer stop.close()
+        for piece in ["甲\x1b[A\x1bO", "D\x1b[99;5:3u乙\x1b[27;5;", "", "100~尾\r"] {
+            match reads.try_send(piece.clone()) { .Ok(_) => (), .Err(_) => assert false }
+        }
+        let keys = keyboard_pump(events, cancel.share(), stop.token(), true, .None, vt.Theme.plain(), { mut chunk => {
+            if reads.try_recv() is .Ok(piece) { chunk.push_str(piece) }
+            if reads.len() == 0 { stop.cancel() }
+        } })
+        assert keys.quit_pending && cancel.token().is_cancelled()
+        assert keys.draft is .None
+        assert keys.ahead.to_str()? == "甲\x1b[A\x1bOD\x1b[99;5:3u乙尾\n"
+        assert !std.sys.Stdio.Capture.stdout_text()?.contains("❯")
+    }
+}
+
+test "vt busy draft: temporary raw still strips a trailing ESC in the interrupt batch" {
+    provide { std.sys.Stdio.Capture, std.os.Libc, std.tasks.PoolTasks } {
+        let events = std.sync.Channel.unbounded<vt.Ev>()
+        let cancel = std.tasks.CancelSource.new()
+        let stop = std.tasks.CancelSource.new()
+        defer events.release()
+        defer cancel.close()
+        defer stop.close()
+        let keys = keyboard_pump(events, cancel.share(), stop.token(), true, .None, vt.Theme.plain(), { mut chunk => {
+            chunk.push_str("保留\x1b[99;5u\x1b")
+            stop.cancel()
+        } })
+        assert keys.quit_pending && cancel.token().is_cancelled()
+        assert keys.ahead.to_str()? == "保留"
+    }
+}

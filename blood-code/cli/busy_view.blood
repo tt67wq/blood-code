@@ -1,0 +1,161 @@
+namespace cli
+
+@derive(Copy)
+enum BusyMode {
+    Cooked,
+    TemporaryRaw,
+    Editing,
+}
+
+/// 唯一的回合输出面。永久行始终追加在临时块（spinner + 草稿）之前；
+/// 同一批事件只需撤下、重画一次，没凑成行的 Delta 不碰终端。
+struct BusyView {
+    mode: BusyMode,
+    spinning: bool,
+    frame: u64 = 0,
+    block: Option<vt.Rendered> = .None,
+    height: u64 = 24,
+    caret_row: Option<u64> = .None,
+    md: vt.MarkdownStream,
+    tv: vt.ThinkingView,
+    prefixed: bool = false,
+}
+
+fn BusyView.new(mode: BusyMode, cols: u64, th: vt.Theme) -> BusyView {
+    return BusyView { spinning: !(mode is .Cooked), mode, md: vt.MarkdownStream.new_with_cols(th.clone(), cols), tv: vt.ThinkingView.new(th.clone()) }
+}
+
+/// 块顶以下只有临时内容。回到块顶清至屏尾，不走提交清块的额外换行。
+fn BusyView.clear(mut s: BusyView) needs { std.sys.Stdio } {
+    let .Some(row) = std.mem.replace(mut s.caret_row, .None) else { return }
+    if s.mode is .TemporaryRaw {
+        std.sys.Stdio.write_out(std.bytes.of_str(vt.spinner_clear()).view_of()) ?? ()
+        return
+    }
+    let up = if row == 0 { "" } else { "\x1b[${row}A" }
+    std.sys.Stdio.write_out(std.bytes.of_str("${up}\r\x1b[J").view_of()) ?? ()
+}
+
+/// 只在显示副本上按簇折行。显式换行使擦除行数与实际输出相同，
+/// 避免依赖终端在右缘如何折宽字符。超高草稿只画光标所在的窗口。
+fn busy_block(ed: view vt.Editor, height: u64) -> vt.Rendered {
+    let text = vt.Editor.text(ed)
+    let caret = ed.line.input.caret()
+    let cols = ed.line.cols.to_u64()
+    let pad = vt.GUTTER + 2 + vt.RIGHT
+    let limit = if cols > pad + 2 { cols - pad } else { 2u64 }
+    if text.len() <= limit && !text.contains("\n") {
+        return vt.block_render(text, caret, 0, .None, ed.theme)
+    }
+    let display = ""
+    let starts = Vec.new<u64>()
+    starts.push(0)
+    let pos: u64 = 0
+    let width: u64 = 0
+    let cursor: u64 = 0
+    let row: u64 = 0
+    loop {
+        let next = if pos < text.len() { std.text.next_grapheme(text, pos) } else { pos }
+        let part = text[pos..next]
+        let cells = std.text.str_width(part)
+        if part != "\n" && width + cells > limit {
+            display.push("\n")
+            starts.push(display.len())
+            width = 0
+        }
+        if pos == caret {
+            cursor = display.len()
+            row = starts.len() - 1
+        }
+        if pos == text.len() { break }
+        display.push(part)
+        if part == "\n" {
+            starts.push(display.len())
+            width = 0
+        } else { width += cells }
+        pos = next
+    }
+    let top = if row >= height { row + 1 - height } else { 0 }
+    let bottom = if top + height < starts.len() { starts[top + height] - 1 } else { display.len() }
+    return vt.block_render(display[starts[top]..bottom], cursor - starts[top], 0, .None, ed.theme)
+}
+
+/// 逐批重绘；上一批没有可见输出时，只有按键或换帧才需要重画。
+fn BusyView.paint(mut s: BusyView, ed: view vt.Editor, elapsed: u64, changed: bool) needs { std.sys.Stdio } {
+    let editing = s.mode is .Editing
+    if !s.spinning && !editing { return }
+    let frame = elapsed / 120_000_000
+    if !changed && s.caret_row is .Some(_) && (!s.spinning || s.frame == frame) { return }
+    s.frame = frame
+    s.clear()
+    let out = std.bytes.Bytes.new()
+    let row: u64 = 0
+    if s.spinning && (!editing || s.height > 1) {
+        // 窄屏时只画帧，spinner 始终只占一行。
+        if ed.line.cols < 24 {
+            out.push_str(vt.spinner_frame(frame))
+        } else {
+            out.push_str(vt.spinner_line(frame, elapsed, ed.theme))
+        }
+        if editing {
+            out.push_str("\r\n")
+            row += 1
+        }
+    }
+    if editing {
+        // spinner 换帧或输出新行时，未编辑的长草稿不必重新折行。
+        if changed || s.block is .None { s.block = .Some(busy_block(ed, s.height - row)) }
+        if s.block is .Some(block) {
+            out.push_bytes(block.seq.view_of())
+            row += block.geom.caret_row
+        }
+    }
+    s.caret_row = .Some(row)
+    std.sys.Stdio.write_out(out.view_of()) ?? ()
+}
+
+fn BusyView.before_output(mut s: BusyView) needs { std.sys.Stdio } {
+    s.clear()
+    if s.spinning {
+        s.spinning = false
+        s.block = .None // spinner 让出一行，草稿可见高度变化
+    }
+}
+
+fn BusyView.lines(mut s: BusyView, rows: [vt.Line], th: vt.Theme) needs { std.sys.Stdio, std.os.Libc } {
+    if rows.len() == 0 { return }
+    s.before_output()
+    emit_lines_raw(rows, !(s.mode is .Cooked), th) ?? ()
+}
+
+fn BusyView.body(mut s: BusyView, rows: Vec<vt.Line>, th: vt.Theme) needs { std.sys.Stdio, std.os.Libc } {
+    if rows.len() == 0 { return }
+    s.before_output()
+    emit_md_lines(rows, !(s.mode is .Cooked), mut s.prefixed, th) ?? ()
+}
+
+fn BusyView.event(mut s: BusyView, ev: view vt.Ev, th: vt.Theme) needs { std.sys.Stdio, std.os.Libc } {
+    if ev is .Thinking { text } {
+        let lines = s.tv.feed(text)
+        s.lines(lines.view_of(), th)
+        return
+    }
+    let settled = s.tv.finish("")
+    s.lines(settled.view_of(), th)
+    if ev is .Delta { text } {
+        let rows = s.md.feed(text)
+        s.body(rows, th)
+        return
+    }
+    let tail = s.md.flush()
+    s.body(tail, th)
+    s.lines(vt.event_lines(ev, th).view_of(), th)
+}
+
+fn BusyView.finish(mut s: BusyView, th: vt.Theme) needs { std.sys.Stdio, std.os.Libc } {
+    s.clear()
+    let settled = s.tv.finish("")
+    s.lines(settled.view_of(), th)
+    let tail = s.md.flush()
+    s.body(tail, th)
+}
