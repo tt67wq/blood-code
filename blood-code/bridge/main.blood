@@ -375,13 +375,3 @@ fn web_fetch_cancel(args: std.json.Value, cancel: Option<std.tasks.CancelToken>)
     }
     return "{\"status\":${status},\"body\":${std.json.encode(body)}}"
 }
-
-/// One-shot smoke: `blood run bridge.main` dispatches a real echo.
-pub fn main() -> u8 fails { std.sys.IoError } {
-    provide { std.sys.Host, http.DnsLookup, http.tls.Live, std.tasks.PoolTasks } {
-        let out = dispatch("run_command", "{\"command\":\"echo bridge ok\"}")
-        std.sys.Stdio.write_out(out)?
-        std.sys.Stdio.write_out("\n")?
-    }
-    return 0u8
-}

@@ -400,3 +400,16 @@ test "compact_messages A: first user message is always kept verbatim, never summ
     assert compacted[compacted.len() - 1].content == "最新问题"
 }
 
+
+test "history ignores title frames (title is metadata only)" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sim.SimClockStore(), std.sim.SimClock } {
+        let dir = cli.resume_dir("/home", "titlemeta")
+        std.sys.Fs.make_dir_all(dir)?
+        let log = session.Log.create(dir, "titlemeta", "/ws")?
+        log.append_user(1, "q")?
+        log.append_title("第一个标题")?
+        let hist = cli.history("${dir}/log.jsonl")?
+        assert hist.len() == 1
+        assert hist[0].role == "user" && hist[0].content == "q"
+    }
+}
