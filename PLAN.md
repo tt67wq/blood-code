@@ -130,6 +130,8 @@ M0–M5 + T-16..T-65 全部完成（详情见 git log 与 .agents/tasks/）；�
 
 #### 7. 行内代码高亮太黑 + theme 读取（S，低风险）
 
+✅ 已对齐 fx theme（T-75 + T-77 + T-79，merge `0ba507e`；541 测试绿）：内置色板 = fx_dark/fx_light（code 纯前景无底色）；`theme: "fx-paper-light"` 等名字读 `~/.blood-code/themes/` → `~/.fx/themes/` 的 fx native JSON（hex→truecolor/256、sibling 变体交换、回退 builtin）；raw 探测加 CSI ?996n→?997;1n/2n（rex 只此应答），probe 前移到 banner/prefill 首绘前。
+
 ✅ 已落：T-73（merge `547c25e`，pass `sha=4843e89`；518 测试绿）——settings.theme 宽松读取 + 主题名含 light/dark 识别（NO_COLOR > BLOOD_CODE_THEME > settings.theme > COLORFGBG > dark），显式来源跳过 OSC 11 探测；浅底走 light（code=236/254 不再黑块）。
 
 - [ ] 行内代码高亮黑黢黢（VT 外观，待排期，未派发）：用户贴图（浅底终端）里行内 `code` 是深灰底亮字块（`is_box_table_line` / `wrap_margined` / `line.table: bool` 等），与浅色背景反差过大。排查线索：截图配色等于 `Theme.dark().code`（`ESC[38;5;252;48;5;238m`，`vt/main.blood:630`）；用户 `~/.blood-code/settings.json` 的 `theme: "fx-paper-light"` 被忽略（`config.Settings` 无 theme 字段，`config/main.blood` 不读；主题只走 `NO_COLOR > BLOOD_CODE_THEME > COLORFGBG > OSC 11`，终端不答 OSC 11/探测失败就默认 dark，浅底终端落 dark 调色）。① 修主题来源：读 settings.theme（至少识别 light/dark/auto；`fx-paper-light` 这类含 light 的名字按 light，非法/未知→现有回退），显式主题优先于/兜底 OSC 11 猜测；② 调浅底行内 code 样式：不要深色块，改柔和浅灰底（如现 `Theme.light().code = 38;5;236;48;5;254`）或无底色深字/加粗，确保与 light 其它色协调且 gutter 不被底色污染；dark 保持高对比但可微调不刺眼；③ 测试：theme 选择单测（settings.theme / env / OSC11 fallback）、light/dark/NO_COLOR 行内 code ANSI 快照、PTY 浅底终端验证不再黑块；落点 `vt/main.blood` Theme.light/dark code + `cli/vt.blood` theme 初始化/probe + `config/main.blood`。
