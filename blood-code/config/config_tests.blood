@@ -95,6 +95,52 @@ test "config.load resolves --effort argv through the mapping into settings.effor
     }
 }
 
+test "config default effort: settings top-level effort maps through reasoning_efforts" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sim.SimEnvStore(), std.sim.SimSysEnv } {
+        std.sim.Env.set_var("HOME", "/home")
+        std.sys.Fs.make_dir_all("/home/.blood-code")?
+        // 顶层 effort: "high"（无 --effort flag）→ 映射成 wire "high"
+        let with_top = "{\"provider\":\"magpie\",\"effort\":\"high\",\"providers\":{\"magpie\":{\"base_url\":\"http://127.0.0.1:3425/v1\",\"model_metadata\":{\"dewu/qwen4-max\":{\"reasoning_efforts\":{\"high\":{\"reasoning_effort\":\"wire-high\"},\"low\":{\"reasoning_effort\":\"wire-low\"}}}}}},\"models\":{\"magpie\":\"dewu/qwen4-max\"}}"
+        std.sys.write_text("/home/.blood-code/settings.json", with_top)?
+        let c = config.load()?
+        assert c.effort == "wire-high"
+    }
+}
+
+test "config default effort: --effort overrides the settings default" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sim.SimEnvStore(), std.sim.SimSysEnv } {
+        std.sim.Env.set_var("HOME", "/home")
+        std.sim.Env.push_arg("--effort")
+        std.sim.Env.push_arg("low")
+        std.sys.Fs.make_dir_all("/home/.blood-code")?
+        let with_top = "{\"provider\":\"magpie\",\"effort\":\"high\",\"providers\":{\"magpie\":{\"base_url\":\"http://127.0.0.1:3425/v1\",\"model_metadata\":{\"dewu/qwen4-max\":{\"reasoning_efforts\":{\"high\":{\"reasoning_effort\":\"wire-high\"},\"low\":{\"reasoning_effort\":\"wire-low\"}}}}}},\"models\":{\"magpie\":\"dewu/qwen4-max\"}}"
+        std.sys.write_text("/home/.blood-code/settings.json", with_top)?
+        let c = config.load()?
+        assert c.effort == "wire-low"
+    }
+}
+
+test "config default effort: absent/unmapped/non-string top-level effort falls back to empty" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sim.SimEnvStore(), std.sim.SimSysEnv } {
+        std.sim.Env.set_var("HOME", "/home")
+        std.sys.Fs.make_dir_all("/home/.blood-code")?
+        // 每种坏形态：缺失 / 未映射 / 非字符串 / 空串 → "" 且不报错
+        let tops = [
+            "",
+            ",\"effort\":\"turbo\"",
+            ",\"effort\":123",
+            ",\"effort\":\"\"",
+            ",\"effort\":null",
+        ]
+        for top in tops {
+            std.sys.write_text("/home/.blood-code/settings.json",
+                "{\"provider\":\"magpie\"${top},\"providers\":{\"magpie\":{\"base_url\":\"http://127.0.0.1:3425/v1\",\"model_metadata\":{\"dewu/qwen4-max\":{\"reasoning_efforts\":{\"high\":{\"reasoning_effort\":\"wire-high\"}}}}}},\"models\":{\"magpie\":\"dewu/qwen4-max\"}}")?
+            let c = config.load()?
+            assert c.effort == ""
+        }
+    }
+}
+
 test "config t19: context_window read from providers.model_metadata[model]" {
     provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home")])?) } {
         std.sys.Fs.make_dir_all("/home/.blood-code")?

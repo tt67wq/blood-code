@@ -43,6 +43,7 @@ make lint     # blood lint
 |---|---|
 | `provider` | 当前 provider 名 |
 | `models.<provider>` | 该 provider 使用的模型名 |
+| `effort` | 顶层；未给 `--effort` 时的默认推理力度（须在 reasoning_efforts 映射内，未映射忽略） |
 | `providers.<provider>.base_url` | 网关地址（请求发往 `<base_url>/chat/completions`） |
 | `providers.<provider>.auth` | 网关鉴权配置 |
 | `providers.<provider>.model_metadata.<model>.context_window` | 模型上下文窗口，用于压缩预算与状态行 |
@@ -65,13 +66,11 @@ make lint     # blood lint
 
 ```sh
 blood-code                          # VT 交互（无参即进；需要真终端）
-blood-code --tui                    # 同上
-blood-code --tui --resume <id>      # 续会话进 VT 交互（预填历史）
-blood-code --resume <id>            # 同上
+blood-code --resume <id>            # 续会话进 VT 交互（预填历史）
 blood-code --resume <id> "一句话"    # 续会话单轮（stdout 流式输出）
 blood-code "一句话"                  # 新会话单轮
 blood-code --list                   # 最近 20 条会话列表
-blood-code --slim <id>              # 把最近一次压缩摘要和未覆盖的历史复制为新会话，原会话保留
+blood-code --slim <id>              # 将压缩后续聊所需的首问、摘要和尾段复制为新会话，保留原会话
 blood-code --effort <level> ...     # 对话模式可加；level 须在模型 reasoning_efforts 映射内
 ```
 

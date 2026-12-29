@@ -2,6 +2,7 @@ namespace session
 
 @derive(Copy)
 pub struct SlimStats {
+    /// Retained conversation turns, counting a pinned question only once.
     pub history_turns: u64,
     pub before: u64,
     pub after: u64,
@@ -20,7 +21,7 @@ fn session_bytes(dir: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError, 
     return n
 }
 
-/// Write a new session from the last checkpoint and its uncovered tail.
+/// Copy the pinned question, latest checkpoint and uncovered tail.
 /// A single snapshot supplies both the verified frames and the original bytes.
 pub fn slim(root: str, id: str, new_id: str) -> SlimStats
     needs { std.sys.Fs, std.sys.Clock }
@@ -28,20 +29,8 @@ pub fn slim(root: str, id: str, new_id: str) -> SlimStats
 {
     let copy = SessionCopy.begin(root, id, new_id)?
     errdefer { copy.discard() }
-    let latest = 0u64
-    let title = 0u64
-    let last_turn = 0u64
-    let last_turn_seq = 0u64
-    for i in 1..copy.frames.len() {
-        let f = copy.frames[i]
-        if f.turn > last_turn {
-            last_turn = f.turn
-            last_turn_seq = f.seq
-        }
-        if f.item_type == "context_checkpoint" { latest = i }
-        if f.item_type == "title" && !f.text.is_empty() { title = f.seq }
-    }
-    if latest == 0 { fail CopyError { why: "no checkpoint; run /compact first" } }
+    let cut = history_cut(copy.frames.view_of())
+    let .Some(latest) = cut.checkpoint_at else { fail CopyError { why: "no checkpoint; run /compact first" } }
     let cp = copy.frames[latest]
     if cp.summary.trim().is_empty() || cp.covers_through_seq >= cp.seq {
         fail CopyError { why: "invalid context checkpoint" }
@@ -52,21 +41,33 @@ pub fn slim(root: str, id: str, new_id: str) -> SlimStats
         let _ = std.json.Cursor.new(raw).field("data")?.field("covers_through_seq")?.as_u64()?
     }
     let before = session_bytes(copy.source)?
-    // Keep turn continuity even if the checkpoint covers the whole log.
-    let covered_turn = if last_turn_seq <= cp.covers_through_seq || last_turn_seq == cp.seq { last_turn } else { 0 }
-    copy.log.append_checkpoint(0, cp.summary, covered_turn)?
+    // Cover the copied question at its new seq. With no pinned question
+    // zero leaves every tail user after the summary, including on re-slim.
+    let covers = 0u64
     let turns = 0u64
-    let last = 0u64
+    let kept_turn = 0u64
+    if cut.first_user_at is .Some(first) {
+        copy.append(first)?
+        covers = copy.log.seq_now()
+        kept_turn = copy.frames[first].turn
+        if kept_turn > 0 { turns = 1 }
+    }
+    let last_turn = 0u64
     for i in 1..copy.frames.len() {
         let f = copy.frames[i]
-        if f.item_type == "context_checkpoint" { continue }
-        // A /rename before the cut still names the resumed session.
-        if f.seq <= cp.covers_through_seq && f.seq != title { continue }
-        if f.turn > last {
+        if f.turn > last_turn { last_turn = f.turn }
+        if cut.in_tail(f) && f.turn > kept_turn {
             turns += 1
-            last = f.turn
+            kept_turn = f.turn
         }
-        copy.append(i)?
+    }
+    // A discarded checkpoint can itself be the sole record of the last turn.
+    let carry = if last_turn > kept_turn { last_turn } else { 0 }
+    copy.log.append_checkpoint(covers, cp.summary, CheckpointScope { turn: carry })?
+    // A /rename before the cut still names the resumed session.
+    let title = last_title_at(copy.frames.view_of())
+    for i in 1..copy.frames.len() {
+        if i == title || cut.in_tail(copy.frames[i]) { copy.append(i)? }
     }
     let after = session_bytes(copy.log.dir)?
     copy.publish()?

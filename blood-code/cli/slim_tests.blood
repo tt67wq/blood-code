@@ -11,6 +11,8 @@ test "slim: command takes exactly one session id" {
     assert extra is .None
     let traversal: Option<Args> = try parse_args(["--slim", "../other"])
     assert traversal is .None
+    let effort: Option<Args> = try parse_args(["--effort", "high", "--slim", "abc"])
+    assert effort is .None
 }
 
 test "slim: newest checkpoint plus original tail replays and continues" {
@@ -21,17 +23,19 @@ test "slim: newest checkpoint plus original tail replays and continues" {
         let dir = resume_dir(home, "old")
         let log = open_log(home, "old", "/项目")?
         std.sys.Fs.make_dir_all("${dir}/images")?
-        std.sys.write_text("${dir}/images/1.png", "unused")?
+        std.sys.write_text("${dir}/images/1.png", "first")?
+        std.sys.write_text("${dir}/images/old.png", "unused")?
         std.sys.write_text("${dir}/images/2.png", "retained")?
+        log.append_title("旧标题")?
         log.append_title("手动标题")?
-        log.append_user_images(1, std.text.repeat("旧", 800), ["images/1.png"])?
+        log.append_user_images(1, "首问", ["images/1.png"])?
         log.append_assistant(1, "a")?
         log.append_checkpoint(4, "first")?
-        log.append_user(2, "also covered")?
+        log.append_user_images(2, std.text.repeat("旧", 800), ["images/old.png"])?
         log.append_assistant(2, "b")?
         let covers = log.seq_now()
-        log.append_user_images(3, "tail", ["images/2.png"])?
-        log.append_assistant_tools(3, "[{\"id\":\"c\"}]")?
+        log.append_user_images(3, "tail", ["images/2.png", "images/1.png"])?
+        log.append_assistant_tools(3, "[{\"id\":\"c\",\"type\":\"function\",\"function\":{\"name\":\"codemode\",\"arguments\":\"{}\"}}]")?
         log.append_tool_result(3, "c", "done")?
         // An uncovered tool turn can precede the checkpoint on disk.
         log.append_checkpoint(covers, "最新摘要")?
@@ -40,33 +44,48 @@ test "slim: newest checkpoint plus original tail replays and continues" {
         let before = std.sys.Fs.read_text(old_path)?
         let stats = session.slim(sessions_dir(home), "old", "copy")?
         assert stats.after < stats.before
-        assert stats.history_turns == 1
+        assert stats.history_turns == 2
         assert std.sys.Fs.read_text(old_path)? == before
         let dest = resume_dir(home, "copy")
-        assert !std.sys.Fs.exists("${dest}/images/1.png")?
-        assert std.sys.Fs.read_text("${dest}/images/2.png")? == "retained"
-        let frames = session.replay("${dest}/log.jsonl")?
-        assert frames[0].workspace == "/项目"
-        assert frames[1].item_type == "context_checkpoint"
-        assert frames[1].covers_through_seq == 0
-        assert frames[1].summary == "最新摘要"
-        assert session.title_of(frames.view_of()) == "手动标题"
-        assert frames.len() == 7
-        for i in 0..frames.len() { assert frames[i].seq == i + 1 }
-        assert frames[6].turn == 3
-        let src = history(old_path)?
-        let dst = history("${dest}/log.jsonl")?
-        assert dst.len() == 5 && dst.len() == src.len()
-        for i in 0..src.len() {
-            assert src[i].role == dst[i].role
-            assert src[i].content == dst[i].content
-            assert src[i].tool_calls_json == dst[i].tool_calls_json
-            assert src[i].tool_call_id == dst[i].tool_call_id
-        }
-        assert dst[1].images[0] == "${dest}/images/2.png"
         assert sessions_in_workspace(home, "/项目")?.len() == 2
-        let _ = session.slim(sessions_dir(home), "copy", "again")?
-        assert history("${resume_dir(home, "again")}/log.jsonl")?.len() == dst.len()
+        let again = session.slim(sessions_dir(home), "copy", "again")?
+        assert again.history_turns == stats.history_turns
+        let src = history(old_path)?
+        assert src.len() == 6 && src[0].content == "首问"
+        for id in ["copy", "again"] {
+            let target = resume_dir(home, id)
+            assert !std.sys.Fs.exists("${target}/images/old.png")?
+            assert std.sys.Fs.list("${target}/images")?.len() == 2
+            let frames = session.replay("${target}/log.jsonl")?
+            assert frames[0].workspace == "/项目"
+            assert session.title_of(frames.view_of()) == "手动标题"
+            assert frames.len() == 8
+            let first_seq = 0u64
+            for i in 0..frames.len() {
+                let f = frames[i]
+                assert f.seq == i + 1
+                if f.item_type == "user" && f.text == "首问" { first_seq = f.seq }
+                if f.item_type == "context_checkpoint" {
+                    assert first_seq > 0 && f.covers_through_seq == first_seq
+                    assert f.summary == "最新摘要"
+                }
+            }
+            let dst = history("${target}/log.jsonl")?
+            assert dst.len() == src.len()
+            for i in 0..src.len() {
+                assert src[i].role == dst[i].role
+                assert src[i].content == dst[i].content
+                assert src[i].tool_calls_json == dst[i].tool_calls_json
+                assert src[i].tool_call_id == dst[i].tool_call_id
+                assert src[i].images.len() == dst[i].images.len()
+                for j in 0..src[i].images.len() {
+                    let image = src[i].images[j]
+                    let copied = dst[i].images[j]
+                    assert copied == "${target}${image[dir.len()..]}"
+                    assert std.sys.Fs.read_text(copied)? == std.sys.Fs.read_text(image)?
+                }
+            }
+        }
         std.sys.write_text("${home}/.blood-code/settings.json",
             "{\"provider\":\"fake\",\"providers\":{\"fake\":{\"base_url\":\"http://127.0.0.1:1/v1\"}},\"models\":{\"fake\":\"fake-model\"}}")?
         provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", home)])?) } {
@@ -75,8 +94,91 @@ test "slim: newest checkpoint plus original tail replays and continues" {
             assert next.history.len() == src.len()
         }
         let more = session.replay("${dest}/log.jsonl")?
-        assert more[7].seq == 8 && more[7].turn == 4
+        assert more[8].seq == 9 && more[8].turn == 4
         assert std.sys.Fs.read_text(old_path)? == before
+    }
+}
+
+test "slim: zero coverage keeps the summary ahead of the first tail user" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("slimzero")?
+        defer td.close()?
+        let root = sessions_dir(td.path())
+        let log = open_log(td.path(), "src", "/ws")?
+        log.append_user(1, "first in tail")?
+        log.append_checkpoint(0, "legacy")?
+        let _ = session.slim(root, "src", "dst")?
+        let _ = session.slim(root, "dst", "again")?
+        let frames = session.replay("${root}/again/log.jsonl")?
+        assert frames.len() == 3 && frames[1].covers_through_seq == 0
+        let hist = history_from("", frames.view_of())
+        assert hist.len() == 2 && hist[0].content.contains("legacy")
+        assert hist[1].content == "first in tail"
+    }
+}
+
+test "slim: a covered image-only user does not promote the first tail user" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("slimtail")?
+        defer td.close()?
+        let root = sessions_dir(td.path())
+        let log = open_log(td.path(), "src", "/ws")?
+        log.append_user_images(1, "", ["images/removed.png"])?
+        let covers = log.seq_now()
+        log.append_user(2, "uncovered")?
+        log.append_checkpoint(covers, "summary")?
+        let stats = session.slim(root, "src", "dst")?
+        assert stats.history_turns == 1
+        let frames = session.replay("${root}/dst/log.jsonl")?
+        assert frames.len() == 3 && frames[1].covers_through_seq == 0
+        let hist = history_from("", frames.view_of())
+        assert hist.len() == 2 && hist[0].content.contains("[conversation summary]")
+        assert hist[1].content == "uncovered"
+    }
+}
+
+test "slim: only the first covered nonempty user is pinned and removed turns survive another checkpoint" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("slimturn")?
+        defer td.close()?
+        let root = sessions_dir(td.path())
+        let log = open_log(td.path(), "src", "/ws")?
+        log.append_user_images(1, "", ["images/unused.png"])?
+        log.append_user(2, "first text")?
+        log.append_user(8, "covered")?
+        log.append_checkpoint(log.seq_now(), "old")?
+        let stats = session.slim(root, "src", "dst")?
+        assert stats.history_turns == 1
+        let previous = session.replay("${root}/dst/log.jsonl")?
+        let dst = session.Log.from_frames("${root}/dst", previous.view_of())
+        // The next summary only covers the pinned question. The older
+        // checkpoint itself has the highest turn and will be discarded.
+        let cp = previous[previous.len() - 1]
+        assert cp.item_type == "context_checkpoint" && cp.turn == 8
+        dst.append_checkpoint(cp.covers_through_seq, "new")?
+        let _ = session.slim(root, "dst", "again")?
+        let frames = session.replay("${root}/again/log.jsonl")?
+        let hist = history_from("", frames.view_of())
+        assert hist.len() == 2 && hist[0].content == "first text"
+        assert hist[1].content.contains("new")
+        assert frames.len() == 3 && frames[1].turn == 2 && frames[2].turn == 8
+    }
+}
+
+test "slim: a missing pinned image fails without changing the source or publishing" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("slimimg")?
+        defer td.close()?
+        let root = sessions_dir(td.path())
+        let log = open_log(td.path(), "src", "/ws")?
+        log.append_user_images(1, "image", ["images/missing.png"])?
+        log.append_checkpoint(log.seq_now(), "summary")?
+        let file = "${root}/src/log.jsonl"
+        let original = std.sys.Fs.read_text(file)?
+        let missing: Option<session.SlimStats> = try session.slim(root, "src", "dst")
+        assert missing is .None
+        assert std.sys.Fs.list(root)?.len() == 1
+        assert std.sys.Fs.read_text(file)? == original
     }
 }
 
@@ -138,6 +240,12 @@ test "slim: a missing frame or invalid item cannot be hidden by valid CRCs" {
         log.append_checkpoint(2, "summary")?
         let path = "${root}/src/log.jsonl"
         let original = std.sys.Fs.read_text(path)?
+        let tampered = original.replace("old", "tampered")
+        std.sys.write_text(path, tampered)?
+        let bad_crc: Option<session.SlimStats> = try session.slim(root, "src", "dst")
+        assert bad_crc is .None
+        assert std.sys.Fs.read_text(path)? == tampered
+        assert std.sys.Fs.list(root)?.len() == 1
         let invalid = [
             "{\"v\":1,\"seq\":4,\"kind\":\"item\",\"type\":\"user\",\"data\":{\"text\":\"x\"},\"seq\":77",
             "{\"v\":1,\"seq\":5,\"kind\":\"item\",\"type\":\"tool_result\",\"data\":{\"content\":\"orphan\"}",
@@ -153,7 +261,33 @@ test "slim: a missing frame or invalid item cannot be hidden by valid CRCs" {
         std.sys.write_text(path, original)?
         let _ = session.slim(root, "src", "dst")?
         let frames = session.replay("${root}/dst/log.jsonl")?
-        assert frames.len() == 2
-        assert frames[1].turn == 8
+        assert frames.len() == 3
+        assert frames[1].turn == 8 && frames[1].text == "old"
+    }
+}
+
+test "slim: remap the first question after a reset and discard the source coordinates" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("slim-reset")?
+        defer td.close()?
+        let home = td.path()
+        let log = open_log(home, "old", "/project")?
+        log.append_user_images(1, "old question", ["images/discarded.png"])?
+        log.append_assistant(1, "old answer")?
+        log.append_user(2, "current question")?
+        log.append_assistant(2, "new answer")?
+        log.append_user(3, "retained")?
+        log.append_checkpoint(5, "current summary", session.CheckpointScope { reset_through_seq: 3 })?
+        let _ = session.slim(sessions_dir(home), "old", "copy")?
+        let _ = session.slim(sessions_dir(home), "copy", "again")?
+        for id in ["copy", "again"] {
+            let path = "${resume_dir(home, id)}/log.jsonl"
+            let items = history(path)?
+            assert items.len() == 3 && items[0].content == "current question"
+            assert items[1].content == compactor.summary_message("current summary").content
+            assert items[2].content == "retained"
+            let bytes = std.sys.Fs.read_text(path)?
+            assert !bytes.contains("old question") && !bytes.contains("reset_through_seq")
+        }
     }
 }

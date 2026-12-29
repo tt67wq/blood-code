@@ -29,7 +29,7 @@ pub fn check_effort(level: str, efforts: Map<str, str>) -> str fails { BadArgs }
 }
 
 pub fn parse_args(args: [str]) -> Args fails { BadArgs } {
-    // T-18: --effort <level> 可出现在任意位置（ask/resume/vt/tui 都接受）；
+    // T-18: --effort <level> 可出现在任意位置（ask/resume/vt 都接受）；
     // 剥掉旗标对后按原形态解析。悬空/重复 BadArgs；level 合法性由
     // check_effort 对 settings 映射校验（dispatch 在进模式前做）。
     let effort = ""
@@ -55,14 +55,6 @@ fn parse_mode(args: [str], effort: str) -> Args fails { BadArgs } {
     // T-16: 无参进 VT 交互（非 TTY 由入口拒进，报 usage）
     if args.len() == 0u64 { return Args { mode: "vt", effort: effort.clone() } }
     let first = args[0]
-    // T-16: --tui 指 VT 纯终端（全屏方案已删除）
-    if first == "--tui" {
-        if args.len() == 1u64 { return Args { mode: "vt", effort: effort.clone() } }
-        if args.len() == 3u64 && args[1] == "--resume" {
-            return Args { mode: "vt", id: args[2].clone(), effort: effort.clone() }
-        }
-        fail BadArgs { why: "--tui takes no message; use --tui [--resume <id>] [--effort <level>]" }
-    }
     if first == "--slim" {
         if args.len() != 2 || !session.valid_id(args[1]) || !effort.is_empty() {
             fail BadArgs { why: "--slim needs a single session id" }
@@ -98,49 +90,29 @@ pub fn history(path: str) -> Vec<gateway.ChatMessage> needs { std.sys.Fs } fails
     return history_in(dir, frames.view_of())
 }
 
-/// Checkpoint + tail replay: the newest context_checkpoint's summary stands
-/// in for every message with seq <= covers_through_seq; later frames replay
-/// verbatim. Other unknown item types are still skipped (forward compatible).
-// shortcut: 二进制缓存不做, M5 再说; 现在每次 resume 全文 replay + 摘要顶替
+/// Replay the pinned question, latest summary and uncovered messages.
 pub fn history_from(dir: str, frames: [session.Frame]) -> Vec<gateway.ChatMessage> {
     return history_in(dir, frames)
 }
 
-/// T-43: same rebuild with the session dir for image filename resolution
-/// ("" = unknown dir, image names pass through as stored).
+/// T-43: image names are relative to the session directory on disk.
+fn history_user(dir: str, f: view session.Frame) -> gateway.ChatMessage {
+    let images = Vec.new<str>()
+    for name in f.images.view_of() {
+        images.push(if dir.is_empty() { name.clone() } else { "${dir}/${name}" })
+    }
+    return gateway.ChatMessage { role: "user", content: f.text.clone(), images: images }
+}
+
 fn history_in(dir: str, frames: [session.Frame]) -> Vec<gateway.ChatMessage> {
-    let cp_at = frames.len()
-    let covers = 0u64
-    let summary = ""
-    for i in 0..frames.len() {
-        let f = frames[i]
-        if f.kind == "item" && f.item_type == "context_checkpoint" {
-            cp_at = i
-            covers = f.covers_through_seq
-            summary = f.summary.clone()
-        }
-    }
+    let cut = session.history_cut(frames)
     let out = Vec.new<gateway.ChatMessage>()
-    if cp_at < frames.len() {
-        out.push(compactor.summary_message(summary))
-    }
-    for i in 0..frames.len() {
-        let f = frames[i]
-        if f.kind != "item" { continue }
-        if cp_at < frames.len() && f.seq <= covers { continue }
-        if f.item_type == "context_checkpoint" { continue }
+    if cut.first_user_at is .Some(first) { out.push(history_user(dir, frames[first])) }
+    if cut.checkpoint_at is .Some(cp) { out.push(compactor.summary_message(frames[cp].summary)) }
+    for f in frames {
+        if !cut.in_tail(f) { continue }
         if f.item_type == "user" {
-            // T-43: 帧里存的是相对会话目录的文件名；重建时还原为绝对路径
-            // （frames 来自 "${dir}/log.jsonl"，dir 由 path 的父目录给出）。
-            let imgs = Vec.new<str>()
-            for name in f.images.view_of() {
-                if dir.is_empty() {
-                    imgs.push(name.clone())
-                } else {
-                    imgs.push("${dir}/${name}")
-                }
-            }
-            out.push(gateway.ChatMessage { role: "user", content: f.text.clone(), images: imgs })
+            out.push(history_user(dir, f))
         } else if f.item_type == "assistant" {
             out.push(gateway.ChatMessage { role: "assistant", content: f.text.clone(), tool_calls_json: f.tool_calls_json.clone() })
         } else if f.item_type == "tool_result" {
@@ -314,7 +286,6 @@ pub fn list_sessions() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fa
     }
     return 0
 }
-
 
 /// --slim is local like --list: no settings or gateway required.
 fn slim_session(id: str) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {

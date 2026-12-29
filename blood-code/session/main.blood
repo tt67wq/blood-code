@@ -30,6 +30,8 @@ pub struct Frame {
     pub tool_call_id: str = "",
     /// context_checkpoint frames: last seq the summary covers (0 otherwise).
     pub covers_through_seq: u64 = 0,
+    /// A reset takes effect on disk only with a successful checkpoint.
+    pub reset_through_seq: u64 = 0,
     /// context_checkpoint frames: the compaction summary text.
     pub summary: str = "",
     /// T-43: user frames: attached image filenames relative to the session
@@ -110,10 +112,10 @@ pub fn Log.open_existing(dir: str) -> Log needs { std.sys.Fs } fails { std.sys.I
 }
 
 /// Compaction checkpoint: the summary covers seq 1..=covers_through_seq.
-/// Resume rebuilds history as summary + frames after that seq (tail replay).
-/// A slim copy carries the last covered turn when that history is removed.
-pub fn Log.append_checkpoint(mut l: Log, covers_through_seq: u64, summary: str, turn: u64 = 0) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
-    l.emit("item", "\"turn\":${turn},\"type\":\"context_checkpoint\",\"data\":{\"covers_through_seq\":${covers_through_seq},\"summary\":${std.json.encode(summary)}}")?
+/// The pinned user belongs to the latest window within that prefix.
+pub fn Log.append_checkpoint(mut l: Log, covers_through_seq: u64, summary: str, scope: CheckpointScope = CheckpointScope {}) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let reset = if scope.reset_through_seq > 0 { ",\"reset_through_seq\":${scope.reset_through_seq}" } else { "" }
+    l.emit("item", "\"turn\":${scope.turn},\"type\":\"context_checkpoint\",\"data\":{\"covers_through_seq\":${covers_through_seq}${reset},\"summary\":${std.json.encode(summary)}}")?
 }
 
 /// T-65: persisted session title (manual /rename or first auto title).
@@ -124,13 +126,8 @@ pub fn Log.append_title(mut l: Log, title: str) needs { std.sys.Fs, std.sys.Cloc
 
 /// T-65: newest non-empty title frame ("" when old/silent logs have none).
 pub fn title_of(frames: [Frame]) -> str {
-    let found = ""
-    for f in frames {
-        if f.kind == "item" && f.item_type == "title" && !f.text.is_empty() {
-            found = f.text.clone()
-        }
-    }
-    return found
+    let at = last_title_at(frames)
+    return if at < frames.len() { frames[at].text.clone() } else { "" }
 }
 
 /// Reopen from already-replayed frames: same seq continuation as
@@ -204,6 +201,9 @@ fn replay_lines(lines: [str]) -> Vec<Frame> fails { BadLine } {
         let covers = if item_type == "context_checkpoint" {
             try { cur.field("data")?.field("covers_through_seq")?.as_u64()? } catch { _ => 0u64 }
         } else { 0u64 }
+        let reset = if item_type == "context_checkpoint" {
+            try { cur.field("data")?.field("reset_through_seq")?.as_u64()? } catch { std.json.Bad { .. } => 0u64 }
+        } else { 0u64 }
         let summary = if item_type == "context_checkpoint" {
             try { cur.field("data")?.field("summary")?.as_str()? } catch { _ => "" }
         } else { "" }
@@ -238,7 +238,7 @@ fn replay_lines(lines: [str]) -> Vec<Frame> fails { BadLine } {
             .Some(w) => w,
             .None => "",
         }
-        out.push(Frame { kind: kind, seq: seq, turn: turn, item_type: item_type, text: frame_text, tool_calls_json: tool_calls_json, tool_call_id: tool_call_id, covers_through_seq: covers, summary: summary, images: images, workspace: workspace })
+        out.push(Frame { kind: kind, seq: seq, turn: turn, item_type: item_type, text: frame_text, tool_calls_json: tool_calls_json, tool_call_id: tool_call_id, covers_through_seq: covers, reset_through_seq: reset, summary: summary, images: images, workspace: workspace })
     }
     return out
 }

@@ -43,6 +43,7 @@ Config lives under `~/.blood-code/`; settings are read from `~/.blood-code/setti
 |---|---|
 | `provider` | Active provider name |
 | `models.<provider>` | Model name used for that provider |
+| `effort` | Top level; default reasoning effort level applied when `--effort` is absent (unmapped = ignored) |
 | `providers.<provider>.base_url` | Gateway base URL (requests go to `<base_url>/chat/completions`) |
 | `providers.<provider>.auth` | Gateway auth settings |
 | `providers.<provider>.model_metadata.<model>.context_window` | Model context window, used for the compaction budget and status line |
@@ -65,13 +66,11 @@ Environment variables:
 
 ```sh
 blood-code                          # VT interactive mode (default; requires a real terminal)
-blood-code --tui                    # same as above
-blood-code --tui --resume <id>      # resume into VT interactive mode (history pre-filled)
-blood-code --resume <id>            # same as above
+blood-code --resume <id>            # resume a session into VT interactive (history pre-filled)
 blood-code --resume <id> "prompt"   # resume, single turn (streams to stdout)
 blood-code "prompt"                 # new session, single turn
 blood-code --list                   # list the 20 most recent sessions
-blood-code --slim <id>              # copy the latest summary and remaining history into a new session; keep the original
+blood-code --slim <id>              # copy a compacted session’s resumable history to a new ID and keep the original
 blood-code --effort <level> ...     # valid in conversation modes; level must be in the model's reasoning_efforts map
 ```
 
