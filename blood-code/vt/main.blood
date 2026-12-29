@@ -405,6 +405,8 @@ pub struct Line {
     pub err: bool,
     /// T-64: >0 = user 消息序号（每个物理行首画 rail；0 = 普通行）
     pub user: u64 = 0,
+    /// T-71: 表格层已按列宽预排（仅在不超宽时跳过重折）
+    pub table: bool = false,
 }
 
 // ---- T-59: Thinking 折叠 + 等待 spinner ----
@@ -834,7 +836,8 @@ fn block_unit(cols: u64) -> u64 {
 /// 断点处 SGR 活跃则行尾补 reset、续行 gutter 后重开；OSC8 跨物理行持续；
 /// 无换行残行原样返回（spinner 类路径不折不动）；空行只出 \n。
 /// cols=0（未知宽）只加 gutter 不折行；usable = max(cols-4, 10)。
-pub fn wrap_margined(line: str, cols: u64, th: Theme) -> Vec<str> {
+/// T-71: table=true 的预排表格行仅在可见宽 ≤ usable 时跳过重折，超宽仍折。
+pub fn wrap_margined_with(line: str, cols: u64, th: Theme, table: bool) -> Vec<str> {
     let out = Vec.new<str>()
     if !line.ends_with("\n") || line == "\n" {
         out.push(line.clone())
@@ -847,7 +850,7 @@ pub fn wrap_margined(line: str, cols: u64, th: Theme) -> Vec<str> {
         let n = parts.len()
         let i: u64 = 0
         while i + 1 < n {
-            for row in wrap_margined("${parts[i]}\n", cols, th).view_of() {
+            for row in wrap_margined_with("${parts[i]}\n", cols, th, table).view_of() {
                 out.push(row.clone())
             }
             i += 1
@@ -857,6 +860,10 @@ pub fn wrap_margined(line: str, cols: u64, th: Theme) -> Vec<str> {
     let body = line[0..line.len() - 1]
     let usable = usable_cols(cols)
     let pad = std.text.repeat(" ", GUTTER)
+    if table && usable > 0 && vis_width(body) <= usable {
+        out.push("${pad}${body}\n")
+        return out
+    }
     // 单遍扫描：cur 累积当前物理行内容；w 当前显示宽；active 活跃 SGR 串
     let cur = ""
     let w: u64 = 0
@@ -1051,6 +1058,11 @@ pub fn wrap_user(line: str, n: u64, cols: u64, th: Theme) -> Vec<str> {
     return out
 }
 
+/// 普通非表格输出行的折行入口（table=false）。
+pub fn wrap_margined(line: str, cols: u64, th: Theme) -> Vec<str> {
+    return wrap_margined_with(line, cols, th, false)
+}
+
 /// T-64: user 续段（内嵌 \n 的后续逻辑行）：只 rail 无徽标/OSC。
 fn wrap_user_cont(line: str, cols: u64, th: Theme) -> Vec<str> {
     // 借 wrap_margined 的折行逻辑：先普通折行，再把 gutter 换成 rail
@@ -1109,7 +1121,7 @@ pub fn prefill_lines_cols(history: [HistMsg], th: Theme, cols: u64) -> Vec<Line>
             }
         } else if m.role == "assistant" && !m.content.is_empty() {
             for l in assistant_lines_cols(m.content, th, cols).view_of() {
-                out.push(Line { text: l.text.clone(), err: l.err })
+                out.push(Line { text: l.text.clone(), err: l.err, table: l.table })
             }
         }
     }
@@ -1127,16 +1139,16 @@ fn assistant_lines_cols(content: str, th: Theme, cols: u64) -> Vec<Line> {
     let rendered = md.feed(content)
     let tail = md.flush()
     for l in tail.view_of() {
-        rendered.push(Line { text: l.text.clone(), err: l.err })
+        rendered.push(Line { text: l.text.clone(), err: l.err, table: l.table })
     }
     let out = Vec.new<Line>()
     if rendered.len() == 0 {
         out.push(Line { text: "${th.s_md}\n", err: false })
         return out
     }
-    out.push(Line { text: "${th.s_md}${rendered[0].text}", err: rendered[0].err })
+    out.push(Line { text: "${th.s_md}${rendered[0].text}", err: rendered[0].err, table: rendered[0].table })
     for i in 1..rendered.len() {
-        out.push(Line { text: rendered[i].text.clone(), err: rendered[i].err })
+        out.push(Line { text: rendered[i].text.clone(), err: rendered[i].err, table: rendered[i].table })
     }
     return out
 }
