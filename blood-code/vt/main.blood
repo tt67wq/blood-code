@@ -1231,6 +1231,11 @@ pub fn prefill_lines(history: [HistMsg], th: Theme) -> Vec<Line> {
     return prefill_lines_cols(history, th, 0)
 }
 
+/// T-79: 首绘启动块：banner 两行 + resume prefill，全部使用传入主题（红阶段占位）。
+pub fn startup_lines(session_id: str, history: [HistMsg], th: Theme, cols: u64) -> Vec<Line> {
+    return Vec.new<Line>()
+}
+
 pub fn prefill_lines_cols(history: [HistMsg], th: Theme, cols: u64) -> Vec<Line> {
     let out = Vec.new<Line>()
     // T-64: 可见 user 消息按历史顺序编号 1..k（summary/空不占号）
