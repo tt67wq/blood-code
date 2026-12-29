@@ -593,9 +593,14 @@ fn run_tool_call(call: view gateway.ToolCall, watch_fd: i32, cancel: Option<std.
         return res
     } })
     let ms = (std.perf.now_ns() - started) / 1_000_000
-    // T-24: a bridge-side interrupt (child killed / fetch aborted) ends the
-    // turn clean just like a hook interrupt; the marker text is stable.
-    let bridge_interrupted = r.ok && r.text_output.contains("interrupted (Ctrl+C/Ctrl+D/ESC)")
+    // T-24/T-96: a bridge-side interrupt (child killed / fetch aborted) ends
+    // the turn clean just like a hook interrupt. Judge it structurally from
+    // the cancel token — never sniff the marker text: a script may text() that
+    // literal for unrelated reasons (T-96 false interrupt).
+    let bridge_interrupted = match cancel {
+        .Some(tok) => tok.is_cancelled(),
+        .None => false,
+    }
     return ToolRun { result: sandbox_result(r), failed: !r.ok, malformed: false, interrupted: r.interrupted || bridge_interrupted, calls: calls, ms: ms }
 }
 
