@@ -51,13 +51,14 @@ Config lives under `~/.blood-code/`; settings are read from `~/.blood-code/setti
 | `auto_compact_tokens` | Top level; compaction threshold in tokens (effective only when >= 50000) |
 | `auto_compact_percent` | Top level; compaction threshold as percent of context window (valid range 10–80) |
 | `prompt_suggestions.model` | Top level; model for input-bar ghost suggestions (unset or empty = disabled) |
+| `theme` | `light` (also `fx-paper-light`) or `dark` skips the OSC 11 probe. With `auto`, an unknown value or no setting, VT uses `COLORFGBG` (default dark) and probes the background in raw mode. |
 
 Environment variables:
 
 | Variable | Effect |
 |---|---|
 | `NO_COLOR` | Non-empty selects the plain theme (no styling) |
-| `BLOOD_CODE_THEME` | Explicit `light` / `dark` theme (overrides COLORFGBG / OSC 11 probe) |
+| `BLOOD_CODE_THEME` | `light` or `dark` overrides `theme` unless `NO_COLOR` is non-empty |
 | `BLOOD_CODE_COMPACT_BUDGET` | Overrides the compaction budget (tokens; test hook) |
 | `BLOOD_CODE_MAX_ROUNDS` | Max model<->sandbox rounds per turn (default 0 = unlimited) |
 | `EDITOR` | Editor used by `/editor` (falls back to `vi`) |

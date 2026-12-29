@@ -51,13 +51,14 @@ make lint     # blood lint
 | `auto_compact_tokens` | 顶层；压缩 token 阈值（≥ 50000 才生效） |
 | `auto_compact_percent` | 顶层；按窗口百分比压缩（有效区间 10–80） |
 | `prompt_suggestions.model` | 顶层；输入栏 ghost 建议使用的模型（未设或空 = 关闭） |
+| `theme` | `light`（含 `fx-paper-light`）或 `dark` 跳过 OSC 11 探测。设为 `auto`、未设置或值未知时，先按 `COLORFGBG` 选色（默认 dark），raw 模式再探测终端底色。 |
 
 环境变量：
 
 | 变量 | 作用 |
 |---|---|
 | `NO_COLOR` | 非空 → plain 主题（无样式） |
-| `BLOOD_CODE_THEME` | `light` / `dark` 显式选档（优先于 COLORFGBG / OSC 11 探测） |
+| `BLOOD_CODE_THEME` | `light` 或 `dark` 覆盖 `theme`，非空 `NO_COLOR` 仍优先 |
 | `BLOOD_CODE_COMPACT_BUDGET` | 覆盖压缩预算（token 数，测试注入口） |
 | `BLOOD_CODE_MAX_ROUNDS` | 单回合模型↔沙箱轮数上限（默认 0 = 不限） |
 | `EDITOR` | `/editor` 使用的编辑器（回退 `vi`） |

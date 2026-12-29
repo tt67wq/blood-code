@@ -1204,25 +1204,48 @@ test "vt t60: light theme markdown uses light palette values" {
     assert out != "\u{1b}[1;4;38;5;75m标题\u{1b}[0m\n"
 }
 
-test "vt t60: theme_from_env priority — NO_COLOR > explicit > COLORFGBG > default" {
-    // NO_COLOR 非空 → plain（压过显式）
-    assert theme_from_env(.Some("1"), .Some("light"), .None) is .Plain
-    assert theme_from_env(.Some("true"), .None, .Some("0;15")) is .Plain
-    // NO_COLOR 空串不算
-    assert !(theme_from_env(.Some(""), .Some("light"), .None) is .Plain)
-    // 显式 light/dark
-    assert theme_from_env(.None, .Some("light"), .Some("0;15")) is .Light
-    assert theme_from_env(.None, .Some("dark"), .Some("15;0")) is .Dark
-    // 非法显式值忽略 → 走 hint
-    assert theme_from_env(.None, .Some("neon"), .Some("15;0")) is .Light
-    // COLORFGBG 末段 <8 → light；>=8 → dark
-    assert theme_from_env(.None, .None, .Some("15;0")) is .Light
-    assert theme_from_env(.None, .None, .Some("0;15")) is .Dark
-    assert theme_from_env(.None, .None, .Some("7")) is .Light
-    assert theme_from_env(.None, .None, .Some("8")) is .Dark
-    // 坏 hint 忽略 → 默认 dark（终端多数深底；OSC11 探测在 raw 路径另行覆盖）
-    assert theme_from_env(.None, .None, .Some("x;y")) is .Dark
-    assert theme_from_env(.None, .None, .None) is .Dark
+test "settings theme: NO_COLOR and valid env override settings and skip OSC 11" {
+    let plain = theme_from_env(.Some("1"), .Some("light"), "dark", .Some("15;0"))
+    assert plain.choice is .Plain && !plain.probe_osc11
+    let light = theme_from_env(.Some(""), .Some("light"), "dark", .Some("0;15"))
+    assert light.choice is .Light && !light.probe_osc11
+    let dark = theme_from_env(.None, .Some("dark"), "fx-paper-light", .Some("15;0"))
+    assert dark.choice is .Dark && !dark.probe_osc11
+}
+
+test "settings theme: fixed settings beat COLORFGBG and skip OSC 11" {
+    for name in ["light", "fx-paper-light"] {
+        let light = theme_from_env(.None, .Some("neon"), name, .Some("0;15"))
+        assert light.choice is .Light && !light.probe_osc11
+    }
+    let dark = theme_from_env(.None, .Some("fx-paper-light"), "dark", .Some("15;0"))
+    assert dark.choice is .Dark && !dark.probe_osc11
+}
+
+test "settings theme: automatic selection keeps COLORFGBG hint and allows OSC 11" {
+    for name in ["auto", "", "neon"] {
+        let light = theme_from_env(.None, .Some("neon"), name, .Some("15;0"))
+        assert light.choice is .Light && light.probe_osc11
+        let dark = theme_from_env(.None, .None, name, .None)
+        assert dark.choice is .Dark && dark.probe_osc11
+    }
+    assert theme_from_env(.None, .None, "", .Some("0;15")).choice is .Dark
+    assert theme_from_env(.None, .None, "", .Some("7")).choice is .Light
+    assert theme_from_env(.None, .None, "", .Some("8")).choice is .Dark
+    assert theme_from_env(.None, .None, "", .Some("x;y")).choice is .Dark
+}
+
+test "settings theme: inline code uses selected ANSI colors outside the gutter" {
+    let light = theme_of(theme_from_env(.None, .None, "fx-paper-light", .None).choice)
+    let md = MarkdownStream.new(light.clone())
+    let rows = wrap_margined(feed_all(mut md, "`wrap_margined`\n"), 14, light)
+    assert rows.len() == 2
+    assert rows[0] == "  \u{1b}[38;5;236;48;5;254mwrap_margi\u{1b}[0m\n"
+    assert rows[1] == "  \u{1b}[38;5;236;48;5;254mned\u{1b}[0m\n"
+    let dark = MarkdownStream.new(theme_of(theme_from_env(.None, .None, "dark", .None).choice))
+    assert feed_all(mut dark, "`code`\n") == "\u{1b}[38;5;252;48;5;238mcode\u{1b}[0m\n"
+    let plain = MarkdownStream.new(theme_of(theme_from_env(.Some("1"), .None, "light", .None).choice))
+    assert feed_all(mut plain, "`code`\n") == "code\n"
 }
 
 test "vt t60: parse_osc11_reply accepts BEL/ST, rejects junk" {

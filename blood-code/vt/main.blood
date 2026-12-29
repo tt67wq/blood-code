@@ -686,15 +686,25 @@ pub fn Theme.plain() -> Theme {
 @derive(std.Eq, Copy)
 pub enum ThemeChoice { Dark, Light, Plain }
 
-/// 环境优先级：NO_COLOR 非空 > BLOOD_CODE_THEME=light|dark > COLORFGBG
-/// 末段（<8 light / >=8 dark）> 默认 dark（终端多数深底；raw 路径另有
-/// OSC 11 实测覆盖）。非法值忽略落到下一级。
-pub fn theme_from_env(no_color: Option<str>, explicit: Option<str>, fgbg: Option<str>) -> ThemeChoice {
-    if no_color is .Some(v) && !v.is_empty() { return .Plain }
-    if explicit is .Some(v) {
-        if v == "light" { return .Light }
-        if v == "dark" { return .Dark }
-    }
+/// 首屏使用 choice，只有自动选色时才允许 raw 模式用 OSC 11 校正。
+@derive(Copy)
+pub struct ThemeSelection {
+    pub choice: ThemeChoice,
+    pub probe_osc11: bool = false,
+}
+
+/// NO_COLOR 非空 > BLOOD_CODE_THEME=light|dark > settings.theme > 终端推断。
+pub fn theme_from_env(no_color: Option<str>, explicit: Option<str>, configured: str, fgbg: Option<str>) -> ThemeSelection {
+    if no_color is .Some(v) && !v.is_empty() { return ThemeSelection { choice: .Plain } }
+    let env = explicit ?? ""
+    let name = if env == "light" || env == "dark" { env } else { configured }
+    if name == "light" || name == "fx-paper-light" { return ThemeSelection { choice: .Light } }
+    if name == "dark" { return ThemeSelection { choice: .Dark } }
+    return ThemeSelection { choice: theme_from_fgbg(fgbg), probe_osc11: true }
+}
+
+/// COLORFGBG 末段（<8 light / >=8 dark），无有效提示时默认 dark。
+fn theme_from_fgbg(fgbg: Option<str>) -> ThemeChoice {
     if fgbg is .Some(v) && !v.is_empty() {
         // 末段数字（"15;0" → 0）；非纯数字忽略
         let parts = v.split(";")

@@ -1,6 +1,6 @@
 namespace config
 
-/// The three settings M1 needs from ~/.blood-code/settings.json (fx schema).
+/// Settings from ~/.blood-code/settings.json (fx schema).
 pub struct Settings {
     pub provider: str,
     pub base_url: str,
@@ -22,6 +22,8 @@ pub struct Settings {
     /// T-63: 输入栏建议模型（settings 顶层 prompt_suggestions.model）。
     /// "" = 关闭（缺失/空/类型不对都不报错，同 context_window 宽松口径）。
     pub prompt_suggestion_model: str = "",
+    /// 顶层主题名，缺失或非字符串时留空，由 VT 决定是否探测。
+    pub theme: str = "",
 }
 
 /// The raw --effort level from the process argument table (None when absent
@@ -126,5 +128,6 @@ pub fn load() -> Settings needs { std.sys.Fs, std.sys.Env } fails { MissingSetti
     // T-63: 顶层 prompt_suggestions.model。字符串 trim 非空才采用；
     // 缺失/空/类型不对/非对象 → ""（关闭不报错，同 context_window 宽松口径）。
     let prompt_suggestion_model = load_suggestion_model(cur)
-    return Settings { provider: provider, base_url: base_url, model: model, efforts: efforts, effort: effort, context_window: context_window, auto_compact_tokens: auto_compact_tokens, auto_compact_percent: auto_compact_percent, prompt_suggestion_model: prompt_suggestion_model }
+    let theme = cur.opt_str("theme") ?? .None
+    return Settings { provider: provider, base_url: base_url, model: model, efforts: efforts, effort: effort, context_window: context_window, auto_compact_tokens: auto_compact_tokens, auto_compact_percent: auto_compact_percent, prompt_suggestion_model: prompt_suggestion_model, theme: (theme ?? "").trim() }
 }

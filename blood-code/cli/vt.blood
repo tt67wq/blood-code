@@ -189,7 +189,7 @@ pub struct VtContext {
     pub rex_tab: bool = false,
     /// T-52: /editor 编辑结果待填回输入栏（raw 循环 .Handled 后取走设进编辑器）。
     pub prefill: Option<str> = .None,
-    /// T-60: 渲染主题（NO_COLOR/env/OSC11 探测决定；默认 dark）。
+    /// T-60: 渲染主题（环境、配置与 OSC 11 探测决定；默认 dark）。
     pub theme: vt.Theme = vt.Theme.dark(),
     /// T-64: 会话内可见 user 消息数（you #N 徽标；resume 按历史初始化，
     /// /reset 不回退；slash 本地命令不占号）。
@@ -406,10 +406,8 @@ pub fn vt_session(id: str) -> u8
     }
     // T-37: env 覆盖优先，否则 settings auto_compact_*（fx 口径）算预算。
     let budget = budget_for_settings(std.sys.Env.var("BLOOD_CODE_COMPACT_BUDGET"), t.settings)
-    // T-60: 启动主题——NO_COLOR > BLOOD_CODE_THEME > COLORFGBG > dark 默认；
-    // raw 路径进 raw 后 OSC 11 实测再覆盖（vt_run 内）。
-    let choice = vt.theme_from_env(std.sys.Env.var("NO_COLOR"), std.sys.Env.var("BLOOD_CODE_THEME"), std.sys.Env.var("COLORFGBG"))
-    let theme = vt.theme_of(choice)
+    let selection = vt.theme_from_env(std.sys.Env.var("NO_COLOR"), std.sys.Env.var("BLOOD_CODE_THEME"), t.settings.theme, std.sys.Env.var("COLORFGBG"))
+    let theme = vt.theme_of(selection.choice)
     emit_lines([
         vt.Line { text: "${theme.dim}blood-code · session ${sid}${theme.reset}\n", err: false },
         vt.Line { text: "${theme.dim}Enter 发送 · /help 查看命令 · q 退出${theme.reset}\n", err: false },
@@ -417,7 +415,7 @@ pub fn vt_session(id: str) -> u8
     if !fresh {
         emit_lines(vt.prefill_lines_cols(hist_of(t.history.view_of()).view_of(), theme, out_cols()).view_of(), theme)?
     }
-    return vt_run(mut t, mut messages, budget, theme)?
+    return vt_run(mut t, mut messages, budget, theme, selection.probe_osc11)?
 }
 
 
@@ -1583,7 +1581,7 @@ pub fn exit_notice(id: str) -> str {
     return "Continue session with: blood-code --resume ${id}\n"
 }
 
-fn vt_run(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, theme: vt.Theme) -> u8
+fn vt_run(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, theme: vt.Theme, probe_osc11: bool) -> u8
     needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, std.sys.Random, lua.LuaC, std.Unsafe, std.mem.Arena, std.os.Libc, std.tasks.Tasks, std.sys.ProcSys  }
     fails { std.sys.IoError, std.Malformed }
 {
@@ -1595,7 +1593,7 @@ fn vt_run(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, them
     // T-65: resume restores the persisted title (and rex tab label) once.
     if !ctx.title.is_empty() { set_session_title(ctx.title.clone(), mut ctx) }
     if input_mode(entered) == "raw" {
-        let code = vt_run_raw(mut t, mut messages, budget, mut ctx)?
+        let code = vt_run_raw(mut t, mut messages, budget, mut ctx, probe_osc11)?
         let _ = std.os.term_exit_finish_for(1, 1)
         // T-40: 退出提示要在终端回到 cooked 之后打（raw 下 \n 不回车）
         emit_lines([vt.Line { text: exit_notice(t.id), err: false }], ctx.theme)?
@@ -1611,16 +1609,12 @@ fn redraw_prompt(mut ed: vt.Editor, images: [str]) -> std.bytes.Bytes {
 }
 
 /// T-60: OSC 11 背景色探测（raw enter 后、首绘前；cooked fallback 不探测）。
-/// NO_COLOR / BLOOD_CODE_THEME 显式 → 跳过。发 ESC]11;?ESC\，最多等 ~150ms；
+/// 发 ESC]11;?ESC\，最多等 ~150ms；
 /// 回复判亮度改 ctx.theme；窗口内用户键入的其它字节剥离回复后原序返回
 /// （调用方喂回编辑器，不丢不乱序）。无回复/超时 → 保持现主题。
 fn probe_osc11_theme(mut ctx: VtContext) -> std.bytes.Bytes
-    needs { std.sys.Env, std.sys.Stdio, std.os.Libc }
+    needs { std.sys.Stdio, std.os.Libc }
 {
-    let leftover = std.bytes.Bytes.new()
-    if (std.sys.Env.var("NO_COLOR") ?? "") != "" { return leftover }
-    let explicit = std.sys.Env.var("BLOOD_CODE_THEME") ?? ""
-    if explicit == "light" || explicit == "dark" { return leftover }
     std.sys.Stdio.write_out(std.bytes.of_str("\u{1b}]11;?\u{1b}\\").view_of()) ?? ()
     let acc = std.bytes.Bytes.new()
     let scratch: [u8; 256] = [0; 256]
@@ -1641,9 +1635,7 @@ fn probe_osc11_theme(mut ctx: VtContext) -> std.bytes.Bytes
         }
     }
     // 回复字节剥离；其余（用户键入）原序保留
-    let kept = vt.strip_osc11_reply(acc.view_of())
-    leftover.push_bytes(kept.view_of())
-    return leftover
+    return vt.strip_osc11_reply(acc.view_of())
 }
 
 // ---- T-63: 输入栏 suggestion in-flight（vt_turn 键盘泵同款线性收尾）----
@@ -1992,14 +1984,14 @@ fn raw_suggest_loop(mut ed: vt.Editor, mut t: Turn, mut messages: Vec<gateway.Ch
 /// 彼处 Stdio.read_in 可注入）。共享行为须两处同步：T-51 submit_clear_seq
 /// 清块两处一致；差异（有意）：本面跑 slash 分派 / /editor prefill /
 /// 图片占位 / 回合引擎，raw_edit_loop 无 Turn/ctx 只回调 on_submit。
-fn vt_run_raw(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, mut ctx: VtContext) -> u8
+fn vt_run_raw(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, mut ctx: VtContext, probe_osc11: bool) -> u8
     needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, std.sys.Random, lua.LuaC, std.Unsafe, std.mem.Arena, std.os.Libc, std.tasks.Tasks, std.sys.ProcSys  }
     fails { std.sys.IoError, std.Malformed }
 {
     let ed = vt.Editor.new(term_cols(), ctx.theme.clone())
     std.sys.Stdio.write_out(vt.enter_seq().view_of())?
-    // T-60: 首绘前 OSC 11 探测（显式/NO_COLOR 跳过）；窗口内键入喂回编辑器
-    let probe_keys = probe_osc11_theme(mut ctx)
+    // 仅自动选色时探测，窗口内键入喂回编辑器。
+    let probe_keys = if probe_osc11 { probe_osc11_theme(mut ctx) } else { std.bytes.Bytes.new() }
     ed.theme = ctx.theme.clone()
     std.sys.Stdio.write_out(redraw_prompt(mut ed, ctx.pending_images.view_of()).view_of())?
     if probe_keys.len() > 0 {

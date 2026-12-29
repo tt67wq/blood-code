@@ -239,6 +239,19 @@ fn settings_json_extra(extra: str) -> str {
     return "${base[0..base.len() - 1]},${extra}}"
 }
 
+test "settings theme: load trimmed name and tolerate missing or non-string values" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home")])?) } {
+        std.sys.Fs.make_dir_all("/home/.blood-code")?
+        let path = "/home/.blood-code/settings.json"
+        std.sys.write_text(path, settings_json_extra("\"theme\":\" fx-paper-light \""))?
+        assert config.load()?.theme == "fx-paper-light"
+        for extra in ["", "\"theme\":42", "\"theme\":null", "\"theme\":\"   \""] {
+            std.sys.write_text(path, settings_json_extra(extra))?
+            assert config.load()?.theme == ""
+        }
+    }
+}
+
 test "config t63: prompt_suggestions.model non-empty string is adopted" {
     provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home")])?) } {
         std.sys.Fs.make_dir_all("/home/.blood-code")?
