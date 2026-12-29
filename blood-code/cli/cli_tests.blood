@@ -213,14 +213,17 @@ test "history rebuilds through the latest checkpoint plus tail" {
         log.append_user(3, "尾部问题")?
         log.append_assistant(3, "尾部回答")?
         let hist = cli.history("${dir}/log.jsonl")?
-        assert hist.len() == 3
+        // 压缩升级 A：首条 user 固定保留在摘要前 → [首条 user, 摘要, 尾部 user, 尾部 assistant]
+        assert hist.len() == 4
         assert hist[0].role == "user"
-        assert hist[0].content.contains("[conversation summary]")
-        assert hist[0].content.contains("紫罗兰")
+        assert hist[0].content == "记住代号紫罗兰"
         assert hist[1].role == "user"
-        assert hist[1].content == "尾部问题"
-        assert hist[2].role == "assistant"
-        assert hist[2].content == "尾部回答"
+        assert hist[1].content.contains("[conversation summary]")
+        assert hist[0].content.contains("紫罗兰")
+        assert hist[2].role == "user"
+        assert hist[2].content == "尾部问题"
+        assert hist[3].role == "assistant"
+        assert hist[3].content == "尾部回答"
     }
 }
 
@@ -235,10 +238,12 @@ test "history uses only the newest checkpoint when several exist" {
         log.append_checkpoint(4, "新摘要含b")?
         log.append_user(3, "c")?
         let hist = cli.history("${dir}/log.jsonl")?
-        assert hist.len() == 2
-        assert hist[0].content.contains("新摘要含b")
-        assert !hist[0].content.contains("旧摘要")
-        assert hist[1].content == "c"
+        // [首条 user, 最新摘要, 尾巴 c]
+        assert hist.len() == 3
+        assert hist[0].content == "a"
+        assert hist[1].content.contains("新摘要含b")
+        assert !hist[1].content.contains("旧摘要")
+        assert hist[2].content == "c"
     }
 }
 
@@ -255,12 +260,15 @@ test "compact_messages keeps system first, summary second, tail verbatim" {
     assert p.summarize_through >= 2
     assert p.keep_from == p.summarize_through
     let compacted = cli.compact_messages(messages.view_of(), p, "要点：早期讨论了长内容")
-    assert compacted.len() == 2 + (messages.len() - p.keep_from)
+    // 压缩升级 A：[system, 固定保留的首条 user, 摘要, 尾巴...]
+    assert compacted.len() == 3 + (messages.len() - p.keep_from)
     assert compacted[0].role == "system"
     assert compacted[0].content == "sys"
     assert compacted[1].role == "user"
-    assert compacted[1].content.contains("[conversation summary]")
-    assert compacted[1].content.contains("要点：早期讨论了长内容")
+    assert compacted[1].content == messages[1].content
+    assert compacted[2].role == "user"
+    assert compacted[2].content.contains("[conversation summary]")
+    assert compacted[2].content.contains("要点：早期讨论了长内容")
     assert compacted[compacted.len() - 1].content == "最新问题"
 }
 
@@ -308,3 +316,100 @@ test "budget_for_settings: env override wins, else settings, else default" {
     assert cli.budget_for_settings(.Some("junk"), base) == compactor.DEFAULT_BUDGET
 }
 
+
+test "history A: compacted session keeps first user message ahead of the summary" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sim.SimClockStore(), std.sim.SimClock } {
+        let dir = cli.resume_dir("/home", "firstkeep")
+        std.sys.Fs.make_dir_all(dir)?
+        let log = session.Log.create(dir, "firstkeep", "/ws")?
+        log.append_user(1, "第一句：代号紫罗兰")?
+        log.append_assistant(1, "好的")?
+        log.append_user(2, "今天几号")?
+        log.append_assistant(2, "12月26日")?
+        // covers 1..5 = created + 第一轮 + 第二轮
+        log.append_checkpoint(5, "用户代号紫罗兰；今天是12月26日")?
+        log.append_user(3, "尾部问题")?
+        log.append_assistant(3, "尾部回答")?
+        let hist = cli.history("${dir}/log.jsonl")?
+        assert hist[0].role == "user"
+        assert hist[0].content == "第一句：代号紫罗兰"
+        assert hist[1].role == "user"
+        assert hist[1].content.contains("[conversation summary]")
+        assert hist[1].content.contains("紫罗兰")
+        assert hist[2].content == "尾部问题"
+        assert hist[3].content == "尾部回答"
+    }
+}
+
+test "history A: first user frame inside tail range (not covered) is not duplicated" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sim.SimClockStore(), std.sim.SimClock } {
+        let dir = cli.resume_dir("/home", "firsttail")
+        std.sys.Fs.make_dir_all(dir)?
+        let log = session.Log.create(dir, "firsttail", "/ws")?
+        // 首条 user 帧 seq=2 在 covers=0 的尾巴里（极端旧摘要场景）：不额外前置
+        log.append_user(1, "问题")?
+        log.append_checkpoint(0, "摘要")?
+        let hist = cli.history("${dir}/log.jsonl")?
+        assert hist.len() == 2
+        assert hist[0].content.contains("[conversation summary]")
+        assert hist[1].content == "问题"
+    }
+}
+
+test "history A: first kept user message carries its images" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sim.SimClockStore(), std.sim.SimClock } {
+        let dir = cli.resume_dir("/home", "firstimg")
+        std.sys.Fs.make_dir_all(dir)?
+        let log = session.Log.create(dir, "firstimg", "/ws")?
+        let imgs = Vec.new<str>()
+        imgs.push("images/1.png")
+        log.append_user_images(1, "看看这张", imgs.view_of())?
+        log.append_assistant(1, "好的")?
+        log.append_checkpoint(3, "看过图片")?
+        log.append_user(2, "接下来")?
+        let hist = cli.history("${dir}/log.jsonl")?
+        // [首条 user（带图）, 摘要, 接着]
+        assert hist.len() == 3
+        assert hist[0].role == "user"
+        assert hist[0].content == "看看这张"
+        assert hist[0].images.len() == 1
+        assert hist[0].images[0].ends_with("images/1.png")
+        assert hist[1].content.contains("[conversation summary]")
+        assert hist[2].content == "接下来"
+    }
+}
+
+test "compact_messages A: first user message is always kept verbatim, never summarized" {
+    let long = std.text.repeat("这是一段很长的历史消息内容用来把预算撑爆，", 40)
+    let messages = Vec.new<gateway.ChatMessage>()
+    messages.push(gateway.ChatMessage { role: "system", content: "sys" })
+    messages.push(gateway.ChatMessage { role: "user", content: "第一条用户消息：代号紫罗兰" })
+    messages.push(gateway.ChatMessage { role: "user", content: long.clone() })
+    messages.push(gateway.ChatMessage { role: "assistant", content: long.clone() })
+    messages.push(gateway.ChatMessage { role: "user", content: "最新问题" })
+    let budget: u64 = 200
+    let p = compactor.plan(messages.view_of(), budget)
+    assert p.summarize_through >= 3
+    let compacted = cli.compact_messages(messages.view_of(), p, "要点：早期讨论了长内容")
+    // [system, 首条 user, 摘要, 尾巴...]
+    assert compacted[0].role == "system"
+    assert compacted[1].role == "user"
+    assert compacted[1].content == "第一条用户消息：代号紫罗兰"
+    assert compacted[2].role == "user"
+    assert compacted[2].content.contains("[conversation summary]")
+    assert compacted[compacted.len() - 1].content == "最新问题"
+}
+
+
+test "history ignores title frames (title is metadata only)" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sim.SimClockStore(), std.sim.SimClock } {
+        let dir = cli.resume_dir("/home", "titlemeta")
+        std.sys.Fs.make_dir_all(dir)?
+        let log = session.Log.create(dir, "titlemeta", "/ws")?
+        log.append_user(1, "q")?
+        log.append_title("第一个标题")?
+        let hist = cli.history("${dir}/log.jsonl")?
+        assert hist.len() == 1
+        assert hist[0].role == "user" && hist[0].content == "q"
+    }
+}
