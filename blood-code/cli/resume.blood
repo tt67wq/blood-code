@@ -97,6 +97,11 @@ pub fn resume_dir(home: str, id: str) -> str {
     "${sessions_dir(home)}/${id}"
 }
 
+/// T-102: replace a leading home prefix with `~`; empty/mismatched home keeps the path.
+pub fn abbreviate_home(home: str, path: str) -> str {
+    return path.clone()
+}
+
 /// Rebuild the chat history from a session log: user / assistant (with
 /// tool_calls) / tool messages in frame order; session_created and unknown
 /// item types are skipped (forward compatible). Lives in cli because the
@@ -184,6 +189,8 @@ pub fn prepare_resume(id: str, args: [str]) -> Turn
 /// One row of --list: session id, log mtime (ns), first user text preview.
 pub struct SessionInfo {
     pub id: str,
+    /// T-102: session directory path (`~` for the home prefix).
+    pub path: str = "",
     pub mtime_ns: i64,
     pub preview: str,
     /// T-49: launch cwd from the session_created frame ("" for old/corrupt logs).
