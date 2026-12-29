@@ -1231,6 +1231,11 @@ pub fn prefill_lines(history: [HistMsg], th: Theme) -> Vec<Line> {
     return prefill_lines_cols(history, th, 0)
 }
 
+/// T-106: render only the last `max_msgs` visible history messages for /resume redraw.
+pub fn prefill_recent_lines(history: [HistMsg], th: Theme, cols: u64, max_msgs: u64) -> Vec<Line> {
+    return Vec.new<Line>()
+}
+
 /// T-79: 首绘启动块：banner 两行 + resume prefill，全部使用传入主题。
 /// raw 路径在 probe 决定 ctx.theme 之后调用；cooked 无 probe 用启动选择主题。
 pub fn startup_lines(session_id: str, history: [HistMsg], th: Theme, cols: u64) -> Vec<Line> {
