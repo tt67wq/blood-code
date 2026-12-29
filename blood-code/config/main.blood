@@ -103,12 +103,19 @@ pub fn load() -> Settings needs { std.sys.Fs, std.sys.Env } fails { MissingSetti
     let base_url = cur.field("providers")?.field(provider)?.field("base_url")?.as_str()?
     let model = cur.field("models")?.field(provider)?.as_str()?
     let efforts = load_efforts(cur, provider, model)?
-    // --effort resolves through the mapping here so every mode shares it via
-    // Settings; an unmapped level stays "" here and is rejected by the CLI
-    // argument validation (check_effort) before any mode starts.
+    // effort 选择：--effort flag 优先；无 flag 时读 settings 顶层 effort
+    // （fx 宽松口径：缺失/非字符串/未映射 → ""，不报错）。两种来源都按
+    // reasoning_efforts 映射成 wire 值；未映射的正式 flag 由 CLI 的
+    // check_effort 在模式启动前拒绝。
     let effort = match effort_flag() {
         .Some(level) => effort_wire(efforts, level) ?? "",
-        .None => "",
+        .None => {
+            let default_level = cur.opt_str("effort") ?? .None
+            match default_level {
+                .Some(lvl) => effort_wire(efforts, lvl.trim()) ?? "",
+                .None => "",
+            }
+        },
     }
     // T-19: providers.<provider>.model_metadata.<model>.context_window。
     // 路径不存在/非正整数/类型不对 → 0（settings 兼容旧格式，不报错）。

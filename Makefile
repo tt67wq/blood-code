@@ -18,7 +18,7 @@ build:           ## CLI 二进制 -> bin/blood-code
 	cd $(WS) && blood build cli.main -o ../$(BIN)/blood-code
 
 tui:             ## 真模型 VT 纯终端交互（续会话：make tui ID=<id>）
-	cd $(WS) && blood run cli.main -- --tui $(if $(ID),--resume $(ID),)
+	cd $(WS) && blood run cli.main -- $(if $(ID),--resume $(ID),)
 
 run:             ## 真模型单轮：make run MSG="一句话"
 	cd $(WS) && blood run cli.main -- "$(MSG)"
