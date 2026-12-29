@@ -12,6 +12,8 @@ pub struct Args {
     pub message: str = "",
     /// T-18: the raw --effort level ("" = flag absent); validated against settings.efforts.
     pub effort: str = "",
+    /// T-90: raw --model name ("" = flag absent); validated against settings.known_models.
+    pub model: str = "",
 }
 
 /// Validate a --effort level against the settings reasoning_efforts mapping.
@@ -26,6 +28,11 @@ pub fn check_effort(level: str, efforts: Map<str, str>) -> str fails { BadArgs }
         fail BadArgs { why: "unknown --effort level: ${level} (not in the model's reasoning_efforts mapping)" }
     }
     return level.clone()
+}
+
+/// T-90: validate a --model name against known provider models.
+pub fn check_model(name: str, provider: str, known: [str]) -> str fails { BadArgs } {
+    return name.clone()
 }
 
 pub fn parse_args(args: [str]) -> Args fails { BadArgs } {

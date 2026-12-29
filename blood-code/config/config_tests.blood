@@ -328,3 +328,80 @@ test "config t73: missing/non-string/empty theme becomes empty" {
         assert config.load()?.theme == ""
     }
 }
+
+
+// ---- T-90: --model override + known_models ----
+
+fn t90_settings_json(extra_top: str) -> str {
+    let top = if extra_top.is_empty() { "" } else { "${extra_top}," }
+    return "{\"provider\":\"magpie\",${top}\"models\":{\"magpie\":\"A\"},\"providers\":{\"magpie\":{\"base_url\":\"http://x/v1\",\"model_metadata\":{\"A\":{\"context_window\":100,\"reasoning_efforts\":{\"high\":{\"reasoning_effort\":\"wire-high\"}}},\"B\":{\"context_window\":200,\"reasoning_efforts\":{\"low\":{\"reasoning_effort\":\"wire-low\"}}}}}}}"
+}
+
+test "config t90: model_flag reads --model and ignores dangling" {
+    provide { std.sim.SimEnvStore(), std.sim.SimSysEnv } {
+        assert config.model_flag() is .None
+        std.sim.Env.push_arg("--model")
+        std.sim.Env.push_arg("foo")
+        let got = config.model_flag()
+        assert got is .Some(v) && v == "foo"
+    }
+    provide { std.sim.SimEnvStore(), std.sim.SimSysEnv } {
+        std.sim.Env.push_arg("--model")
+        assert config.model_flag() is .None
+    }
+}
+
+test "config t90: --model overrides model, context_window, efforts and known_models" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sim.SimEnvStore(), std.sim.SimSysEnv } {
+        std.sim.Env.set_var("HOME", "/home")
+        std.sim.Env.push_arg("--model")
+        std.sim.Env.push_arg("B")
+        std.sys.Fs.make_dir_all("/home/.blood-code")?
+        std.sys.write_text("/home/.blood-code/settings.json", t90_settings_json(""))?
+        let c = config.load()?
+        assert c.model == "B"
+        assert c.context_window == 200
+        assert c.efforts.lookup("low") is .Some(v) && v == "wire-low"
+        assert c.efforts.lookup("high") is .None
+        assert c.known_models.len() == 2
+        assert c.known_models[0] == "A" && c.known_models[1] == "B"
+    }
+}
+
+test "config t90: top-level effort maps through the overridden model" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sim.SimEnvStore(), std.sim.SimSysEnv } {
+        std.sim.Env.set_var("HOME", "/home")
+        std.sim.Env.push_arg("--model")
+        std.sim.Env.push_arg("B")
+        std.sys.Fs.make_dir_all("/home/.blood-code")?
+        std.sys.write_text("/home/.blood-code/settings.json", t90_settings_json("\"effort\":\"low\""))?
+        let c = config.load()?
+        assert c.effort == "wire-low"
+    }
+}
+
+test "config t90: --effort maps through the overridden model" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sim.SimEnvStore(), std.sim.SimSysEnv } {
+        std.sim.Env.set_var("HOME", "/home")
+        std.sim.Env.push_arg("--model")
+        std.sim.Env.push_arg("B")
+        std.sim.Env.push_arg("--effort")
+        std.sim.Env.push_arg("low")
+        std.sys.Fs.make_dir_all("/home/.blood-code")?
+        std.sys.write_text("/home/.blood-code/settings.json", t90_settings_json(""))?
+        let c = config.load()?
+        assert c.effort == "wire-low"
+    }
+}
+
+test "config t90: missing or malformed model_metadata gives empty known_models" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home")])?) } {
+        std.sys.Fs.make_dir_all("/home/.blood-code")?
+        std.sys.write_text("/home/.blood-code/settings.json",
+            "{\"provider\":\"magpie\",\"providers\":{\"magpie\":{\"base_url\":\"http://x/v1\"}},\"models\":{\"magpie\":\"A\"}}")?
+        assert config.load()?.known_models.len() == 0
+        std.sys.write_text("/home/.blood-code/settings.json",
+            "{\"provider\":\"magpie\",\"providers\":{\"magpie\":{\"base_url\":\"http://x/v1\",\"model_metadata\":\"bad\"}},\"models\":{\"magpie\":\"A\"}}")?
+        assert config.load()?.known_models.len() == 0
+    }
+}

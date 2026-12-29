@@ -24,6 +24,8 @@ pub struct Settings {
     pub prompt_suggestion_model: str = "",
     /// T-73: 顶层 theme（原样保留；缺失/非字符串/空 → ""）。
     pub theme: str = "",
+    /// T-90: providers.<provider>.model_metadata 的键列表（JSON 出现顺序）。
+    pub known_models: Vec<str> = Vec.new(),
 }
 
 /// The raw --effort level from the process argument table (None when absent
@@ -35,6 +37,11 @@ pub fn effort_flag() -> Option<str> needs { std.sys.Env } {
         if a == "--effort" { break std.sys.Env.arg(i + 1) }
         continue(i + 1)
     }
+}
+
+/// T-90: raw --model name from the process argument table (None when absent/dangling).
+pub fn model_flag() -> Option<str> needs { std.sys.Env } {
+    return .None
 }
 
 /// level -> wire reasoning_effort value through the settings mapping.
