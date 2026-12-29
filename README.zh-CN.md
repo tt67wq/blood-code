@@ -9,9 +9,9 @@
 
 ## 特性
 
-- **codemode**：唯一模型工具。Lua 沙箱（vendor Lua FFI）内通过 `tools.*` 桥调用 7 个内置工具：`read_file`、`write_file`、`edit_file`、`glob_files`、`grep_files`、`run_command`、`web_fetch`；协议层只有一种 tool_call。
+- **codemode**：唯一模型工具。Lua 沙箱（vendor Lua FFI）内通过 `tools.*` 桥调用 7 个内置工具：`read_file`（可选 `offset`/`limit` 按行读，带 `next_offset` 续读）、`write_file`、`edit_file`、`glob_files`、`grep_files`、`run_command`、`web_fetch`；协议层只有一种 tool_call。
 - **SSE 流式网关**：OpenAI chat completions 协议（`pkg/http` + `http.tls`），增量流式输出。
-- **会话 v2 JSONL**：每帧 crc32c 封帧，落盘于 `~/.blood-code/sessions/v2/<id>/`；`--resume` / `--list`；退出时打印 `Continue session with: blood-code --resume <id>`。
+- **会话 v2 JSONL**：每帧 crc32c 封帧，落盘于 `~/.blood-code/sessions/v2/<id>/`；`--resume` / `--list`（`--list` 显示 ID、workspace、时间、首条用户消息）；退出时打印 `Continue session with: blood-code --resume <id>`。
 - **上下文压缩**：按 settings 预算自动压缩（摘要顶替旧消息），`/compact` 可手动触发。
 - **skills**：`/skills` 列出并启用；从 `~/.claude/skills`、`~/.agents/skills` 与工作区 `.claude/skills`、`.agents/skills` 四根发现。
 - **图片**：Cmd+V / `/paste` 粘贴剪贴板图片（macOS），`/image <path>` 按路径挂图；提交文本里的图片路径自动提升为附件（`[image #N]`），resume 时还原。
@@ -24,7 +24,7 @@
 
 ## 环境与构建
 
-工具链 blood **0.0.23**（`blood-code/workspace.blood` 锁定）。
+工具链 blood **0.0.26**（`blood-code/workspace.blood` 锁定）。
 
 ```sh
 make build    # 构建 CLI 二进制 -> bin/blood-code（不入库）
@@ -69,7 +69,7 @@ blood-code                          # VT 交互（无参即进；需要真终端
 blood-code --resume <id>            # 续会话进 VT 交互（预填历史）
 blood-code --resume <id> "一句话"    # 续会话单轮（stdout 流式输出）
 blood-code "一句话"                  # 新会话单轮
-blood-code --list                   # 最近 20 条会话列表
+blood-code --list                   # 最近 20 条会话列表（ID、workspace、时间、首条消息）
 blood-code --slim <id>              # 将压缩后续聊所需的首问、摘要和尾段复制为新会话，保留原会话
 blood-code --effort <level> ...     # 对话模式可加；level 须在模型 reasoning_efforts 映射内
 blood-code --model <name> ...      # 覆盖本次运行的模型（不写回 settings）
@@ -105,7 +105,7 @@ blood-code --model <name> ...      # 覆盖本次运行的模型（不写回 set
 | `/clear` | 清屏 |
 | `/new` | 新建会话 |
 | `/reset` | 清空当前会话上下文（messages 只留 system；日志不删） |
-| `/resume [number\|id]` | 列当前路径的会话编号列表，输编号/id 进程内切换；带参直切 |
+| `/resume [number\|id]` | 列当前路径的会话编号列表，输编号/id 进程内切换；带参直切。切换后重绘目标会话最近 20 条可见消息 |
 | `/status` | 显示运行配置与会话 ID |
 | `/context`、`/context --source [关键词]` | 查看上下文占用，或只读查看当前摘要覆盖的最近 8 条原文片段。可按关键词精确匹配，区分大小写。不会发给模型或回填对话。 |
 | `/effort [level]` | 查看/切换当前模型的推理力度 |

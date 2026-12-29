@@ -9,9 +9,9 @@ A personal coding agent CLI written in [Blood](https://github.com/anomalyco/bloo
 
 ## Features
 
-- **codemode**: the only model-facing tool. A Lua sandbox (vendored via FFI) calls 7 built-in tools through the `tools.*` bridge: `read_file`, `write_file`, `edit_file`, `glob_files`, `grep_files`, `run_command`, `web_fetch`. At the protocol level there is only one kind of tool call.
+- **codemode**: the only model-facing tool. A Lua sandbox (vendored via FFI) calls 7 built-in tools through the `tools.*` bridge: `read_file` (optional `offset`/`limit` for line reads, returns `next_offset`), `write_file`, `edit_file`, `glob_files`, `grep_files`, `run_command`, `web_fetch`. At the protocol level there is only one kind of tool call.
 - **Streaming gateway**: OpenAI chat completions over SSE (`pkg/http` + `http.tls`), incremental streaming output.
-- **Session v2 JSONL**: every frame is sealed with crc32c and stored under `~/.blood-code/sessions/v2/<id>/`; `--resume` / `--list`; on exit prints `Continue session with: blood-code --resume <id>`.
+- **Session v2 JSONL**: every frame is sealed with crc32c and stored under `~/.blood-code/sessions/v2/<id>/`; `--resume` / `--list` (`--list` shows ID, workspace, mtime, first user message); on exit prints `Continue session with: blood-code --resume <id>`.
 - **Context compaction**: automatic compaction based on the settings budget (older messages replaced by a summary); `/compact` triggers it manually.
 - **Skills**: `/skills` lists and activates skills discovered in four roots: `~/.claude/skills`, `~/.agents/skills`, and workspace `.claude/skills`, `.agents/skills`.
 - **Images**: Cmd+V / `/paste` attaches clipboard images (macOS), `/image <path>` attaches by path; image paths in submitted text are promoted to attachments (`[image #N]`) and restored on resume.
@@ -24,7 +24,7 @@ A personal coding agent CLI written in [Blood](https://github.com/anomalyco/bloo
 
 ## Requirements and build
 
-Toolchain: blood **0.0.23** (pinned by `blood-code/workspace.blood`).
+Toolchain: blood **0.0.26** (pinned by `blood-code/workspace.blood`).
 
 ```sh
 make build    # build the CLI binary -> bin/blood-code (gitignored)
@@ -69,7 +69,7 @@ blood-code                          # VT interactive mode (default; requires a r
 blood-code --resume <id>            # resume a session into VT interactive (history pre-filled)
 blood-code --resume <id> "prompt"   # resume, single turn (streams to stdout)
 blood-code "prompt"                 # new session, single turn
-blood-code --list                   # list the 20 most recent sessions
+blood-code --list                   # list the 20 most recent sessions (id, workspace, mtime, first message)
 blood-code --slim <id>              # copy a compacted session’s resumable history to a new ID and keep the original
 blood-code --effort <level> ...     # valid in conversation modes; level must be in the model's reasoning_efforts map
 blood-code --model <name> ...      # override the model for this run (not written back to settings)
@@ -105,7 +105,7 @@ In raw mode you can edit a draft while the model is responding or a tool is runn
 | `/clear` | Clear the screen |
 | `/new` | Start a new session |
 | `/reset` | Clear the current conversation context (only the system message remains; the log is kept) |
-| `/resume [number\|id]` | List sessions for the current directory numbered, switch in-process by number/id; switch directly with an argument |
+| `/resume [number\|id]` | List sessions for the current directory numbered, switch in-process by number/id; switch directly with an argument. After switching, the last 20 visible messages of the target session are redrawn |
 | `/status` | Show current configuration and session ID |
 | `/context`, `/context --source [keyword]` | Show context usage or inspect up to eight recent log excerpts covered by the active summary. Optional literal search is case-sensitive. No messages are sent or restored. |
 | `/effort [level]` | Show or switch the reasoning effort for the current model |
