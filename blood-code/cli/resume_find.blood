@@ -2,9 +2,8 @@ namespace cli
 
 /// Only a standalone --find starts a search. Keep spaces inside the keyword.
 fn resume_find_query(arg: str) -> Option<str> {
-    let end = arg.find_byte_from(0, { b => b == ' ' || b == '\t' }) ?? arg.len()
-    if arg[0..end] != "--find" { return .None }
-    return .Some(std.text.lower(arg[end..].trim()))
+    let .Some(text) = after_slash_word(arg, "--find") else { return .None }
+    return .Some(std.text.lower(text.trim()))
 }
 
 /// Load each candidate once. For a search, project just the matching field
