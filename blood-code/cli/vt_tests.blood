@@ -4125,3 +4125,43 @@ fn t64_has_sgr(s: str) -> bool {
     }
     return false
 }
+
+// ---- T-73: vt_session settings.theme 选择主题（先红）----
+
+test "vt t73 wiring: settings.theme fx-paper-light selects light over COLORFGBG dark" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+    provide { std.sys.Stdio.Capture, std.sim.SimDisk(), std.sys.SimFs, std.sim.SimEnvStore(), std.sim.SimSysEnv } {
+        std.sys.Stdio.Capture.set_tty(true)
+        std.sim.Env.set_var("HOME", "/home")
+        std.sim.Env.set_var("COLORFGBG", "0;15")
+        std.sys.Fs.make_dir_all("/home/.blood-code")?
+        std.sys.write_text("/home/.blood-code/settings.json",
+            "{\"provider\":\"magpie\",\"providers\":{\"magpie\":{\"base_url\":\"http://127.0.0.1:1/v1\"}},\"models\":{\"magpie\":\"fake-model\"},\"theme\":\"fx-paper-light\"}")?
+        std.sys.Stdio.Capture.feed_text("/quit\n")
+        let code = vt_session("")?
+        assert code == 0
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        assert out.contains("  \u{1b}[38;5;240mblood-code · session ")
+        assert !out.contains("  \u{1b}[38;5;245mblood-code · session ")
+    }
+    }
+}
+
+test "vt t73 wiring: settings.theme dark selects dark over COLORFGBG light" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+    provide { std.sys.Stdio.Capture, std.sim.SimDisk(), std.sys.SimFs, std.sim.SimEnvStore(), std.sim.SimSysEnv } {
+        std.sys.Stdio.Capture.set_tty(true)
+        std.sim.Env.set_var("HOME", "/home")
+        std.sim.Env.set_var("COLORFGBG", "15;0")
+        std.sys.Fs.make_dir_all("/home/.blood-code")?
+        std.sys.write_text("/home/.blood-code/settings.json",
+            "{\"provider\":\"magpie\",\"providers\":{\"magpie\":{\"base_url\":\"http://127.0.0.1:1/v1\"}},\"models\":{\"magpie\":\"fake-model\"},\"theme\":\"dark\"}")?
+        std.sys.Stdio.Capture.feed_text("/quit\n")
+        let code = vt_session("")?
+        assert code == 0
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        assert out.contains("  \u{1b}[38;5;245mblood-code · session ")
+        assert !out.contains("  \u{1b}[38;5;240mblood-code · session ")
+    }
+    }
+}

@@ -1636,3 +1636,15 @@ test "vt t71: prefill copies preserve table flag for assistant history" {
     assert rows.len() > 0
     for r in rows.view_of() { assert r.table }
 }
+
+// ---- T-73: settings/env 主题名识别（先红）----
+
+test "vt t73: theme value names containing light/dark map case-insensitively" {
+    assert theme_from_env(.None, .Some("fx-paper-light"), .None) is .Light
+    assert theme_from_env(.None, .Some("fx-paper-dark"), .None) is .Dark
+    assert theme_from_env(.None, .Some("LIGHT"), .None) is .Light
+    assert theme_from_env(.None, .Some("Dark-Mode"), .None) is .Dark
+    // auto / 未知仍回退到 COLORFGBG
+    assert theme_from_env(.None, .Some("auto"), .Some("15;0")) is .Light
+    assert theme_from_env(.None, .Some("neon"), .Some("15;0")) is .Light
+}
