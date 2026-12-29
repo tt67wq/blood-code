@@ -47,6 +47,7 @@ walk/fuzzy/diff/regex/syntax/md 按需。compactor/profiles/recovery 并入相�
 - 新库先 `blood pkg add <name>`，再 `blood map '<name>.*' --docs` 读 API，不凭记忆写。
 - FFI 依赖要 `Dep { allow_ffi: true }`；回调列入 `allow_callbacks`。
 - 卡住看 `blood guide effects`（needs/fails/provide）和 `blood guide ffi`。
+- 每处理/合并完 PLAN 里一项 → 立刻做一次 PLAN 瘦身（已完成压成一行进留档、剩余重排、更新测试数与 PR 台账）。
 
 ## 6. 仓库结构
 
@@ -84,72 +85,24 @@ M0–M5 + T-16..T-65 全部完成（详情见 git log 与 .agents/tasks/）；�
 
 ### 未完成（按性价比排序，2026-12-29 重排）
 
-1. ~~B 大工具结果外置 + CAS blob~~（已落 T-81）
-2. C 摘要块化 + 多代折叠（M+，D 的前置）
-3. D 剩余 /expand + 块头 id/seq（M，依赖 C）
-4. ~~session slim~~（已落 PR #14）
-5. ~~turn 执行中输入栏可编辑/排队指令~~（已落 PR #55+#56）
+1. C 摘要块化 + 多代折叠（M+，D 的前置；无 PR）
+2. D 剩余 /expand + 块头 id/seq（M，依赖 C）
 
-#### 1. B：大工具结果外置 + CAS blob（M+，T-81 已落）
-
-- [x] 大工具结果外置（CCR 思路）+ 会话内容寻址 blob（CAS，fx `blobs/` 思路）：
-      ① 大对象按 BLAKE3 哈希存 `~/.blood-code/blobs/<hex64>`（复用 std.hash.Blake3）；临时文件 + 原子 rename；同哈希已存在直接复用、不改写；跨会话去重。
-      ② `tool_result` 内容 > 16KB（T-81 定死 16384 字节；预览前 2KB 按 UTF-8 字符边界）→ 全文写 blob，发请求/重建消息只留「预览 + 总字节数 + blob 绝对路径」，模型用 read_file/run_command 读回；阈值以下不动。
-      ③ 日志仍是唯一真相：`log.jsonl` 的 tool_result 帧保留全文（CRC 不变）；live 发请求与 resume `history_from` 走同一外置函数；blob 缺失回退原文；旧会话兼容。
-      ④ slim 不复制 blob、不自动 GC、不自动删源。
-      落点：`session/blob.blood`（新）+ `cli/engine.blood`（live 消息）+ `cli/resume.blood`（history_in）。
-
-#### 2. C：摘要块化 + 多代折叠（M+）
+#### 1. C：摘要块化 + 多代折叠（M+）
 
 - [ ] C（P0）摘要块化 + 多代折叠：session checkpoint 扩成摘要块列表（或新增块帧；保留 `covered_seq` 语义，兼容旧会话；`session/main.blood:114`、`cli/engine.blood:380-430`）；每次只折叠新增区间，旧块不重写；system+旧块构成稳定前缀（prompt cache 更友好）；块过多/过大时把最旧几块折成高层块。
+  前置已有：`session/history.blood` 的 `HistoryCut`/`CheckpointScope`（PR #53）、`session/blob.blood` 外置（T-81）、`--slim`（#14）可参考。
 
-#### 3. D 剩余：/expand + 块头 id/seq（M，依赖 C）
+#### 2. D 剩余：/expand + 块头 id/seq（M，依赖 C）
 
-- [~] D（P1）可恢复/可观测：块头带 `id + 覆盖 seq 区间`；`/expand <块id|关键词>` 从 `~/.blood-code/sessions/v2/<id>/log.jsonl` 取原始帧、按 token 上限截断重注入（单次上限 + 块数上限）；`/context` 已落；**`/context --source` 已落（PR #57 合 `a2ee10b`：查当前 checkpoint 覆盖范围内的原文片段，`--source <字面串>` 过滤，只读）**；**`/expand` 与块头 id/seq 仍待做（依赖 C）**。
+- [~] D（P1）可恢复 + 可观测：块头带 `id + 覆盖 seq 区间`；`/expand <块id|关键词>` 从 `~/.blood-code/sessions/v2/<id>/log.jsonl` 取原始帧、按 token 上限截断后重注入（单次上限 + 块数上限防膨胀）；`/context`（分项）与 `/context --source [词]`（原文片段）已落；**`/expand` 与块头 id/seq 仍待做（依赖 C）**。
 
-#### 4. session slim（M，已落 PR #14）
+### PR 台账（tt67wq/blood-code，2026-12-29）
 
-- [x] **已落（PR #14 合 `c8cd847`；596/596 测试绿）**：`session/copy.blood`（SessionCopy：校验/附件复制/临时目录复验/原子发布，来自 #36）+ `session/slim.blood`（slim 用 `history_cut` 保留首问+最新 checkpoint+未覆盖尾段，重编 seq、保留 turn）+ `cli/resume.blood` `--slim <id>`；7 个 PLAN #4 测试点全有对应用例（源<新、源不变、history 等价、续聊 turn 接续、无 checkpoint 拒绝零残留、未引用图片不复制、列表含新 id）。需求原文留档：
-  session slim（参考 fx `fx session slim <id>`，ISSUE-77 plan A）：把已压缩会话瘦身成新会话（新 id；源不动仍可 resume/删除）：
-  • 切点 = 最新 `context_checkpoint`（`covers_through_seq=C`、summary）；新 log = `session_created` + checkpoint（重发时 `covers=0`）+ 原 seq > C 的尾段帧重编 seq（保留原 turn）；
-  • 只复制被保留帧引用的 `images/*`；坏日志/缺图/缺摘要 → 拒绝且零残留；临时目录原子改名；
-  • 入口建议 `blood-code --slim <id>`（输出 copied / history_turns / size_bytes / resume）；无 checkpoint → 非零退出提示先 /compact，零残留；
-  • 非目标：不自动删源、不替代压缩策略。
-  测试点：源字节 < 新字节、源不变可 resume、副本 `history_from` 与源等价（含工具轮/多代 checkpoint 只取最新）、resume 续聊 turn 接续、无 checkpoint 拒绝零残留、未引用图片不复制、`--list` 含新 id。
-
-#### 5. turn 执行中输入栏可编辑/排队指令（M+）
-
-- [x] **已落（PR #55 合 `1116b71` + PR #56 合 `710c587`；583/583 测试绿）**：`cli/busy_input.blood` + `cli/busy_view.blood` + `cli/turn_input.blood`（回合中草稿可见可编辑 + Enter 排队，下一模型请求前注入；含 #39 忙碌键解码）。需求原文留档：
-  现状：raw 回合中 `keyboard_pump`（`cli/vt.blood`）只把按键塞 `ahead`，屏幕不显示输入栏，turn 结束才 `consume_ahead` 喂回编辑器。需求：turn 进行中输入栏仍可见可编辑（输入/退格、中文、多行；busy 期可禁 Tab 补全/ghost），与流式正文/spinner/工具卡并行互不覆盖、不污染 scrollback；Enter 提交进「排队指令」：每个模型请求前 drain，按序作为新 user 消息追加进 `messages` 并落 user 帧（covered_seq/历史/resume 对齐）；turn 提前结束/取消时排队不丢（转下一 turn 或回填输入栏）；Ctrl-C/Ctrl-D/ESC 仍优先中断。避免双线程抢 Stdio/Editor（单一渲染权或事件通道）。落点：`cli/vt.blood`、`cli/engine.blood`（run_rounds 每轮 drain）、`compactor`；cooked fallback 沿用现有 type-ahead。
-
-### 待收 PR 台账（tt67wq/blood-code，2026-12-29 新到 11 个；未合并）
-
-**已由 main 取代 / 重复，建议关（不再收）**：
-
-| PR | 内容 | 结论 |
-| --- | --- | --- |
-| [#54](https://github.com/tt67wq/blood-code/pull/54) | 大工具结果外置到 `~/.blood-code/blobs` | **重复**：B 已由 T-81 落（`e6f3610`，548 测试绿）。PR 54 额外有 hardlink 发布防 TOCTOU、compactor 工具 ID 校验，可选 cherry-pick；否则关 |
-| [#52](https://github.com/tt67wq/blood-code/pull/52) | settings.theme 选终端明暗 | **已被取代**：T-73（`4843e89`）+ T-75/77/79（`0ba507e`）已做并超出（读 ~/.fx/themes JSON、996n 探测、probe 前移）；关 |
-| [#20](https://github.com/tt67wq/blood-code/pull/20) | 窄屏中文表格按可用列宽排 | **已被取代**：T-69/T-71（`e72b4a7`）已做题述全部（Line.table、最小列宽、key:value fallback）；关 |
-
-**直接命中 PLAN 剩余项（`git merge-tree` 结果：55/56 CLEAN→已合，53/54/57/14 在 `cli/resume.blood` 等冲突）**：
-
-| PR | 内容 | PLAN 落点 | 状态/备注 |
-| --- | --- | --- | --- |
-| [#53](https://github.com/tt67wq/blood-code/pull/53) | `HistoryCut` 统一摘要覆盖/首问/尾段选择 | C 的前置（非 C 本身） | **已合**：`6a7a65b`，merge `a785c5c`（rebase 解 `cli/resume.blood` 冲突：保留 T-81 blob 外置 + 换用 `history_cut`；586/586）；`session/history.blood` 新 `HistoryCut`/`CheckpointScope`/`history_cut`/`in_tail`，`Log.append_checkpoint` 加可选 scope（turn/reset_through_seq），不实现块化/多代折叠 |
-| [#14](https://github.com/tt67wq/blood-code/pull/14) | `--slim` 摘要+首问+尾段 → 新会话 | PLAN #4 session slim | **已合**：`git diff pr/53..pr/14` 3-way 贴上 → `350a4de`，merge `c8cd847`（rebase 解 `cli/resume.blood` `history_from` `needs` 冲突；含 #36 SessionCopy；596/596） |
-| [#57](https://github.com/tt67wq/blood-code/pull/57) | `/context --source` 只读查摘要原文片段 | PLAN #3 D（部分：可观测） | **已合**：依赖链 `538468a`(#43) → `3678ed8`(#51) → `472512b`(#57)，merge `a2ee10b`（无冲突；609/609）；不做 `/expand`、不加块头 id/seq、不动磁盘格式 |
-| [#55](https://github.com/tt67wq/blood-code/pull/55) | 回合中草稿可见可编辑（BusyView） | PLAN #5 前半 | **已合**：squash-rebase 到 main → `11c23f6`，merge `1116b71`（含 #39 忙碌键解码；572/572） |
-| [#56](https://github.com/tt67wq/blood-code/pull/56) | Enter 排队，下一模型请求前注入 | PLAN #5 后半 | **已合**：`git diff pr/55..pr/56` 3-way 贴上 → `ce78696`，merge `710c587`（583/583） |
-
-**其余新 PR（不在 PLAN）**：#47 read_file 行范围、#48 run_command 诊断尾、#49 stdin 单轮、#50 compact focus。**#51（命令切词边界，`3678ed8`）与 #43（重置后压缩/恢复边界，`538468a`）已作为 #57 依赖链合入**（#51 只改 `cli/slash.blood` 切词；#43 改 `cli/engine.blood`/`main`/`vt` + 新增 `cli/coverage_tests.blood` 172 行，reset_through_seq 生效链）。
-
-**PLAN 剩余项对应结论**：
-- #1 B → 已由本仓 T-81 完成；
-- #2 C 摘要块化+多代 → **无 PR 完整实现**（#53 只是前置重构）；仍待做；
-- #3 D 剩余 → **可观测/来源查询已落（PR #57 → `a2ee10b`）**；`/expand` + 块头 id/seq 仍无人做；
-- #4 slim → **已由 PR #14 合入完成**（`c8cd847`，596 测试绿）；
-- #5 输入排队 → **已由 PR #55+#56 合入完成**（`1116b71` + `710c587`，583 测试绿）。
+- **已合入 main**（609 测试绿）：#53 HistoryCut 前置 → `a785c5c`；#14 `--slim` → `c8cd847`（含 #36）；#55+#56 草稿/排队 → `1116b71` + `710c587`（含 #39）；#43+#51+#57 → `538468a`/`3678ed8`/`a2ee10b`（`reset_through_seq`、切词、`/context --source`）。
+- **建议关（已被 main 取代）**：#54（同 B/T-81，仅 hardlink 防 TOCTOU / compactor 工具 ID 校验可 cherry-pick）、#52（theme，已被 T-73/T-75/77/79 超出）、#20（窄表格，已被 T-69/T-71 做全）。
+- **不在 PLAN**：#47 read_file 行范围、#48 run_command 诊断尾、#49 stdin 单轮、#50 compact focus。
+- 未 push、未关单。
 
 ### 已取消（不再做）
 双版本同任务集对照 → 转正；超长 JSONL 治理（zstd 归档）。
@@ -158,12 +111,12 @@ M0–M5 + T-16..T-65 全部完成（详情见 git log 与 .agents/tasks/）；�
 MITM 代理与 20+ 客户端适配、SQLite/MySQL 会话仓储、四个顶层工具（破坏 codemode 唯一工具）、模型主动 nudge 压缩（先不做）、多代 LSM 全量实现（先块化后按需高层折叠）；MIT 代码若照抄需评估署名条款。
 
 ### 已完成（留档，不再逐条展开）
-- [x] `/context --source` 摘要原文查询 + 前置（PR #43 → `538468a`、PR #51 → `3678ed8`、PR #57 → `a2ee10b`；609 测试绿）：`cli/context_source.blood` `/context --source [词]` 只读回放当前 checkpoint 覆盖帧（按 `HistoryCut` 排重置前/首问/旧摘要/可见尾段），显示最多 8 条片段（每条 160 字节，对齐 UTF-8，标 seq 与工具声明/结果）；`seg` 搜索区分大小写；`/reset` 后 #43 的 `reset_through_seq` 边界生效；`slash_word_end` 统一切词。
-- [x] session slim（PR #14 → `c8cd847`；596 测试绿）：`session/copy.blood` `SessionCopy`（valid_id、`.copy-` 临时目录、逐行校验源日志、只复制引用图片、`reissue` 重编 seq 保留原始字节/时间戳、replay 复验后 rename 发布）+ `session/slim.blood` `slim()`（`history_cut` 取最新 checkpoint、固定首问、尾段，checkpoint 带 `CheckpointScope{turn}` 续轮号，保留标题）+ `cli --slim <id>`（本地，输出 copied/history_turns/size_bytes/resume；无 checkpoint/缺图/坏日志 → 退出 1 零残留）；`recent_sessions` 跳过 `.copy-` 前缀。
-- [x] 输入排队/回合中草稿可编辑（PR #55 → `1116b71` + PR #56 → `710c587`，含 #39；583 测试绿）：`cli/busy_input.blood`（按键→排队/编辑）、`cli/busy_view.blood`（单写者 BusyView 渲染草稿+正文/工具卡）、`cli/turn_input.blood`（按序队列，下一模型请求前 drain 写 user 帧）、`cli/engine.blood`（run_rounds 每轮 drain）；Enter 保留草稿、写盘成功才算消费、取消不丢。
-- [x] B 大工具结果外置 + CAS blob（T-81，merge `e6f3610`，pass `sha=f1b4a26`；548 测试绿）：`session/blob.blood`（BLAKE3 CAS `~/.blood-code/blobs/<hex64>`、16384 阈值/2048 预览 UTF-8 边界、原子写、幂等去重）；live `history` 与 resume `history_from` 同函数外置，日志全文/CRC 不变、缺失回退原文。
-- [x] 终端宽表格排版（T-69/T-71，merge `e72b4a7`）：`Line.table` 显式标记 + 超宽仍折 + 窄屏 key:value fallback；`fit_widths` 水填平 + 最小列宽 4。
-- [x] 行内 code 太黑 + theme 对齐 fx（T-73 → T-75/T-77/T-79，merge `0ba507e`）：内置色板 = fx_dark/fx_light（code 纯前景无底色）；`theme: "fx-paper-light"` 读 `~/.fx/themes/*.json`（hex→truecolor/256、sibling 交换、回退 builtin）；raw 探测 CSI ?996n→997;1n/2n + probe 前移首绘前。
+- [x] `/context --source` 摘要原文查询 + 依赖（PR #43/#51/#57 → `a2ee10b`，609 测试绿）：`cli/context_source.blood`；`reset_through_seq` 边界（#43）；`slash_word_end` 切词（#51）。
+- [x] session slim（PR #14 → `c8cd847`，596 测试绿）：`session/copy.blood` SessionCopy + `session/slim.blood` + `--slim <id>`（输出 copied/history_turns/size_bytes/resume）。
+- [x] 输入排队/回合中草稿可编辑（PR #55 → `1116b71` + #56 → `710c587`，含 #39；583 测试绿）：`cli/busy_input.blood`/`busy_view.blood`/`turn_input.blood`；Enter 排队，下一模型请求前 drain。
+- [x] B 大工具结果外置 + CAS blob（T-81，merge `e6f3610`，548 测试绿）：`session/blob.blood`（BLAKE3 CAS `~/.blood-code/blobs/<hex64>`、16384 阈值/2048 预览、原子写、去重）；live/resume 同函数外置，日志全文。
+- [x] 终端宽表格排版（T-69/T-71，merge `e72b4a7`）：`Line.table` + 超宽仍折 + 窄屏 key:value fallback；`fit_widths` 水填平 + 最小列宽 4。
+- [x] 行内 code 太黑 + theme 对齐 fx（T-73 → T-75/T-77/T-79，merge `0ba507e`）：内置 = fx_dark/fx_light；`theme: "fx-paper-light"` 读 `~/.fx/themes/*.json`（hex→truecolor/256、sibling、回退）；996n 探测 + probe 前移。
 - [x] A 摘要质量（结构化模板 + 首条 user 保留）
 - [x] D 的 /context（分项占用）
 - [x] glob_files UTF-8 崩溃（seg_match 字节化）
