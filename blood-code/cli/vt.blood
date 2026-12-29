@@ -1043,6 +1043,64 @@ fn resume_into(id: str, mut t: Turn, mut messages: Vec<gateway.ChatMessage>, mut
     out.line("resumed ${id} (${messages.len()} messages)")
 }
 
+/// D: /context 的分项占用（纯数据，调用方拼行）。
+/// 每条消息只用一次估算（与 compactor.estimate_tokens 同口径：字符/4 + 每图 1000），
+/// 按类别归入互斥项；images 是其中附件部分的单独标注（便于看「图占了多大」），
+/// 不是额外加项。
+pub struct ContextBreakdown {
+    pub system: u64,
+    pub summary: u64,
+    pub recent: u64,
+    pub tool_results: u64,
+    pub images: u64,
+    pub messages_n: u64,
+    pub summaries_n: u64,
+    pub tool_n: u64,
+}
+
+/// D: 按消息角色/摘要前缀拆分当前上下文 token 估算。
+/// - system: messages[0] 当 role == "system" 的那条；
+/// - summary: `[conversation summary]` 开头的消息（压缩升级 A 的摘要顶替消息）；
+/// - tool_results: role == "tool" 的消息；
+/// - recent: 其余（最近原文：user 尾巴 + assistant）。
+/// images 只统计附件估算，和四类之和相等（不重复计）。
+pub fn context_breakdown(messages: [gateway.ChatMessage]) -> ContextBreakdown {
+    let b = ContextBreakdown { system: 0u64, summary: 0u64, recent: 0u64, tool_results: 0u64, images: 0u64, messages_n: 0u64, summaries_n: 0u64, tool_n: 0u64 }
+    for i in 0..messages.len() {
+        let m = messages[i]
+        let img_tok = m.images.len() * 1000u64
+        let tok = (m.content.len() + m.tool_calls_json.len()) / 4u64 + img_tok
+        b.messages_n += 1
+        b.images += img_tok
+        if i == 0 && m.role == "system" {
+            b.system += tok
+        } else if m.role == "user" && m.content.starts_with("[conversation summary]\n") {
+            b.summary += tok
+            b.summaries_n += 1
+        } else if m.role == "tool" {
+            b.tool_results += tok
+            b.tool_n += 1
+        } else {
+            b.recent += tok
+        }
+    }
+    return b
+}
+
+/// D: /context 输出行（1 行总览 + 分项）。
+pub fn context_lines(messages: [gateway.ChatMessage], budget: u64, window: u64) -> Vec<str> {
+    let b = context_breakdown(messages)
+    let used = b.system + b.summary + b.recent + b.tool_results
+    let den = if window == 0 { budget } else { window }
+    let pct = if den == 0 { 0 } else { (used * 100 + den / 2) / den }
+    let out = Vec.new<str>()
+    // 风格对齐 /status：每行 "key: value"，单位写 tokens，无装饰性缩进/圆点
+    out.push("context: ${used} used / ${den} window / ${budget} budget tokens (${pct}%)")
+    out.push("breakdown: system ${b.system} / summary ${b.summary} (${b.summaries_n}) / recent ${b.recent} / tool ${b.tool_results} (${b.tool_n}) / images ${b.images}")
+    out.push("messages: ${b.messages_n}")
+    return out
+}
+
 pub fn dispatch_slash(s: Slash, mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, mut ctx: VtContext) -> SlashOutcome
     needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, std.tasks.Tasks  }
     fails { std.sys.IoError, std.Malformed }
@@ -1053,6 +1111,13 @@ pub fn dispatch_slash(s: Slash, mut t: Turn, mut messages: Vec<gateway.ChatMessa
             // help / unknown 的行由 classify_action 填好；status/effort/resume 在这里填。
             if lines.len() > 0u64 {
                 for line in lines.view_of() {
+                    out.line(line)
+                }
+                return out
+            }
+            if s.name == "context" {
+                let window = if t.settings.context_window == 0 { budget } else { t.settings.context_window }
+                for line in context_lines(messages.view_of(), budget, window).view_of() {
                     out.line(line)
                 }
                 return out
