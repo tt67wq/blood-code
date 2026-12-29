@@ -53,7 +53,7 @@ blood-code/            # 仓库根：PLAN.md fixtures/ Makefile bin/(gitignore)
 
 ## 7. 里程碑台账
 
-M0–M5 + T-16..T-117 全部完成（详情见 git log 与 .agents/tasks/）；当前 690 测试绿，blood 0.0.26。
+M0–M5 + T-16..T-119 全部完成（详情见 git log 与 .agents/tasks/）；当前 698 测试绿，blood 0.0.26。
 已完成项见 §8 留档。
 
 ### 未完成
@@ -111,6 +111,7 @@ M0–M5 + T-16..T-117 全部完成（详情见 git log 与 .agents/tasks/）；�
 MITM 代理与 20+ 客户端适配、SQLite/MySQL 会话仓储、四个顶层工具（破坏 codemode 唯一工具）、模型主动 nudge 压缩（先不做）、多代 LSM 全量实现（先块化后按需高层折叠）；MIT 代码若照抄需评估署名条款。
 
 ### 已完成（留档）
+- 压缩触发校准到实测 token + footer compact@ 真实触发点（T-118，merge `7a55c29`，698 测试绿）：`compactor.compact_trigger(budget)=budget*80/100`；`calibrated_tokens(est_now, est_at, measured)` / `estimate_units(budget, est_at, measured)`；`Turn.last_prompt_tokens/last_estimate_tokens`（`run_turn` 在有 usage 时与当次请求粗估一起落值）；`maybe_compact` 未校准走旧 `should_compact`，校准后 `calibrated > compact_trigger(budget)`，plan 的 room 用 `estimate_units` 换回粗估口径；`vt.status_line(used, budget, compact_at, window, th)` 的 `compact@` 显示真实触发点（256k budget → `compact@204k`）。
 - #30 取消工具批次补齐未执行结果（T-116，merge `fd83eae`，690 测试绿）：`run_turn` 用 `executed` 记已进入执行路径的调用数；取消时给 `executed..len` 每个未执行调用按声明顺序补 `tool call cancelled before execution`（messages 的 role:tool + 日志 tool_result 帧），不重复补已执行/被中断的调用，不执行剩余脚本、不发下一轮。
 - #23 + #16 截断/断流门禁（T-112，merge `0b7b10d`，688 测试绿）：网关 `Reply`/`ChunkAcc` 加 `truncated`（`finish_reason=="length"` sticky，`acc_apply` 在取 delta 前判）；`run_turn` 工具回复只有 `done && !truncated` 才执行（否则保留已收正文 + `warning: incomplete tool reply (...); tool calls not executed` + done=false 失败收尾，整批不落帧不执行）；`maybe_compact` 摘要与 fold 拒绝未结束/被截断的 reply（`warning: compaction summary incomplete; continuing with full history` / `fold_warn`，不写 checkpoint）。
 - 工具卡片头宽度饱和减法（T-113，merge `fae921e`，681 测试绿）：`vt/main.blood` `.ToolStart` 的 `fill` 改 `if w > hw { w - hw } else { 0 }`，长工具名（模型幻觉，head 宽 > 72）不再 u64 下溢；短名输出不变。
