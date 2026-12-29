@@ -1293,10 +1293,18 @@ test "engine: cancel from event hook aborts mid-stream, clean stop, no further r
                 assert out.done
                 assert round_status(out.hit_limit, out.done) == 0
                 assert events[0] == "D:第一段"
+                assert out.final_text == "第一段"
+                assert out.messages[out.messages.len() - 1].role == "assistant"
+                assert out.messages[out.messages.len() - 1].content == "第一段"
                 assert events[events.len() - 1].contains("turn interrupted")
                 let frames = session.replay("${dir}/log.jsonl")?
                 assert frames.len() == 3
                 assert frames[2].item_type == "assistant"
+                assert frames[2].text == "第一段"
+                let hist = history("${dir}/log.jsonl")?
+                assert hist.len() == 2
+                assert hist[hist.len() - 1].role == "assistant"
+                assert hist[hist.len() - 1].content == "第一段"
             } catch { e => { src.cancel(); fail e } }
         }
     }
@@ -2224,6 +2232,197 @@ test "engine t85: within threshold does not issue an extra fold request" {
                 assert cp.blocks[2].summary == "old two"
                 assert cp.blocks[3].from_seq == 4 && cp.blocks[3].to_seq == 6
                 assert cp.blocks[3].summary == "leaf four"
+            } catch { e => { src.cancel(); fail e } }
+        }
+    }
+}
+
+
+test "engine t94: cancel after thinking saves only body partial" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+        let port: u16 = 39701
+        let replies = [
+            sse_reply([reasoning_chunk("想"), delta_chunk("正文")], true),
+        ]
+        let td = std.r#test.TempDir.with_prefix("t94a")?
+        defer td.close()?
+        let dir = td.join("a1")?
+        let t0 = turn_with_log(dir, "t94a")?
+        let src = std.tasks.CancelSource.new()
+        defer src.close()
+        let user_src = std.tasks.CancelSource.new()
+        defer user_src.close()
+        scope {
+            let server = fork { fake_gateway(port, replies, src.token())? }
+            try {
+                let t = t0
+                let events = Vec.new<str>()
+                let outcome: Option<TurnOutcome> = try run_turn(settings_for(port), mut t, mut base_messages(), 128_000, .Some(user_src.token()), { ev => {
+                    events.push(event_line(ev))
+                    if ev is .Delta { .. } { user_src.cancel() }
+                } })
+                src.cancel()
+                let served = server.join()?
+                let .Some(out) = outcome else { fail std.sys.IoError { path: "run_turn failed", kind: .Other { code: 1 } } }
+                assert served == 1
+                assert out.cancelled
+                assert out.done
+                assert round_status(out.hit_limit, out.done) == 0
+                assert events[0] == "K:想"
+                assert events[1] == "D:正文"
+                assert out.final_text == "正文"
+                assert out.messages[out.messages.len() - 1].role == "assistant"
+                assert out.messages[out.messages.len() - 1].content == "正文"
+                assert events[events.len() - 1].contains("turn interrupted")
+                let frames = session.replay("${dir}/log.jsonl")?
+                assert frames.len() == 3
+                assert frames[2].item_type == "assistant"
+                assert frames[2].text == "正文"
+            } catch { e => { src.cancel(); fail e } }
+        }
+    }
+}
+
+test "engine t94: partial resets across tool rounds before cancel" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+        let port: u16 = 39702
+        let script_args = "{\"script\": \"text(\\\"tool-ok\\\")\"}"
+        let replies = [
+            sse_reply([delta_chunk("第一轮草稿"), tool_chunk("call_t94", script_args), finish_chunk()], true),
+            sse_reply([delta_chunk("第二轮"), delta_chunk("未到达")], true),
+        ]
+        let td = std.r#test.TempDir.with_prefix("t94b")?
+        defer td.close()?
+        let dir = td.join("b1")?
+        let t0 = turn_with_log(dir, "t94b")?
+        let src = std.tasks.CancelSource.new()
+        defer src.close()
+        let user_src = std.tasks.CancelSource.new()
+        defer user_src.close()
+        scope {
+            let server = fork { fake_gateway(port, replies, src.token())? }
+            try {
+                let t = t0
+                let events = Vec.new<str>()
+                let outcome: Option<TurnOutcome> = try run_turn(settings_for(port), mut t, mut base_messages(), 128_000, .Some(user_src.token()), { ev => {
+                    let line = event_line(ev)
+                    events.push(line.clone())
+                    if line == "D:第二轮" { user_src.cancel() }
+                } })
+                src.cancel()
+                let served = server.join()?
+                let .Some(out) = outcome else { fail std.sys.IoError { path: "run_turn failed", kind: .Other { code: 1 } } }
+                assert served == 2
+                assert out.cancelled
+                assert out.done
+                assert round_status(out.hit_limit, out.done) == 0
+                assert events[0] == "D:第一轮草稿"
+                assert events[1] == "S:codemode:call_t94"
+                assert events[2] == "T:call_t94:tool-ok"
+                assert events[3] == "D:第二轮"
+                assert out.final_text == "第二轮"
+                assert !out.final_text.contains("第一轮草稿")
+                assert out.messages[out.messages.len() - 1].content == "第二轮"
+                assert events[events.len() - 1].contains("turn interrupted")
+                let frames = session.replay("${dir}/log.jsonl")?
+                assert frames.len() == 5
+                assert frames[2].item_type == "assistant"
+                assert frames[2].tool_calls_json.contains("call_t94")
+                assert frames[3].item_type == "tool_result"
+                assert frames[4].item_type == "assistant"
+                assert frames[4].text == "第二轮"
+            } catch { e => { src.cancel(); fail e } }
+        }
+    }
+}
+
+test "engine t94: cancel in summary_failed main request saves partial" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+        let port: u16 = 39703
+        let long = std.text.repeat("这是一段很长的历史消息内容用来把预算撑爆，", 40)
+        let empty_reply = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n"
+        let replies = [
+            empty_reply,
+            sse_reply([delta_chunk("压缩失败后的正文")], true),
+        ]
+        let td = std.r#test.TempDir.with_prefix("t94c")?
+        defer td.close()?
+        let dir = td.join("c1")?
+        let t0 = turn_with_log(dir, "t94c")?
+        let src = std.tasks.CancelSource.new()
+        defer src.close()
+        let user_src = std.tasks.CancelSource.new()
+        defer user_src.close()
+        scope {
+            let server = fork { fake_gateway(port, replies, src.token())? }
+            try {
+                let t = t0
+                let messages = base_messages()
+                messages.push(gateway.ChatMessage { role: "user", content: long.clone() })
+                messages.push(gateway.ChatMessage { role: "assistant", content: long.clone() })
+                let events = Vec.new<str>()
+                let outcome: Option<TurnOutcome> = try run_turn(settings_for(port), mut t, mut messages, 200, .Some(user_src.token()), { ev => {
+                    events.push(event_line(ev))
+                    if ev is .Delta { .. } { user_src.cancel() }
+                } })
+                src.cancel()
+                let served = server.join()?
+                let .Some(out) = outcome else { fail std.sys.IoError { path: "run_turn failed", kind: .Other { code: 1 } } }
+                assert served == 2
+                assert out.cancelled
+                assert out.done
+                assert round_status(out.hit_limit, out.done) == 0
+                assert events[0] == "W:warning: compaction summary was empty; continuing with full history"
+                assert events[1] == "D:压缩失败后的正文"
+                assert events[events.len() - 1].contains("turn interrupted")
+                assert out.final_text == "压缩失败后的正文"
+                assert out.messages[out.messages.len() - 1].role == "assistant"
+                assert out.messages[out.messages.len() - 1].content == "压缩失败后的正文"
+                let frames = session.replay("${dir}/log.jsonl")?
+                assert frames.len() == 3
+                assert frames[2].item_type == "assistant"
+                assert frames[2].text == "压缩失败后的正文"
+            } catch { e => { src.cancel(); fail e } }
+        }
+    }
+}
+
+test "engine t94: normal completion keeps r.text once with cancel token present" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+        let port: u16 = 39704
+        let replies = [
+            sse_reply([delta_chunk("正常"), delta_chunk("完成")], true),
+        ]
+        let td = std.r#test.TempDir.with_prefix("t94d")?
+        defer td.close()?
+        let dir = td.join("d1")?
+        let t0 = turn_with_log(dir, "t94d")?
+        let src = std.tasks.CancelSource.new()
+        defer src.close()
+        let user_src = std.tasks.CancelSource.new()
+        defer user_src.close()
+        scope {
+            let server = fork { fake_gateway(port, replies, src.token())? }
+            try {
+                let t = t0
+                let events = Vec.new<str>()
+                let outcome: Option<TurnOutcome> = try run_turn(settings_for(port), mut t, mut base_messages(), 128_000, .Some(user_src.token()), { ev => events.push(event_line(ev)) })
+                src.cancel()
+                let served = server.join()?
+                let .Some(out) = outcome else { fail std.sys.IoError { path: "run_turn failed", kind: .Other { code: 1 } } }
+                assert served == 1
+                assert !out.cancelled
+                assert out.done
+                assert !out.hit_limit
+                assert events[0] == "D:正常"
+                assert events[1] == "D:完成"
+                assert out.final_text == "正常完成"
+                assert out.messages[out.messages.len() - 1].role == "assistant"
+                assert out.messages[out.messages.len() - 1].content == "正常完成"
+                let frames = session.replay("${dir}/log.jsonl")?
+                assert frames.len() == 3
+                assert frames[2].item_type == "assistant"
+                assert frames[2].text == "正常完成"
             } catch { e => { src.cancel(); fail e } }
         }
     }

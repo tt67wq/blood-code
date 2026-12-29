@@ -155,6 +155,9 @@ pub fn run_turn(settings: config.Settings, mut t: Turn, mut messages: Vec<gatewa
     fails { std.sys.IoError, std.Malformed, http.ClientError }
 {
     let final_text = ""
+    // T-94: deltas shown during the current model request, kept only when
+    // cancellation is possible so an interrupt can save the visible partial.
+    let partial = ""
     let done = false
     let hit_limit = true
     let summary_failed = false
@@ -217,23 +220,34 @@ pub fn run_turn(settings: config.Settings, mut t: Turn, mut messages: Vec<gatewa
                 break
             }
         }
+        // T-94: each model request gets a fresh partial buffer so earlier
+        // tool-round deltas never leak into this request's interrupted reply.
+        partial = ""
         // T-18: effort rides Settings (no new parameter); thinking flows out as
         // display-only events — never appended to messages, never logged.
         let reply: Option<gateway.Reply> = try { .Some(if summary_failed {
             // T-53: 摘要已失败 → 主请求先探 status，400 错误体读回归因（恰一次请求）
             chat_prechecked(settings, messages.view_of(), cancel, { delta, k => {
                 if !k.is_empty() { on_event(.Thinking { text: k.clone() }) }
-                if !delta.is_empty() { on_event(.Delta { text: delta.clone() }) }
+                if !delta.is_empty() {
+                    if cancel is .Some(_) { partial.push(delta) }
+                    on_event(.Delta { text: delta.clone() })
+                }
             } })?
         } else {
             gateway.chat_tools_effort(settings.base_url, settings.model, messages.view_of(), TOOL_DESCRIPTION, settings.effort, cancel, { delta, k => {
                 if !k.is_empty() { on_event(.Thinking { text: k.clone() }) }
-                if !delta.is_empty() { on_event(.Delta { text: delta.clone() }) }
+                if !delta.is_empty() {
+                    if cancel is .Some(_) { partial.push(delta) }
+                    on_event(.Delta { text: delta.clone() })
+                }
             } })?
         }) } catch {
             // T-22: user interrupt aborts the stream mid-flight; clean stop, not a failure.
+            // T-94: preserve only the assistant text already displayed in this request.
             http.ClientError.Request { kind: http.RequestError.Cancelled, .. } => {
                 cancelled = true
+                final_text = partial.clone()
                 .None
             },
             // 第一层（警告继续）之后网关仍真溢出：清晰错误收尾，本轮失败，不许重试
