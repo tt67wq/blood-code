@@ -90,9 +90,9 @@ M0–M5 + T-16..T-65 全部完成（详情见 git log 与 .agents/tasks/）；�
 4. session slim（M，等 B 的全局 blob 目录更简单）
 5. turn 执行中输入栏可编辑/排队指令（M+，并发最难）
 
-#### 1. B：大工具结果外置 + CAS blob（M+，T-81 in progress）
+#### 1. B：大工具结果外置 + CAS blob（M+，T-81 已落）
 
-- [ ] 大工具结果外置（CCR 思路）+ 会话内容寻址 blob（CAS，fx `blobs/` 思路）：
+- [x] 大工具结果外置（CCR 思路）+ 会话内容寻址 blob（CAS，fx `blobs/` 思路）：
       ① 大对象按 BLAKE3 哈希存 `~/.blood-code/blobs/<hex64>`（复用 std.hash.Blake3）；临时文件 + 原子 rename；同哈希已存在直接复用、不改写；跨会话去重。
       ② `tool_result` 内容 > 16KB（T-81 定死 16384 字节；预览前 2KB 按 UTF-8 字符边界）→ 全文写 blob，发请求/重建消息只留「预览 + 总字节数 + blob 绝对路径」，模型用 read_file/run_command 读回；阈值以下不动。
       ③ 日志仍是唯一真相：`log.jsonl` 的 tool_result 帧保留全文（CRC 不变）；live 发请求与 resume `history_from` 走同一外置函数；blob 缺失回退原文；旧会话兼容。
@@ -120,6 +120,20 @@ M0–M5 + T-16..T-65 全部完成（详情见 git log 与 .agents/tasks/）；�
 
 - [ ] 现状：raw 回合中 `keyboard_pump`（`cli/vt.blood`）只把按键塞 `ahead`，屏幕不显示输入栏，turn 结束才 `consume_ahead` 喂回编辑器。需求：turn 进行中输入栏仍可见可编辑（输入/退格、中文、多行；busy 期可禁 Tab 补全/ghost），与流式正文/spinner/工具卡并行互不覆盖、不污染 scrollback；Enter 提交进「排队指令」：每个模型请求前 drain，按序作为新 user 消息追加进 `messages` 并落 user 帧（covered_seq/历史/resume 对齐）；turn 提前结束/取消时排队不丢（转下一 turn 或回填输入栏）；Ctrl-C/Ctrl-D/ESC 仍优先中断。避免双线程抢 Stdio/Editor（单一渲染权或事件通道）。落点：`cli/vt.blood`、`cli/engine.blood`（run_rounds 每轮 drain）、`compactor`；cooked fallback 沿用现有 type-ahead。
 
+### 待收 PR 台账（tt67wq/blood-code，全部 open；只判断，未合并）
+
+首批 5 个（价值最高、直接命中上面排序；合并前需各自 rebase 到当前 main 复跑测试）：
+
+| PR | 内容 | 判断 | PLAN 落点 | 依赖/备注 |
+| --- | --- | --- | --- | --- |
+| [#54](https://github.com/tt67wq/blood-code/pull/54) | 大工具结果外置到 `~/.blood-code/blobs`，模型只看 2KiB 预览+路径，日志留全文 | **收**：B 项现成实现，阈值 16KiB、缺 blob 回退原文、恢复走同一投影 | §8.1 B（T-81） | 改 cli/engine、main、resume、vt + session/tool_result；无前置 PR |
+| [#14](https://github.com/tt67wq/blood-code/pull/14) | `--slim` 用摘要+首问+尾段复制成可续聊新会话 | **收**：与 PLAN 的 slim 目标一致 | §8.4 slim | 依赖 #53（HistoryCut）；与 #36 共用 SessionCopy |
+| [#55](https://github.com/tt67wq/blood-code/pull/55) | 回合中草稿可见可编辑（BusyView） | **收**：输入栏改造第一半 | §8.5 | 含 #39 忙碌键解码；Enter 只保留草稿、不发请求 |
+| [#56](https://github.com/tt67wq/blood-code/pull/56) | Enter 排队，下一模型请求前注入指导 | **收**：输入栏改造第二半 | §8.5 | 基于 #55+#39；写用户帧成功后才算消费 |
+| [#57](https://github.com/tt67wq/blood-code/pull/57) | `/context --source` 只读查当前摘要的原文片段 | **收**：D 的「可观测」先落地 | §8.3 D（部分） | 依赖 #43+#53、切词同 #51；不做 `/expand`，不动磁盘格式 |
+
+其余 52 个 PR 本批不录入。
+
 ### 已取消（不再做）
 双版本同任务集对照 → 转正；超长 JSONL 治理（zstd 归档）。
 
@@ -127,6 +141,7 @@ M0–M5 + T-16..T-65 全部完成（详情见 git log 与 .agents/tasks/）；�
 MITM 代理与 20+ 客户端适配、SQLite/MySQL 会话仓储、四个顶层工具（破坏 codemode 唯一工具）、模型主动 nudge 压缩（先不做）、多代 LSM 全量实现（先块化后按需高层折叠）；MIT 代码若照抄需评估署名条款。
 
 ### 已完成（留档，不再逐条展开）
+- [x] B 大工具结果外置 + CAS blob（T-81，merge `e6f3610`，pass `sha=f1b4a26`；548 测试绿）：`session/blob.blood`（BLAKE3 CAS `~/.blood-code/blobs/<hex64>`、16384 阈值/2048 预览 UTF-8 边界、原子写、幂等去重）；live `history` 与 resume `history_from` 同函数外置，日志全文/CRC 不变、缺失回退原文。
 - [x] 终端宽表格排版（T-69/T-71，merge `e72b4a7`）：`Line.table` 显式标记 + 超宽仍折 + 窄屏 key:value fallback；`fit_widths` 水填平 + 最小列宽 4。
 - [x] 行内 code 太黑 + theme 对齐 fx（T-73 → T-75/T-77/T-79，merge `0ba507e`）：内置色板 = fx_dark/fx_light（code 纯前景无底色）；`theme: "fx-paper-light"` 读 `~/.fx/themes/*.json`（hex→truecolor/256、sibling 交换、回退 builtin）；raw 探测 CSI ?996n→997;1n/2n + probe 前移首绘前。
 - [x] A 摘要质量（结构化模板 + 首条 user 保留）
