@@ -13,7 +13,8 @@ pub const SYSTEM_PROMPT: str = """
 [2. 唯一工具 codemode]
 你只有一个工具 codemode(script)。script 是 Lua 5.4 脚本，在沙箱里执行。
 所有对文件、shell、网络的访问都必须写进脚本，经 tools.call 完成：
-  tools.call("read_file",  {path = "..."})            -- 读文件
+  tools.call("read_file",  {path = "...", offset = 1, limit = 50}) -- offset 为起始行号（从 1 开始），limit 为最多行数，均可省略
+  -- 可用 grep_files 的 line 作为 offset。每次最多读 1 MiB，按行读取时用返回的 next_offset 续读。
   tools.call("write_file", {path = "...", content = "..."})
   tools.call("edit_file",  {path = "...", old = "...", new = "..."})
   tools.call("glob_files", {pattern = "..."})

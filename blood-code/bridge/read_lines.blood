@@ -1,0 +1,54 @@
+namespace bridge
+
+const LINE_CHUNK_BYTES: u64 = 65_536
+
+/// Read whole lines and return the first unread line, if any. Bound the
+/// scan by the opened file's initial size even if it keeps growing.
+fn read_line_range(fd: std.os.Fd, offset: u64, limit: u64) -> (str, Option<u64>)
+    needs { std.sys.Fs } fails { ToolError, std.sys.IoError, std.Malformed }
+{
+    let stat = std.sys.Fs.stat_fd(fd)?
+    if stat.kind != std.sys.FileKind.File {
+        fail ToolError { msg: "read_file: line ranges require a regular file" }
+    }
+    let chunk = std.bytes.Bytes.new()
+    let page = std.bytes.Bytes.new()
+    let at: u64 = 0
+    let line: u64 = 0
+    let at_line_start = true
+    let complete_len: u64 = 0
+    while at < stat.len {
+        chunk.clear()
+        let left = stat.len - at
+        let want = if left < LINE_CHUNK_BYTES { left } else { LINE_CHUNK_BYTES }
+        let n = std.sys.Fs.read_at(fd, at, want, mut chunk)?
+        if n == 0 { break }
+        at += n
+        let data = chunk.view_of()
+        let pos: u64 = 0
+        while pos < data.len() {
+            if at_line_start {
+                line += 1
+                complete_len = page.len()
+            }
+            // Use the cursor after LF so CRLF and blank lines survive verbatim.
+            let start = pos
+            let _ = std.bytes.next_line(data, mut pos)
+            at_line_start = data[pos - 1] == '\n'
+            if line < offset { continue }
+            if line - offset == limit || pos - start > MAX_BYTES - page.len() {
+                // Drop any pending fragments of this line. A cursor pointing
+                // back at the requested offset would never make progress.
+                if line == offset {
+                    fail ToolError { msg: "read_file: line ${line} exceeds 1 MiB; use offset=${line + 1} to skip it" }
+                }
+                return (page.to_str_range(0, complete_len)?, .Some(line))
+            }
+            page.push_bytes(data[start..pos])
+        }
+    }
+    if offset > 1 && offset > line {
+        fail ToolError { msg: "read_file: offset ${offset} is past the end of the file (${line} lines)" }
+    }
+    return (page.into_str()?, .None)
+}

@@ -1,0 +1,99 @@
+namespace bridge
+
+test "dispatch: read_file uses one-based lines and keeps the original line endings" {
+    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, http.LiteralLookup, std.tasks.PoolTasks } {
+        std.sys.write_text("/f", "one\r\n二\r\n\n末尾😀")?
+        let head = result_json(bridge.dispatch("read_file", "{\"path\":\"/f\",\"limit\":1}"))?
+        assert field_str(head, "content")? == "one\r\n"
+        assert field_bool(head, "truncated")?
+        assert field_u64(head, "next_offset")? == 2
+        let page = result_json(bridge.dispatch("read_file", "{\"path\":\"/f\",\"offset\":2,\"limit\":2}"))?
+        assert field_str(page, "content")? == "二\r\n\n"
+        let next = field_u64(page, "next_offset")?
+        assert next == 4
+        let tail = result_json(bridge.dispatch("read_file", "{\"path\":\"/f\",\"offset\":${next}}"))?
+        assert field_str(tail, "content")? == "末尾😀"
+        assert tail.len() == 1
+    }
+}
+
+test "dispatch: read_file counts no extra line after LF or in an empty file" {
+    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, http.LiteralLookup, std.tasks.PoolTasks } {
+        std.sys.write_text("/f", "a\n\n")?
+        assert bridge.dispatch("read_file", "{\"path\":\"/f\"}") == "{\"content\":\"a\\n\\n\"}"
+        assert bridge.dispatch("read_file", "{\"path\":\"/f\",\"offset\":2,\"limit\":1}") == "{\"content\":\"\\n\"}"
+        let past = result_json(bridge.dispatch("read_file", "{\"path\":\"/f\",\"offset\":3}"))?
+        assert field_str(past, "error")?.contains("offset")
+        std.sys.write_text("/f", "")?
+        assert bridge.dispatch("read_file", "{\"path\":\"/f\",\"limit\":1}") == "{\"content\":\"\"}"
+        let empty = result_json(bridge.dispatch("read_file", "{\"path\":\"/f\",\"offset\":2}"))?
+        assert field_str(empty, "error")?.contains("offset")
+    }
+}
+
+test "dispatch: read_file rejects zero, negative and non-integer line arguments" {
+    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, http.LiteralLookup, std.tasks.PoolTasks } {
+        std.sys.write_text("/f", "x")?
+        for key in ["offset", "limit"] {
+            for value in ["0", "-1", "1.5", "\"2\"", "null", "true"] {
+                let v = result_json(bridge.dispatch("read_file", "{\"path\":\"/f\",\"${key}\":${value}}"))?
+                assert field_str(v, "error")?.contains(key)
+            }
+        }
+    }
+}
+
+test "dispatch: read_file preserves split CRLF and UTF-8 across chunks" {
+    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, http.LiteralLookup, std.tasks.PoolTasks } {
+        let first = "${std.text.repeat("a", 65_535)}\r\n"
+        let second = "${std.text.repeat("b", 65_534)}界"
+        std.sys.write_text("/f", "${first}${second}")?
+        let page = result_json(bridge.dispatch("read_file", "{\"path\":\"/f\",\"limit\":1}"))?
+        assert field_str(page, "content")? == first
+        let tail = result_json(bridge.dispatch("read_file", "{\"path\":\"/f\",\"offset\":2,\"limit\":${std.u64.MAX}}"))?
+        assert field_str(tail, "content")? == second
+        assert tail.len() == 1
+    }
+}
+
+test "dispatch: read_file validates UTF-8 only in the selected lines" {
+    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, http.LiteralLookup, std.tasks.PoolTasks } {
+        std.sys.Fs.write("/f", [255, 10, 'o', 'k', 10, 255])?
+        let page = result_json(bridge.dispatch("read_file", "{\"path\":\"/f\",\"offset\":2,\"limit\":1}"))?
+        assert field_str(page, "content")? == "ok\n"
+        assert field_u64(page, "next_offset")? == 3
+        let bad = result_json(bridge.dispatch("read_file", "{\"path\":\"/f\",\"offset\":3}"))?
+        assert field_str(bad, "error")? == "malformed input"
+    }
+}
+
+test "dispatch: read_file pages at a whole line before the byte cap and accepts an exact fit" {
+    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, http.LiteralLookup, std.tasks.PoolTasks } {
+        let second = "${std.text.repeat("x", 1_048_572)}😀"
+        std.sys.write_text("/f", "a\n${second}")?
+        let page = result_json(bridge.dispatch("read_file", "{\"path\":\"/f\",\"offset\":1}"))?
+        assert field_str(page, "content")? == "a\n"
+        assert field_bool(page, "truncated")?
+        assert field_u64(page, "next_offset")? == 2
+        let tail = result_json(bridge.dispatch("read_file", "{\"path\":\"/f\",\"offset\":2}"))?
+        assert field_str(tail, "content")? == second
+        assert tail.len() == 1
+    }
+}
+
+test "dispatch: read_file reports an oversized line without a stuck cursor and can skip it" {
+    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, http.LiteralLookup, std.tasks.PoolTasks } {
+        let huge = std.text.repeat("x", 1_048_577)
+        std.sys.write_text("/f", "${huge}\nlast")?
+        let legacy = result_json(bridge.dispatch("read_file", "{\"path\":\"/f\"}"))?
+        assert field_str(legacy, "content")?.len() == 1_048_576
+        assert field_bool(legacy, "truncated")?
+        assert legacy.len() == 2
+        let too_long = result_json(bridge.dispatch("read_file", "{\"path\":\"/f\",\"limit\":1}"))?
+        assert field_str(too_long, "error")?.contains("1 MiB")
+        assert field_str(too_long, "error")?.contains("offset=2")
+        assert too_long.len() == 1
+        let tail = result_json(bridge.dispatch("read_file", "{\"path\":\"/f\",\"offset\":2}"))?
+        assert field_str(tail, "content")? == "last"
+    }
+}
