@@ -490,14 +490,20 @@ pub fn paste_clipboard_image(dir: str, n: u64) -> Option<str> needs { std.sys.Fs
     return .Some(rel)
 }
 
+/// #15: 剪贴板粘贴的落盘槽位（red stub：等价旧行为 pending_len + 1）。
+fn clipboard_image_slot(dir: str, pending_len: u64) -> u64 needs { std.sys.Fs } {
+    let _ = dir
+    return pending_len + 1u64
+}
+
 /// T-43: 取图并挂到 ctx.pending_images（/paste 与 Cmd+V 共用），返回提示行。
 pub fn attach_clipboard_image(mut t: Turn, mut ctx: VtContext) -> str needs { std.sys.Fs, std.sys.Process } {
-    let n = ctx.pending_images.len() + 1
-    match paste_clipboard_image(t.dir, n) {
+    let slot = clipboard_image_slot(t.dir, ctx.pending_images.len())
+    match paste_clipboard_image(t.dir, slot) {
         .Some(rel) => {
             let kb = try { (std.sys.Fs.stat("${t.dir}/${rel}")?.len + 1023) / 1024 } catch { std.sys.IoError { .. } => 0u64 }
             ctx.pending_images.push(rel)
-            return "${ctx.theme.dim}📎 #${n} ${kb}KB${ctx.theme.reset}"
+            return "${ctx.theme.dim}📎 #${ctx.pending_images.len()} ${kb}KB${ctx.theme.reset}"
         },
         .None => return "no image in clipboard",
     }
