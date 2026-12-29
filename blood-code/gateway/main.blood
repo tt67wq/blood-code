@@ -21,6 +21,8 @@ pub struct Reply {
     /// T-38: provider-measured input tokens from the SSE usage tail
     /// (0 = absent/unknown; display/stats only, never fed back).
     pub prompt_tokens: u64 = 0,
+    /// T-112 (#23/#16): finish_reason=="length" seen on any chunk.
+    pub truncated: bool = false,
 }
 
 /// Encode the chat-completions request body: {"model":..,"messages":[..],"stream":true}.
@@ -110,6 +112,8 @@ pub struct ChunkAcc {
     /// T-38: last usage.prompt_tokens read from any chunk carrying a usage
     /// object (0 = none/unknown). Invalid values are ignored, never clobber.
     pub prompt_tokens: u64 = 0,
+    /// T-112 (#23/#16): finish_reason=="length" seen on any chunk (sticky).
+    pub truncated: bool = false,
 }
 
 pub fn acc_new() -> ChunkAcc {
