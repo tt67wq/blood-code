@@ -513,3 +513,28 @@ test "markdown: inline code ANSI snapshot light dark plain" {
     let sp = MarkdownStream.new(move Theme.plain())
     assert feed_text(mut sp, "用 `code` 跑\n") == "用 code 跑\n"
 }
+// ---- #19: 长代码围栏标题不触发整数下溢（fill 饱和到 0，按显示宽算）----
+
+test "markdown: long fence info saturates dash fill to zero and measures display width" {
+    let s = MarkdownStream.new(move Theme.dark())
+    let bar = "\u{1b}[38;5;245m│\u{1b}[0m "
+    // 1. 长 info（head 可见宽 > 24）→ 无 ─，不崩
+    assert feed_text(mut s, "```rust file=src/main.rs title=demo\n") == "\u{1b}[38;5;245m╭─ rust file=src/main.rs title=demo \u{1b}[0m\n"
+    // 正文与闭围栏照常
+    assert feed_text(mut s, "正文\n") == "${bar}正文\n"
+    assert feed_text(mut s, "```\n") == "\u{1b}[38;5;245m╰${std.text.repeat("─", 23)}\u{1b}[0m\n"
+    // 2. head 可见宽 == 24（20 宽 ASCII lang）→ fill 0
+    assert feed_text(mut s, "```abcdefghijklmnopqrst\n") == "\u{1b}[38;5;245m╭─ abcdefghijklmnopqrst \u{1b}[0m\n"
+    assert feed_text(mut s, "```\n") == "\u{1b}[38;5;245m╰${std.text.repeat("─", 23)}\u{1b}[0m\n"
+    // 3. head 可见宽 == 23（19 宽 ASCII lang）→ fill 1
+    assert feed_text(mut s, "```abcdefghijklmnopqrs\n") == "\u{1b}[38;5;245m╭─ abcdefghijklmnopqrs ${std.text.repeat("─", 1)}\u{1b}[0m\n"
+    assert feed_text(mut s, "```\n") == "\u{1b}[38;5;245m╰${std.text.repeat("─", 23)}\u{1b}[0m\n"
+    // 4. CJK lang：按显示宽算（不是字节长）；预期 fill 由 std.text.str_width(head) 实测值推出
+    let cjk = "编译器选项演示"
+    let cjk_head = "╭─ ${cjk} "
+    let cjk_w = std.text.str_width(cjk_head)
+    let cjk_fill = if cjk_w >= 24u64 { 0u64 } else { 24u64 - cjk_w }
+    assert cjk_w < 24u64
+    assert feed_text(mut s, "```${cjk}\n") == "\u{1b}[38;5;245m${cjk_head}${std.text.repeat("─", cjk_fill)}\u{1b}[0m\n"
+    assert feed_text(mut s, "```\n") == "\u{1b}[38;5;245m╰${std.text.repeat("─", 23)}\u{1b}[0m\n"
+}

@@ -88,7 +88,8 @@ fn render_line(mut s: MarkdownStream, line: str, mut out: Vec<Line>) {
             let info = line[3..line.len()].trim()
             let lang = if info.is_empty() { "code" } else { info }
             let head = "╭─ ${lang} "
-            let fill = MD_WIDTH - std.text.str_width(head)
+            let hw = std.text.str_width(head)
+            let fill = if hw >= MD_WIDTH { 0u64 } else { MD_WIDTH - hw }
             out.push(Line { text: "${s.theme.dim}${head}${std.text.repeat("─", fill)}${s.theme.reset}\n", err: false })
         }
         return
