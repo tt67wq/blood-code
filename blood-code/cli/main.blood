@@ -254,7 +254,7 @@ fn dispatch(args: [str]) -> u8
     if a.mode == "resume" {
         return ask_resume(a.id, [a.message])?
     }
-    return ask([a.message])?
+    return ask([fresh_message(a)?])?
 }
 
 pub fn main() -> u8 {

@@ -73,6 +73,15 @@ blood-code --list                   # 最近 20 条会话列表
 blood-code --effort <level> ...     # 任意模式可加；level 须在模型 reasoning_efforts 映射内
 ```
 
+新会话单轮可用 `blood-code --stdin ["提示"]`。只有显式指定 `--stdin` 才读取管道或重定向的文本。
+
+```sh
+git diff | blood-code --stdin "评审这份改动"
+blood-code --stdin < question.txt
+```
+
+输入须为非空白的 UTF-8 文本，最多 64 KiB。终端输入、二进制或超限内容会在创建会话前被拒绝。可选提示与原文之间空一行，原文保留末尾换行，合为一条用户消息。**完整消息会写入会话日志并发送给模型。** 请先移除敏感信息。
+
 会话存储：`~/.blood-code/sessions/v2/<id>/log.jsonl`。
 
 ## 交互与快捷键

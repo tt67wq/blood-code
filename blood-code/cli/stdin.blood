@@ -1,0 +1,37 @@
+namespace cli
+
+// First user text survives compaction. Cap stdin at ~16k estimated tokens (bytes / 4).
+const STDIN_MAX_BYTES: u64 = 65_536
+
+fn parse_stdin(args: [str], effort: str) -> Args fails { BadArgs } {
+    if effort.starts_with("--") { fail BadArgs { why: "--effort needs <level>" } }
+    if args.len() > 2 { fail BadArgs { why: "--stdin accepts at most one prompt" } }
+    let prompt = if args.len() == 2 { args[1].clone() } else { "" }
+    if prompt.starts_with("--") { fail BadArgs { why: "unexpected flag after --stdin: ${prompt}" } }
+    if args.len() == 2 && prompt.trim().is_empty() { fail BadArgs { why: "--stdin prompt cannot be blank" } }
+    return Args { mode: "stdin", message: prompt, effort: effort.clone() }
+}
+
+/// Resolve a fresh one-shot message before ask opens a session. Never infer --stdin from a pipe.
+fn fresh_message(a: Args) -> str needs { std.sys.Stdio } fails { BadArgs } {
+    if a.mode != "stdin" { return a.message.clone() }
+    if std.sys.Stdio.is_tty(0) { fail BadArgs { why: "--stdin needs a pipe or redirected file, not a terminal" } }
+    let bytes = try { std.sys.Stdio.read_all_bytes(STDIN_MAX_BYTES)? } catch {
+        std.sys.IoError { kind, .. } => {
+            if kind is .Invalid { fail BadArgs { why: "--stdin exceeds ${STDIN_MAX_BYTES} bytes" } }
+            fail BadArgs { why: "--stdin read failed: ${kind.message()}" }
+        },
+    }
+    let body = try { bytes.to_str()? } catch {
+        std.Malformed { .. } => fail BadArgs { why: "--stdin requires valid UTF-8" },
+    }
+    // Reject ASCII controls except tab, LF and CR.
+    for c in body.chars() {
+        if (c < 32 && c != 9 && c != 10 && c != 13) || c == 127 {
+            fail BadArgs { why: "--stdin does not accept binary data" }
+        }
+    }
+    if body.trim().is_empty() { fail BadArgs { why: "--stdin input is empty" } }
+    if a.message.is_empty() { return body }
+    return "${a.message}\n\n${body}"
+}

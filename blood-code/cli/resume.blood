@@ -5,7 +5,7 @@ pub struct BadArgs {
     pub why: str,
 }
 
-/// Parsed argv: mode is "ask" | "resume" | "list".
+/// Parsed command and its mode-specific arguments.
 pub struct Args {
     pub mode: str,
     pub id: str = "",
@@ -41,8 +41,11 @@ pub fn parse_args(args: [str]) -> Args fails { BadArgs } {
             if !effort.is_empty() { fail BadArgs { why: "--effort given more than once" } }
             if i + 1 >= args.len() { fail BadArgs { why: "--effort needs <level>" } }
             effort = args[i + 1].clone()
-            if effort.is_empty() { fail BadArgs { why: "--effort needs <level>" } }
+            if effort.is_empty() || effort == "--stdin" { fail BadArgs { why: "--effort needs <level>" } }
             continue(i + 2)
+        }
+        if a == "--stdin" && rest.len() != 0 {
+            fail BadArgs { why: "--stdin must start a new one-shot request" }
         }
         rest.push(a.clone())
         continue(i + 1)
@@ -64,6 +67,7 @@ fn parse_mode(args: [str], effort: str) -> Args fails { BadArgs } {
         if args.len() < 3u64 { fail BadArgs { why: "--resume needs <id> [and a message]" } }
         return Args { mode: "resume", id: args[1].clone(), message: args[2].clone(), effort: effort.clone() }
     }
+    if first == "--stdin" { return parse_stdin(args, effort)? }
     if first.starts_with("--") { fail BadArgs { why: "unknown flag: ${first}" } }
     return Args { mode: "ask", message: first.clone(), effort: effort.clone() }
 }

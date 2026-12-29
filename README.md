@@ -73,6 +73,15 @@ blood-code --list                   # list the 20 most recent sessions
 blood-code --effort <level> ...     # valid in any mode; level must be in the model's reasoning_efforts map
 ```
 
+Use `blood-code --stdin ["prompt"]` for a single turn in a new session. Only `--stdin` reads piped or redirected text.
+
+```sh
+git diff | blood-code --stdin "Review this diff"
+blood-code --stdin < question.txt
+```
+
+Input must be nonblank UTF-8 text up to 64 KiB. Terminal input, binary data and oversized input are rejected before a session is created. The optional prompt, a blank line and the input (including trailing newlines) form one user message. **The full message is saved in the session log and sent to the model.** Remove secrets before piping.
+
 Sessions are stored at `~/.blood-code/sessions/v2/<id>/log.jsonl`.
 
 ## Interaction and shortcuts

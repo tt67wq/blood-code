@@ -1,0 +1,97 @@
+namespace cli
+
+test "stdin one-shot: explicit mode with optional prompt and global effort" {
+    let a = parse_args(["--stdin"])?
+    assert a.mode == "stdin" && a.message == "" && a.id == ""
+    let b = parse_args(["--effort", "high", "--stdin", "概括"])?
+    assert b.mode == "stdin" && b.message == "概括" && b.effort == "high"
+    assert parse_args(["--stdin", "--effort", "high", "问"])? .message == "问"
+    assert parse_args(["--stdin", "问", "--effort", "low"])? .effort == "low"
+    assert parse_args([])? .mode == "vt"
+    assert parse_args(["问题"])? .mode == "ask"
+}
+
+fn rejects_stdin_args(args: [str]) -> bool {
+    return try {
+        let _ = parse_args(args)?
+        false
+    } catch { BadArgs { .. } => true }
+}
+
+test "stdin one-shot: reject invalid or mixed modes before reading" {
+    assert rejects_stdin_args(["--stdin", "a", "b"])
+    assert rejects_stdin_args(["--stdin", "  "])
+    assert rejects_stdin_args(["--stdin", "--unknown"])
+    assert rejects_stdin_args(["--stdin", "--stdin"])
+    assert rejects_stdin_args(["--stdin", "--list"])
+    assert rejects_stdin_args(["--stdin", "--resume", "abc"])
+    assert rejects_stdin_args(["--list", "--stdin"])
+    assert rejects_stdin_args(["--resume", "abc", "--stdin"])
+    assert rejects_stdin_args(["prompt", "--stdin"])
+    assert rejects_stdin_args(["--stdin", "--effort"])
+    assert rejects_stdin_args(["--effort", "--stdin"])
+    assert rejects_stdin_args(["--stdin", "--effort", "--list"])
+    assert rejects_stdin_args(["--stdin", "--effort", "high", "--effort", "low"])
+}
+
+test "stdin one-shot: plain ask leaves the pipe untouched and stdin alone preserves bytes" {
+    provide { std.sys.Stdio.Capture } {
+        let body = "  一\r\n\t二🙂\n\n"
+        std.sys.Stdio.Capture.feed_text(body)
+        assert fresh_message(parse_args(["hello"])?)? == "hello"
+        assert std.sys.Stdio.Capture.stdin_left() == body.len()
+        assert fresh_message(parse_args(["--stdin"])?)? == body
+    }
+}
+
+test "stdin one-shot: prepare_turn records the prompt and input as one user frame" {
+    provide { std.sys.Stdio.Capture, std.sim.SimDisk(), std.sys.SimFs, std.sim.SimClockStore(), std.sim.SimClock, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home")])?) } {
+        std.sys.Fs.make_dir_all("/home/.blood-code")?
+        std.sys.write_text("/home/.blood-code/settings.json",
+            "{\"provider\":\"test\",\"providers\":{\"test\":{\"base_url\":\"https://example.invalid\"}},\"models\":{\"test\":\"stub\"}}")?
+        std.sys.Stdio.Capture.feed_text("  a\r\n--list\n中文\n")
+        let msg = fresh_message(parse_args(["--stdin", "总结"])?)?
+        let t = prepare_turn([msg])?
+        assert t.msg == "总结\n\n  a\r\n--list\n中文\n"
+        let frames = session.replay("${t.dir}/log.jsonl")?
+        assert frames.len() == 2 && frames[0].kind == "session_created"
+        assert frames[1].item_type == "user" && frames[1].turn == 1 && frames[1].text == t.msg
+    }
+}
+
+fn stdin_failure() -> str needs { std.sys.Stdio } {
+    return try {
+        let _ = fresh_message(parse_args(["--stdin", "prompt"])?)?
+        ""
+    } catch { BadArgs { why } => why }
+}
+
+test "stdin one-shot: reject tty without consuming it and reject blank or binary input even with a prompt" {
+    provide { std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.set_tty(true)
+        std.sys.Stdio.Capture.feed_text("abc")
+        assert stdin_failure().contains("terminal")
+        assert std.sys.Stdio.Capture.stdin_left() == 3
+    }
+    provide { std.sys.Stdio.Capture } {
+        assert stdin_failure().contains("empty")
+        std.sys.Stdio.Capture.feed_text(" \t\r\n")
+        assert stdin_failure().contains("empty")
+        std.sys.Stdio.Capture.feed(b"ab\x00cd")
+        assert stdin_failure().contains("binary")
+        std.sys.Stdio.Capture.feed(b"ab\x1bcd")
+        assert stdin_failure().contains("binary")
+        std.sys.Stdio.Capture.feed(b"ab\xe4\xb8")
+        assert stdin_failure().contains("UTF-8")
+    }
+}
+
+test "stdin one-shot: 64 KiB is inclusive and one extra byte fails without truncation" {
+    provide { std.sys.Stdio.Capture } {
+        let body = std.text.repeat("é", 32_768)
+        std.sys.Stdio.Capture.feed_text(body)
+        assert fresh_message(parse_args(["--stdin"])?)? == body
+        std.sys.Stdio.Capture.feed_text("${body}x")
+        assert stdin_failure().contains("65536")
+    }
+}
