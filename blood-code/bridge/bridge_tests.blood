@@ -173,6 +173,66 @@ test "dispatch: glob_files matches non-ASCII paths and patterns without utf8_bou
     }
 }
 
+test "shape_output: a full stdout cannot hide a short failure diagnostic" {
+    let out = std.sys.Output { status: .Code { code: 7 }, stdout: std.text.repeat("x", 1_048_576), stderr: "LINKER_DIAGNOSTIC" }
+    let v = result_json(shape_output(out))?
+    let shown = field_str(v, "output")?
+    assert field_u64(v, "exit_code")? == 7
+    assert shown.ends_with("x\n...\nLINKER_DIAGNOSTIC")
+    assert shown.starts_with("xxx") && shown.len() == 1_048_576
+    assert field_bool(v, "truncated")?
+}
+
+test "shape_output: exact fit keeps both streams and omits the flag" {
+    let out = std.sys.Output { status: .Unknown, stdout: std.text.repeat("x", MAX_BYTES - 3), stderr: "错" }
+    let v = result_json(shape_output(out))?
+    assert field_u64(v, "exit_code")? == 255
+    assert field_str(v, "output")? == "${out.stdout}错"
+    let flag: Option<std.json.Value> = try v.get("truncated")
+    assert flag is .None
+}
+
+test "shape_output: success keeps the UTF-8 prefix across streams" {
+    let out = std.sys.Output { status: .Code { code: 0 }, stdout: std.text.repeat("x", MAX_BYTES - 2), stderr: "a错" }
+    let v = result_json(shape_output(out))?
+    assert field_u64(v, "exit_code")? == 0
+    assert field_str(v, "output")? == "${out.stdout}a"
+    assert field_bool(v, "truncated")?
+}
+
+test "shape_output: signal keeps whole characters at both cuts of a long failure" {
+    let out = std.sys.Output { status: .Signal { number: 9 }, stdout: std.text.repeat("头", 350_000), stderr: "${std.text.repeat("错", 4_000)}END" }
+    let v = result_json(shape_output(out))?
+    let shown = field_str(v, "output")?
+    assert field_u64(v, "exit_code")? == 137
+    assert field_bool(v, "truncated")?
+    assert shown.len() <= MAX_BYTES
+    let tail = "${std.text.repeat("错", (FAILURE_TAIL_BYTES - 3) / 3)}END"
+    let head = std.text.repeat("头", (MAX_BYTES - "\n...\n".len() - tail.len()) / 3)
+    assert shown == "${head}\n...\n${tail}"
+}
+
+test "shape_output: stderr one byte over includes the omission marker in the budget" {
+    let marker = "\n...\n"
+    let head = std.text.repeat("h", MAX_BYTES - FAILURE_TAIL_BYTES - marker.len())
+    let gap = std.text.repeat("!", marker.len() + 1)
+    let tail = std.text.repeat("t", FAILURE_TAIL_BYTES)
+    let out = std.sys.Output { status: .Code { code: 1 }, stdout: "", stderr: "${head}${gap}${tail}" }
+    let v = result_json(shape_output(out))?
+    assert field_str(v, "output")? == "${head}${marker}${tail}"
+    assert field_bool(v, "truncated")?
+}
+
+test "shape_output: failure with empty stderr keeps the stdout tail" {
+    let out = std.sys.Output { status: .Code { code: 1 }, stdout: "start${std.text.repeat("x", MAX_BYTES)}failed", stderr: "" }
+    let v = result_json(shape_output(out))?
+    let shown = field_str(v, "output")?
+    assert shown.len() == MAX_BYTES
+    assert shown.starts_with("start") && shown.ends_with("failed")
+    assert shown.contains("x\n...\nx")
+    assert field_bool(v, "truncated")?
+}
+
 test "dispatch: run_command really runs /bin/zsh -c echo" {
     provide { std.sys.Host, http.tls.Live, http.LiteralLookup, std.tasks.PoolTasks } {
         let out = bridge.dispatch("run_command", "{\"command\":\"echo bridge-ok\"}")

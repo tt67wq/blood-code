@@ -274,8 +274,8 @@ fn grep_files(args: std.json.Value) -> str needs { std.sys.Fs } fails { ToolErro
     return try { out.to_str()? } catch { std.Malformed { .. } => "{\"matches\":[]}" }
 }
 
-/// run_command {command, timeout_ms?} -> {output, exit_code}; /bin/zsh -c,
-/// default timeout 30 s, combined stdout+stderr capped at 1 MiB.
+/// run_command {command, timeout_ms?} -> {output, exit_code, truncated?}.
+/// /bin/zsh -c, default timeout 30 s. Only set truncated on overflow.
 fn run_command_cancel(args: std.json.Value, cancel: Option<std.tasks.CancelToken>) -> str
     needs { std.sys.Process, std.tasks.Tasks }
     fails { ToolError, std.sys.IoError }
@@ -296,20 +296,50 @@ fn run_command_cancel(args: std.json.Value, cancel: Option<std.tasks.CancelToken
     return shape_output(out)
 }
 
-/// run_status output -> {output, exit_code}, stdout+stderr capped at 1 MiB.
+/// Cap combined stdout+stderr at 1 MiB. On overflow keep the prefix on
+/// success. On failure, budget for a separate omission line and the last
+/// diagnostic so unrelated fragments cannot form a single line.
 fn shape_output(out: std.sys.Output) -> str {
     let code: u64 = match out.status {
         .Code { code } => code.to_u64(),
         .Signal { number } => 128u64 + number.to_u64(),
         .Unknown => 255u64,
     }
-    let output = out.stdout.clone()
-    output.push(out.stderr)
-    if output.len() > MAX_BYTES {
-        let cut = std.text.floor_char_boundary(output, MAX_BYTES)
-        output = output[0u64..cut].clone()
+    let truncated = out.stdout.len() + out.stderr.len() > MAX_BYTES
+    let tail = if !truncated || code == 0 {
+        ""
+    } else if out.stderr.is_empty() {
+        failure_tail(out.stdout)
+    } else {
+        failure_tail(out.stderr)
     }
-    return "{\"output\":${std.json.encode(output)},\"exit_code\":${code}}"
+    let marker = if tail.is_empty() { "" } else { "\n...\n" }
+    let output = command_prefix(out.stdout, out.stderr, MAX_BYTES - marker.len() - tail.len())
+    output.push(marker)
+    output.push(tail)
+    let flag = if truncated { ",\"truncated\":true" } else { "" }
+    return "{\"output\":${std.json.encode(output)},\"exit_code\":${code}${flag}}"
+}
+
+/// Bound the copy before joining the streams. A partial stdout character
+/// ends the prefix even if the remaining bytes could fit some stderr.
+fn command_prefix(stdout: str, stderr: str, limit: u64) -> str {
+    if stdout.len() >= limit {
+        return stdout[0..stdout.floor_char_boundary(limit)].clone()
+    }
+    let end = stderr.floor_char_boundary(std.num.min(stderr.len(), limit - stdout.len()))
+    let prefix = stdout.clone()
+    prefix.push(stderr[0..end])
+    return prefix
+}
+
+const FAILURE_TAIL_BYTES: u64 = 8_192
+
+fn failure_tail(text: str) -> str {
+    if text.len() <= FAILURE_TAIL_BYTES { return text.clone() }
+    let start = text.len() - FAILURE_TAIL_BYTES
+    while !text.is_char_boundary(start) { start += 1 }
+    return text[start..text.len()].clone()
 }
 
 /// T-24 cancellable child: 50ms slices polling the token; abort kills+reaps.

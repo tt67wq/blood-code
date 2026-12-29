@@ -18,7 +18,7 @@ pub const SYSTEM_PROMPT: str = """
   tools.call("edit_file",  {path = "...", old = "...", new = "..."})
   tools.call("glob_files", {pattern = "..."})
   tools.call("grep_files", {pattern = "...", path = "..."})
-  tools.call("run_command",{command = "..."})          -- 返回 {output, exit_code}
+  tools.call("run_command",{command = "..."})          -- 返回 {output, exit_code}，超限时另有 truncated=true，失败保留末尾诊断
   tools.call("web_fetch",  {url = "..."})
 工具结果是 JSON：解析成功时直接拿到 Lua 表（res.output、res.content 这样用）；
 出错时是 {error = "..."} 表；解析不了才退回原始字符串。
