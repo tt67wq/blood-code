@@ -1,0 +1,86 @@
+namespace cli
+
+test "busy queue: Enter captures full drafts in order, leaves editing and completion local" {
+    let ed = vt.Editor.new(80, vt.Theme.plain())
+    let queue = std.sync.Mutex.new(TurnInput {})
+    defer drop_turn_input(move queue)
+    assert !busy_feed(mut ed, " \r第一\x1b[13;2u行\r二\n次\x1b[13u余", 1, .Some(queue))
+    assert !busy_feed(mut ed, "字\x7f稿\t\x1b[A", 2, .Some(queue))
+    assert vt.Editor.text(ed) == "余稿"
+    let input = queue.with { mut q => q.clone() }
+    assert input.items.len() == 2 && input.applied == 0
+    assert input.items[0] == "第一\n行" && input.items[1] == "二\n次"
+    assert vt.Editor.take_edits(mut ed).is_empty()
+}
+
+test "busy queue: cancellation wins over same-read Enter and restores all unconsumed text" {
+    for key in ["\x03", "\x04", "\x1b[99;5u", "\x1b[100;5u", "\x1b[99;5:2u", "\x1b[27;5;99~", "\x1b[27;5;100~", "\x1b[27u"] {
+        let queue = std.sync.Mutex.new(TurnInput { items: ["已消费", "队一", "队二"], applied: 1 })
+        let ed = vt.Editor.new(80, vt.Theme.plain())
+        assert busy_feed(mut ed, "多\n行\r草稿${key}尾", 1, .Some(queue))
+        let input = std.sync.Mutex.into_inner(move queue)
+        assert input.items.len() == 3
+        let done = BusyKeys { raw: true, quit_pending: true, draft: .Some(ed), ahead: std.bytes.Bytes.new(), input }
+        let idle = vt.Editor.new(80, vt.Theme.plain())
+        done.restore(mut idle)
+        assert vt.Editor.text(idle) == "队一\n队二\n多\n行\n草稿尾"
+        assert !idle.busy && !idle.line.quit_pending
+        assert vt.Editor.take_edits(mut idle).is_empty()
+        assert idle.line.history.len() == 1 && idle.line.history[0] == "已消费"
+    }
+}
+
+test "busy queue: paste and CR fragments are not submissions until the next real Enter" {
+    let ed = vt.Editor.new(80, vt.Theme.plain())
+    let queue = std.sync.Mutex.new(TurnInput {})
+    defer drop_turn_input(move queue)
+    assert !busy_feed(mut ed, "\x1b[200~甲\r\n乙\x1b[20", 1, .Some(queue))
+    assert !busy_feed(mut ed, "1~\x1b[13;1:3u", 2, .Some(queue))
+    assert vt.Editor.text(ed) == "甲\n乙"
+    assert queue.with({ mut q => q.items.len() }) == 0
+    assert !busy_feed(mut ed, "\r", 3, .Some(queue))
+    assert queue.with({ mut q => q.items.len() }) == 1
+    assert vt.Editor.text(ed).is_empty()
+}
+
+test "busy queue: real pump shows queue depth, then returns submissions and draft without auto-submit" {
+    provide { std.sys.Stdio.Capture, std.os.Libc, std.tasks.PoolTasks } {
+        let idle = vt.Editor.new(80, vt.Theme.plain())
+        let keys = BusyKeys.editing(idle)
+        let events = std.sync.Channel.unbounded<vt.Ev>()
+        let cancel = std.tasks.CancelSource.new()
+        let stop = std.tasks.CancelSource.new()
+        defer events.release()
+        defer cancel.close()
+        defer stop.close()
+        let queue = std.sync.Mutex.new(TurnInput {})
+        let done = scope {
+            let input: Option<view std.sync.Mutex<TurnInput>> = .Some(queue)
+            let task = fork { keyboard_pump(events, cancel.share(), stop.token(), true, keys.draft.clone(), idle.theme, { mut chunk =>
+                chunk.push_str("问一\r问二\r接着写")
+                stop.cancel()
+            }, input) }
+            task.join_ok()
+        }
+        done.input = std.sync.Mutex.into_inner(move queue)
+        done.restore(mut idle)
+        assert !done.quit_pending && !cancel.token().is_cancelled()
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        assert out.contains("已排队 2 条\r\n\r  ❯ 接着写")
+        assert out.ends_with("\x1b[2A\r\x1b[J")
+        assert vt.Editor.text(idle) == "问一\n问二\n接着写"
+        assert vt.Editor.take_edits(mut idle).is_empty()
+    }
+}
+
+test "busy queue: an extra ESC in the interrupt batch cannot erase restored input" {
+    let draft = vt.Editor.new(80, vt.Theme.plain())
+    let queue = std.sync.Mutex.new(TurnInput {})
+    assert busy_feed(mut draft, "待发\r草稿\x03\x1b", 1, .Some(queue))
+    let done = BusyKeys { raw: true, quit_pending: true, draft: .Some(draft), ahead: std.bytes.Bytes.new(), input: std.sync.Mutex.into_inner(move queue) }
+    let idle = vt.Editor.new(80, vt.Theme.plain())
+    done.restore(mut idle)
+    let _ = vt.Editor.feed_bytes(mut idle, b"", 60_000_000)
+    assert vt.Editor.text(idle) == "待发\n草稿"
+    assert vt.Editor.take_edits(mut idle).is_empty()
+}
