@@ -1524,3 +1524,67 @@ test "vt t64: count_user_msgs skips summary and empty content" {
     ]
     assert count_user_msgs(hist) == 2
 }
+
+// ---- T-69: Markdown 宽表经 wrap_margined 全链路仍不塌列、不越右缘 ----
+
+test "vt t69: 40-col CJK table survives wrap_margined with aligned cells and right gutter" {
+    let cols: u64 = 40
+    let md = MarkdownStream.new_with_cols(move Theme.dark(), cols)
+    let a = std.text.repeat("完成后紧跟做。", 5)
+    let b = std.text.repeat("实验已经完全结束。", 5)
+    let text = "| 名称 | 说明 | 状态 |\n| --- | --- | --- |\n| 甲 | ${a} | ${b} |\n"
+    assert md.feed(text).len() == 0
+    let lines = md.flush()
+    let rows = Vec.new<str>()
+    for l in lines.view_of() {
+        for r in wrap_margined(l.text, cols, Theme.dark()).view_of() {
+            rows.push(r.clone())
+        }
+    }
+    assert rows.len() > 5
+    let h0 = strip_esc(rows[0])
+    assert h0.ends_with("\n")
+    let top = h0[0..h0.len() - 1].clone()
+    assert top.starts_with("  ")
+    assert std.text.str_width(top) <= cols - RIGHT
+    assert std.text.str_width(top[GUTTER..top.len()]) <= cols - GUTTER - RIGHT
+    assert !top.contains("┬───┬")
+    assert !top.contains("┬───┐")
+    assert !top.contains("┌───┬")
+    for r in rows.view_of() {
+        let p0 = strip_esc(r)
+        assert p0.ends_with("\n")
+        let plain = p0[0..p0.len() - 1].clone()
+        assert plain.starts_with("  ")
+        assert std.text.str_width(plain) <= cols - RIGHT
+        let content = plain[GUTTER..plain.len()].clone()
+        assert std.text.str_width(content) <= cols - GUTTER - RIGHT
+        if content.starts_with("│") { assert content.split("│").len() == 5 }
+    }
+}
+
+test "vt t69: 20-col CJK table falls back to key-value list through wrap_margined" {
+    let cols: u64 = 20
+    let md = MarkdownStream.new_with_cols(move Theme.dark(), cols)
+    let text = "| 项目 | 说明 | 状态 |\n| --- | --- | --- |\n| C | 完成后紧跟着做。 | 进行中 |\n"
+    assert md.feed(text).len() == 0
+    let lines = md.flush()
+    let out = ""
+    for l in lines.view_of() {
+        for r in wrap_margined(l.text, cols, Theme.dark()).view_of() {
+            out.push(r.clone())
+        }
+    }
+    let plain = strip_esc(out)
+    assert plain.contains("项目: C")
+    assert plain.contains("说明:")
+    assert plain.contains("状态:")
+    assert !plain.contains("┌")
+    for row in plain.split("\n") {
+        if !row.is_empty() {
+            assert row.starts_with("  ")
+            assert std.text.str_width(row) <= cols - RIGHT
+            assert std.text.str_width(row[GUTTER..row.len()]) <= cols - GUTTER - RIGHT
+        }
+    }
+}

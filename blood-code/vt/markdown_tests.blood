@@ -357,3 +357,72 @@ fn strip_ansi(s: str) -> str {
     }
     return out
 }
+
+// ---- T-69: 终端宽表格排版（窄屏 key:value 退化、宽表列内折行不塌成单字列）----
+
+test "markdown: narrow terminal 20/39 cols degrades table to key value list" {
+    let s = MarkdownStream.new_with_cols(move Theme.dark(), 20)
+    let text = "| 项目 | 说明 | 状态 |\n| --- | --- | --- |\n| C | 完成后紧跟着做。 | 进行中 |\n"
+    assert feed_text(mut s, text) == ""
+    let out = strip_ansi(flush_text(mut s))
+    assert out.contains("项目: C")
+    assert out.contains("说明:")
+    assert out.contains("状态:")
+    assert !out.contains("┌")
+    assert !out.contains("│")
+    for row in out.split("\n") {
+        if !row.is_empty() { assert std.text.str_width(row) <= 16 }
+    }
+    // 边界：39 仍属窄屏，走列表而非压扁表格
+    let s39 = MarkdownStream.new_with_cols(move Theme.dark(), 39)
+    assert feed_text(mut s39, text) == ""
+    let out39 = strip_ansi(flush_text(mut s39))
+    assert out39.contains("项目: C")
+    assert !out39.contains("┌")
+}
+
+test "markdown: 40-col CJK table wraps in cells without one-char columns" {
+    let cols: u64 = 40
+    let s = MarkdownStream.new_with_cols(move Theme.dark(), cols)
+    let a = std.text.repeat("完成后紧跟做。", 5)
+    let b = std.text.repeat("实验已经完全结束。", 5)
+    let text = "| 名称 | 说明 | 状态 |\n| --- | --- | --- |\n| 甲 | ${a} | ${b} |\n"
+    assert feed_text(mut s, text) == ""
+    let out = strip_ansi(flush_text(mut s))
+    let rows = out.split("\n")
+    assert rows.len() > 5
+    let top = rows[0]
+    assert top.starts_with("┌")
+    assert std.text.str_width(top) <= cols - 4
+    // 列宽至少 4（2 个 CJK），不出现 1 列宽的单字竖排
+    assert !top.contains("┬───┬")
+    assert !top.contains("┬───┐")
+    assert !top.contains("┌───┬")
+    for row in rows {
+        if !row.is_empty() {
+            assert std.text.str_width(row) <= cols - 4
+            // 3 列表格每条物理数据行保持首尾+2 个列分隔（续行对齐）
+            if row.starts_with("│") { assert row.split("│").len() == 5 }
+        }
+    }
+    // 内容不丢：两段重复文本各出现 5 次
+    assert out.split("完").len() - 1 == 10
+    assert out.split("验").len() - 1 == 5
+}
+
+test "markdown: table fallback and wrapped box keep plain theme zero SGR" {
+    let p = Theme.plain()
+    let a = std.text.repeat("完成后紧跟做。", 5)
+    let b = std.text.repeat("实验已经完全结束。", 5)
+    let s = MarkdownStream.new_with_cols(p.clone(), 40)
+    let text = "| 名称 | 说明 | 状态 |\n| --- | --- | --- |\n| 甲 | ${a} | ${b} |\n"
+    assert feed_text(mut s, text) == ""
+    let out = flush_text(mut s)
+    assert !out.contains("\u{1b}")
+    let s2 = MarkdownStream.new_with_cols(p.clone(), 20)
+    let text2 = "| 项目 | 说明 | 状态 |\n| --- | --- | --- |\n| C | 完成后紧跟着做。 | 进行中 |\n"
+    assert feed_text(mut s2, text2) == ""
+    let out2 = flush_text(mut s2)
+    assert out2.contains("项目: C")
+    assert !out2.contains("\u{1b}")
+}
