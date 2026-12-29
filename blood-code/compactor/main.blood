@@ -150,3 +150,9 @@ pub fn summarize_prompt(messages: [gateway.ChatMessage]) -> str {
     }
     return s
 }
+
+/// T-85: prompt for folding several earlier summaries into one higher-level summary.
+pub fn fold_prompt(summaries: [str]) -> str {
+    let _ = summaries
+    return ""
+}

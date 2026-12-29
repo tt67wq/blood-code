@@ -1980,3 +1980,238 @@ test "engine t83: prior blocks with no new interval skip summary request and che
         assert messages.len() == 3
     }
 }
+
+fn t85_seed(dir: str, port: u16, old_blocks: [session.SummaryBlock]) -> (Turn, Vec<gateway.ChatMessage>)
+    needs { std.sys.Fs, std.sys.Clock }
+    fails { std.sys.IoError, std.Malformed, session.BadLine }
+{
+    std.sys.Fs.make_dir_all(dir)?
+    let log = session.Log.create(dir, "f85", "/ws")?
+    log.append_user(1u64, "pin question")?
+    log.append_assistant(1u64, "old answer")?
+    log.append_checkpoint(3u64, "old leaf", session.CheckpointScope { turn: 1u64 }, old_blocks)?
+    log.append_user(2u64, "new question")?
+    log.append_assistant(2u64, "new answer")?
+    let frames = session.replay("${dir}/log.jsonl")?
+    let hist = history_from("", frames.view_of())
+    let messages = Vec.new<gateway.ChatMessage>()
+    messages.push(gateway.ChatMessage { role: "system", content: "sys" })
+    for m in hist.view_of() {
+        messages.push(gateway.ChatMessage { role: m.role.clone(), content: m.content.clone(), tool_calls_json: m.tool_calls_json.clone(), tool_call_id: m.tool_call_id.clone(), images: m.images.clone() })
+    }
+    let t = Turn { msg: "new question", settings: settings_for(port), home: "/home", id: "f85", dir: dir.clone(), log: session.Log.from_frames(dir, frames.view_of()), turn: 2u64 }
+    return (t, messages)
+}
+
+test "engine t85: fifth block folds oldest two and renders folded blocks" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+        let port: u16 = 39981
+        let td = std.r#test.TempDir.with_prefix("t85a")?
+        defer td.close()?
+        let dir = td.join("f1")?
+        let old = [
+            session.SummaryBlock { from_seq: 1, to_seq: 1, level: 0, summary: "old zero" },
+            session.SummaryBlock { from_seq: 2, to_seq: 2, level: 0, summary: "old one" },
+            session.SummaryBlock { from_seq: 3, to_seq: 3, level: 0, summary: "old two" },
+            session.SummaryBlock { from_seq: 3, to_seq: 3, level: 0, summary: "old three" },
+        ]
+        let (t0, messages) = t85_seed(dir, port, old[..])?
+        let replies = [
+            sse_reply([delta_chunk("leaf five")], true),
+            sse_reply([delta_chunk("folded high")], true),
+        ]
+        let src = std.tasks.CancelSource.new()
+        defer src.close()
+        scope {
+            let server = fork { fake_gateway(port, replies, src.token())? }
+            try {
+                let events = Vec.new<str>()
+                let outcome: Option<CompactOutcome> = try compact_now(settings_for(port), mut t0, mut messages, 2, { ev => events.push(event_line(ev)) })
+                src.cancel()
+                let poke: Option<std.os.Fd> = try { .Some(std.sys.Net.connect(.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f00_0001 }, port: port }, .None)?) } catch { std.sys.IoError { .. } => .None }
+                match poke { .Some(pfd) => std.sys.Net.close_quiet(move pfd), .None => () }
+                let served = server.join()?
+                let .Some(oc) = outcome else { fail std.sys.IoError { path: "compact_now failed", kind: .Other { code: 1 } } }
+                assert oc.compacted && !oc.summary_failed
+                assert served == 2
+                assert events.len() == 1
+                assert events[0] == "C:leaf five"
+                let frames = session.replay("${dir}/log.jsonl")?
+                assert frames.len() == 7
+                let cp = frames[6]
+                assert cp.item_type == "context_checkpoint"
+                assert cp.summary == "leaf five"
+                assert cp.covers_through_seq == 6
+                assert cp.blocks.len() == 4
+                assert cp.blocks[0].from_seq == 1 && cp.blocks[0].to_seq == 2
+                assert cp.blocks[0].level == 1 && cp.blocks[0].summary == "folded high"
+                assert cp.blocks[1].from_seq == 3 && cp.blocks[1].to_seq == 3
+                assert cp.blocks[1].level == 0 && cp.blocks[1].summary == "old two"
+                assert cp.blocks[2].from_seq == 3 && cp.blocks[2].to_seq == 3
+                assert cp.blocks[2].level == 0 && cp.blocks[2].summary == "old three"
+                assert cp.blocks[3].from_seq == 4 && cp.blocks[3].to_seq == 6
+                assert cp.blocks[3].level == 0 && cp.blocks[3].summary == "leaf five"
+                let hist = history_from("", frames.view_of())
+                assert hist.len() == 5
+                assert hist[0].content == "pin question"
+                assert hist[1].content == compactor.summary_message("folded high").content
+                assert hist[2].content == compactor.summary_message("old two").content
+                assert hist[3].content == compactor.summary_message("old three").content
+                assert hist[4].content == compactor.summary_message("leaf five").content
+                assert messages.len() == 6
+                assert messages[0].role == "system" && messages[0].content == "sys"
+                assert messages[1].content == "pin question"
+                assert messages[2].content == compactor.summary_message("folded high").content
+                assert messages[3].content == compactor.summary_message("old two").content
+                assert messages[4].content == compactor.summary_message("old three").content
+                assert messages[5].content == compactor.summary_message("leaf five").content
+            } catch { e => { src.cancel(); fail e } }
+        }
+    }
+}
+
+test "engine t85: fold HTTP failure warns and writes unfolded five blocks" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+        let port: u16 = 39982
+        let td = std.r#test.TempDir.with_prefix("t85b")?
+        defer td.close()?
+        let dir = td.join("f2")?
+        let old = [
+            session.SummaryBlock { from_seq: 1, to_seq: 1, level: 0, summary: "old zero" },
+            session.SummaryBlock { from_seq: 2, to_seq: 2, level: 0, summary: "old one" },
+            session.SummaryBlock { from_seq: 3, to_seq: 3, level: 0, summary: "old two" },
+            session.SummaryBlock { from_seq: 3, to_seq: 3, level: 0, summary: "old three" },
+        ]
+        let (t0, messages) = t85_seed(dir, port, old[..])?
+        let err_body = "{\"error\":\"fold failed\"}"
+        let big = "${err_body} ${std.text.repeat("x", 1_100_000u64)}"
+        let replies = [
+            sse_reply([delta_chunk("leaf five")], true),
+            http_400_reply(big),
+        ]
+        let src = std.tasks.CancelSource.new()
+        defer src.close()
+        scope {
+            let server = fork { fake_gateway(port, replies, src.token())? }
+            try {
+                let events = Vec.new<str>()
+                let outcome: Option<CompactOutcome> = try compact_now(settings_for(port), mut t0, mut messages, 2, { ev => events.push(event_line(ev)) })
+                src.cancel()
+                let poke: Option<std.os.Fd> = try { .Some(std.sys.Net.connect(.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f00_0001 }, port: port }, .None)?) } catch { std.sys.IoError { .. } => .None }
+                match poke { .Some(pfd) => std.sys.Net.close_quiet(move pfd), .None => () }
+                let served = server.join()?
+                let .Some(oc) = outcome else { fail std.sys.IoError { path: "compact_now failed", kind: .Other { code: 1 } } }
+                assert oc.compacted && !oc.summary_failed
+                assert served == 2
+                assert events.len() == 2
+                assert events[0] == "W:warning: summary block fold failed; keeping existing summary blocks"
+                assert events[1] == "C:leaf five"
+                let frames = session.replay("${dir}/log.jsonl")?
+                assert frames.len() == 7
+                let cp = frames[6]
+                assert cp.summary == "leaf five"
+                assert cp.blocks.len() == 5
+                assert cp.blocks[0].from_seq == 1 && cp.blocks[0].to_seq == 1
+                assert cp.blocks[0].level == 0 && cp.blocks[0].summary == "old zero"
+                assert cp.blocks[1].from_seq == 2 && cp.blocks[1].to_seq == 2
+                assert cp.blocks[1].level == 0 && cp.blocks[1].summary == "old one"
+                assert cp.blocks[2].summary == "old two"
+                assert cp.blocks[3].summary == "old three"
+                assert cp.blocks[4].from_seq == 4 && cp.blocks[4].to_seq == 6
+                assert cp.blocks[4].level == 0 && cp.blocks[4].summary == "leaf five"
+                assert messages.len() == 7
+                assert messages[2].content == compactor.summary_message("old zero").content
+                assert messages[6].content == compactor.summary_message("leaf five").content
+            } catch { e => { src.cancel(); fail e } }
+        }
+    }
+}
+
+test "engine t85: empty fold reply warns and keeps unfolded five blocks" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+        let port: u16 = 39983
+        let td = std.r#test.TempDir.with_prefix("t85c")?
+        defer td.close()?
+        let dir = td.join("f3")?
+        let old = [
+            session.SummaryBlock { from_seq: 1, to_seq: 1, level: 0, summary: "old zero" },
+            session.SummaryBlock { from_seq: 2, to_seq: 2, level: 0, summary: "old one" },
+            session.SummaryBlock { from_seq: 3, to_seq: 3, level: 0, summary: "old two" },
+            session.SummaryBlock { from_seq: 3, to_seq: 3, level: 0, summary: "old three" },
+        ]
+        let (t0, messages) = t85_seed(dir, port, old[..])?
+        let replies = [
+            sse_reply([delta_chunk("leaf five")], true),
+            sse_reply([], true),
+        ]
+        let src = std.tasks.CancelSource.new()
+        defer src.close()
+        scope {
+            let server = fork { fake_gateway(port, replies, src.token())? }
+            try {
+                let events = Vec.new<str>()
+                let outcome: Option<CompactOutcome> = try compact_now(settings_for(port), mut t0, mut messages, 2, { ev => events.push(event_line(ev)) })
+                src.cancel()
+                let poke: Option<std.os.Fd> = try { .Some(std.sys.Net.connect(.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f00_0001 }, port: port }, .None)?) } catch { std.sys.IoError { .. } => .None }
+                match poke { .Some(pfd) => std.sys.Net.close_quiet(move pfd), .None => () }
+                let served = server.join()?
+                let .Some(oc) = outcome else { fail std.sys.IoError { path: "compact_now failed", kind: .Other { code: 1 } } }
+                assert oc.compacted && !oc.summary_failed
+                assert served == 2
+                assert events.len() == 2
+                assert events[0] == "W:warning: summary block fold failed; keeping existing summary blocks"
+                assert events[1] == "C:leaf five"
+                let frames = session.replay("${dir}/log.jsonl")?
+                assert frames.len() == 7
+                let cp = frames[6]
+                assert cp.summary == "leaf five"
+                assert cp.blocks.len() == 5
+                assert cp.blocks[4].from_seq == 4 && cp.blocks[4].to_seq == 6
+                assert cp.blocks[4].level == 0 && cp.blocks[4].summary == "leaf five"
+            } catch { e => { src.cancel(); fail e } }
+        }
+    }
+}
+
+test "engine t85: within threshold does not issue an extra fold request" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+        let port: u16 = 39984
+        let td = std.r#test.TempDir.with_prefix("t85d")?
+        defer td.close()?
+        let dir = td.join("f4")?
+        let old = [
+            session.SummaryBlock { from_seq: 1, to_seq: 1, level: 0, summary: "old zero" },
+            session.SummaryBlock { from_seq: 2, to_seq: 2, level: 0, summary: "old one" },
+            session.SummaryBlock { from_seq: 3, to_seq: 3, level: 0, summary: "old two" },
+        ]
+        let (t0, messages) = t85_seed(dir, port, old[..])?
+        let replies = [sse_reply([delta_chunk("leaf four")], true)]
+        let src = std.tasks.CancelSource.new()
+        defer src.close()
+        scope {
+            let server = fork { fake_gateway(port, replies, src.token())? }
+            try {
+                let events = Vec.new<str>()
+                let outcome: Option<CompactOutcome> = try compact_now(settings_for(port), mut t0, mut messages, 2, { ev => events.push(event_line(ev)) })
+                src.cancel()
+                let poke: Option<std.os.Fd> = try { .Some(std.sys.Net.connect(.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f00_0001 }, port: port }, .None)?) } catch { std.sys.IoError { .. } => .None }
+                match poke { .Some(pfd) => std.sys.Net.close_quiet(move pfd), .None => () }
+                let served = server.join()?
+                let .Some(oc) = outcome else { fail std.sys.IoError { path: "compact_now failed", kind: .Other { code: 1 } } }
+                assert oc.compacted && !oc.summary_failed
+                assert served == 1
+                assert events.len() == 1
+                assert events[0] == "C:leaf four"
+                let frames = session.replay("${dir}/log.jsonl")?
+                assert frames.len() == 7
+                let cp = frames[6]
+                assert cp.blocks.len() == 4
+                assert cp.blocks[0].summary == "old zero"
+                assert cp.blocks[1].summary == "old one"
+                assert cp.blocks[2].summary == "old two"
+                assert cp.blocks[3].from_seq == 4 && cp.blocks[3].to_seq == 6
+                assert cp.blocks[3].summary == "leaf four"
+            } catch { e => { src.cancel(); fail e } }
+        }
+    }
+}
