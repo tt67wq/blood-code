@@ -470,3 +470,40 @@ test "t81 resume: large tool_result matches live offload and falls back when blo
         assert old == "small ok"
     }
 }
+
+test "t83 history: explicit blocks replay as N summary messages; legacy stays one" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sim.SimClockStore(), std.sim.SimClock } {
+        let dir = "/home/.blood-code/sessions/v2/t83b"
+        std.sys.Fs.make_dir_all(dir)?
+        let log = session.Log.create(dir, "t83b", "/ws")?
+        log.append_user(1, "first")?
+        log.append_assistant(1, "answer")?
+        let blocks = [
+            session.SummaryBlock { from_seq: 1, to_seq: 3, level: 0, summary: "one" },
+            session.SummaryBlock { from_seq: 4, to_seq: 4, level: 1, summary: "two" },
+        ]
+        log.append_checkpoint(4, "two", session.CheckpointScope { turn: 1 }, blocks)?
+        log.append_user(2, "tail")?
+        let frames = session.replay("${dir}/log.jsonl")?
+        let hist = history_from(dir, frames.view_of())
+        assert hist.len() == 4
+        assert hist[0].role == "user" && hist[0].content == "first"
+        assert hist[1].role == "user" && hist[1].content == compactor.summary_message("one").content
+        assert hist[2].role == "user" && hist[2].content == compactor.summary_message("two").content
+        assert hist[3].role == "user" && hist[3].content == "tail"
+
+        let dir2 = "/home/.blood-code/sessions/v2/t83legacy"
+        std.sys.Fs.make_dir_all(dir2)?
+        let log2 = session.Log.create(dir2, "t83legacy", "/ws")?
+        log2.append_user(1, "first")?
+        log2.append_assistant(1, "answer")?
+        log2.append_checkpoint(3, "legacy")?
+        log2.append_user(2, "tail")?
+        let frames2 = session.replay("${dir2}/log.jsonl")?
+        let hist2 = history_from(dir2, frames2.view_of())
+        assert hist2.len() == 3
+        assert hist2[0].content == "first"
+        assert hist2[1].content == compactor.summary_message("legacy").content
+        assert hist2[2].content == "tail"
+    }
+}

@@ -384,13 +384,29 @@ fn maybe_compact(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, settings: 
 {
     if !force && !compactor.should_compact(messages.view_of(), budget) { return CompactOutcome { compacted: false, summary_failed: false } }
     let p = compactor.plan(messages.view_of(), budget)
-    if p.summarize_through <= 1u64 { return CompactOutcome { compacted: false, summary_failed: false } }
-    // 压缩升级 A：首条 user 固定保留（不压进摘要），prefix 从其后开始。
-    let summarize_from = compactor.summarize_start(messages.view_of(), p)
+    // T-83: replay before sizing the new interval so prior blocks are known.
+    let frames = try { session.replay("${t.dir}/log.jsonl")? } catch {
+        // 刚落盘的日志理论上必然可回放；真坏了宁可本轮不压缩也不吞帧
+        session.BadLine { .. } => {
+            on_event(.Warning { text: "warning: session log unreadable for compaction coverage; continuing with full history" })
+            return CompactOutcome { compacted: false, summary_failed: false }
+        },
+        e => fail e,
+    }
+    let prev_blocks = session.latest_blocks(frames.view_of())
+    // 压缩升级 A：首条 user 固定保留（不压进摘要），prefix 从其后开始；
+    // T-83: also skip the messages standing in for prior summary blocks.
+    let summarize_from = compactor.summarize_start(messages.view_of(), p) + prev_blocks.len()
+    // With prior blocks, no interval past them means no new content to fold.
+    // Without blocks, preserve the legacy first-compaction path when a plan
+    // covers only the pinned first user (T-36 skill coverage expects it).
+    if p.summarize_through <= summarize_from && (prev_blocks.len() > 0u64 || p.summarize_through <= 1u64) {
+        return CompactOutcome { compacted: false, summary_failed: false }
+    }
     let prefix = Vec.new<gateway.ChatMessage>()
     for i in summarize_from..p.summarize_through {
         let m = messages[i]
-        prefix.push(gateway.ChatMessage { role: m.role.clone(), content: m.content.clone(), tool_calls_json: m.tool_calls_json.clone(), tool_call_id: m.tool_call_id.clone() })
+        prefix.push(gateway.ChatMessage { role: m.role.clone(), content: m.content.clone(), tool_calls_json: m.tool_calls_json.clone(), tool_call_id: m.tool_call_id.clone(), images: m.images.clone() })
     }
     let req = [
         gateway.ChatMessage { role: "system", content: "你是对话压缩器。只输出摘要本身。" },
@@ -424,21 +440,18 @@ fn maybe_compact(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, settings: 
     // covers_through_seq = 被摘要前缀末条消息对应落盘帧的 seq（T-14）。
     // 本轮 pending user 帧（以及摘要没盖到的工具帧）已落盘但不在前缀里，
     // 绝不能被 checkpoint 吞掉，否则 resume 丢本轮提问/劈开工具轮。
-    let frames = try { session.replay("${t.dir}/log.jsonl")? } catch {
-        // 刚落盘的日志理论上必然可回放；真坏了宁可本轮不压缩也不吞帧
-        session.BadLine { .. } => {
-            on_event(.Warning { text: "warning: session log unreadable for compaction coverage; continuing with full history" })
-            return CompactOutcome { compacted: false, summary_failed: false }
-        },
-        e => fail e,
-    }
     let (covers, scope) = checkpoint_range(frames.view_of(), messages.view_of(), p.summarize_through, t.reset_seq)
+    let cut = session.history_cut(frames.view_of())
+    let floor = std.num.max(scope.reset_through_seq, cut.covers)
+    let new_block = session.SummaryBlock { from_seq: floor + 1u64, to_seq: covers, level: 0u64, summary: summary.clone() }
+    let blocks = prev_blocks.clone()
+    blocks.push(new_block)
     // Publish before replacing the live prefix. A failed append leaves the old window intact.
-    t.log.append_checkpoint(covers, summary, scope)?
-    let compacted = compact_messages(messages.view_of(), p, summary)
+    t.log.append_checkpoint(covers, summary, scope, blocks.view_of())?
+    let compacted = compact_messages_blocks(messages.view_of(), p, blocks.view_of())
     messages.clear()
     for m in compacted.view_of() {
-        messages.push(gateway.ChatMessage { role: m.role.clone(), content: m.content.clone(), tool_calls_json: m.tool_calls_json.clone(), tool_call_id: m.tool_call_id.clone() })
+        messages.push(gateway.ChatMessage { role: m.role.clone(), content: m.content.clone(), tool_calls_json: m.tool_calls_json.clone(), tool_call_id: m.tool_call_id.clone(), images: m.images.clone() })
     }
     on_event(.Compacted { summary: summary })
     return CompactOutcome { compacted: true, summary_failed: false }

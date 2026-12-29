@@ -18,6 +18,14 @@ pub fn seal(payload: str) -> str {
     return "${payload},\"crc\":\"${hx}\"}\n"
 }
 
+@derive(std.Eq, std.Show)
+pub struct SummaryBlock {
+    pub from_seq: u64,
+    pub to_seq: u64,
+    pub level: u64 = 0,
+    pub summary: str,
+}
+
 pub struct Frame {
     pub kind: str,
     pub seq: u64,
@@ -34,6 +42,8 @@ pub struct Frame {
     pub reset_through_seq: u64 = 0,
     /// context_checkpoint frames: the compaction summary text.
     pub summary: str = "",
+    /// T-83: context_checkpoint summary blocks (empty for legacy frames).
+    pub blocks: Vec<SummaryBlock> = Vec.new(),
     /// T-43: user frames: attached image filenames relative to the session
     /// dir (e.g. "images/1.png"); empty for every other frame kind.
     pub images: Vec<str> = Vec.new(),
@@ -113,9 +123,44 @@ pub fn Log.open_existing(dir: str) -> Log needs { std.sys.Fs } fails { std.sys.I
 
 /// Compaction checkpoint: the summary covers seq 1..=covers_through_seq.
 /// The pinned user belongs to the latest window within that prefix.
-pub fn Log.append_checkpoint(mut l: Log, covers_through_seq: u64, summary: str, scope: CheckpointScope = CheckpointScope {}) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+pub fn Log.append_checkpoint(mut l: Log, covers_through_seq: u64, summary: str, scope: CheckpointScope = CheckpointScope {}, blocks: [SummaryBlock] = []) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    l.append_checkpoint_blocks(covers_through_seq, summary, scope, blocks)?
+}
+
+pub fn Log.append_checkpoint_blocks(mut l: Log, covers_through_seq: u64, summary: str, scope: CheckpointScope, blocks: [SummaryBlock]) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
     let reset = if scope.reset_through_seq > 0 { ",\"reset_through_seq\":${scope.reset_through_seq}" } else { "" }
-    l.emit("item", "\"turn\":${scope.turn},\"type\":\"context_checkpoint\",\"data\":{\"covers_through_seq\":${covers_through_seq}${reset},\"summary\":${std.json.encode(summary)}}")?
+    let blocks_json = if blocks.len() > 0u64 {
+        let b = std.bytes.Bytes.new()
+        b.push_str(",\"blocks\":[")
+        let first = true
+        for blk in blocks {
+            if !first { b.push_str(",") }
+            first = false
+            b.push_str("{\"from_seq\":${blk.from_seq},\"to_seq\":${blk.to_seq},\"level\":${blk.level},\"summary\":${std.json.encode(blk.summary)}}")
+        }
+        b.push_str("]")
+        b.to_str() ?? ""
+    } else { "" }
+    l.emit("item", "\"turn\":${scope.turn},\"type\":\"context_checkpoint\",\"data\":{\"covers_through_seq\":${covers_through_seq}${reset},\"summary\":${std.json.encode(summary)}${blocks_json}}")?
+}
+
+/// T-83: blocks from the newest context_checkpoint. Legacy checkpoints with
+/// only a summary migrate to one block; empty/blank checkpoints yield empty.
+pub fn latest_blocks(frames: [Frame]) -> Vec<SummaryBlock> {
+    let out = Vec.new<SummaryBlock>()
+    let cut = history_cut(frames)
+    let .Some(cp) = cut.checkpoint_at else { return out }
+    let f = frames[cp]
+    if f.blocks.len() > 0u64 {
+        for b in f.blocks.view_of() {
+            out.push(SummaryBlock { from_seq: b.from_seq, to_seq: b.to_seq, level: b.level, summary: b.summary.clone() })
+        }
+        return out
+    }
+    if !f.summary.trim().is_empty() {
+        out.push(SummaryBlock { from_seq: f.reset_through_seq + 1u64, to_seq: f.covers_through_seq, level: 0u64, summary: f.summary.clone() })
+    }
+    return out
 }
 
 /// T-65: persisted session title (manual /rename or first auto title).
@@ -157,6 +202,36 @@ const MAX_LOG_BYTES: u64 = 64_000_000
 pub fn replay(path: str) -> Vec<Frame> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, BadLine } {
     let bytes = std.sys.Fs.read_regular_bounded(path, MAX_LOG_BYTES)?
     return replay_lines(std.text.lines(bytes.to_str()?).view_of())?
+}
+
+/// Parse one optional blocks element; missing fields default, non-objects or
+/// wrong-typed fields make the element bad and skipped by replay.
+fn parse_summary_block(e: std.json.Cursor) -> Option<SummaryBlock> {
+    let from_seq = try {
+        match e.get_field("from_seq")? {
+            .Some(c) => c.as_u64()?,
+            .None => 0u64,
+        }
+    } catch { std.json.Bad { .. } => return .None }
+    let to_seq = try {
+        match e.get_field("to_seq")? {
+            .Some(c) => c.as_u64()?,
+            .None => 0u64,
+        }
+    } catch { std.json.Bad { .. } => return .None }
+    let level = try {
+        match e.get_field("level")? {
+            .Some(c) => c.as_u64()?,
+            .None => 0u64,
+        }
+    } catch { std.json.Bad { .. } => return .None }
+    let summary = try {
+        match e.get_field("summary")? {
+            .Some(c) => c.as_str()?,
+            .None => "",
+        }
+    } catch { std.json.Bad { .. } => return .None }
+    return .Some(SummaryBlock { from_seq: from_seq, to_seq: to_seq, level: level, summary: summary })
 }
 
 fn replay_lines(lines: [str]) -> Vec<Frame> fails { BadLine } {
@@ -207,6 +282,20 @@ fn replay_lines(lines: [str]) -> Vec<Frame> fails { BadLine } {
         let summary = if item_type == "context_checkpoint" {
             try { cur.field("data")?.field("summary")?.as_str()? } catch { _ => "" }
         } else { "" }
+        let blocks = Vec.new<SummaryBlock>()
+        if item_type == "context_checkpoint" {
+            let arr_opt = try { cur.field("data")?.get_field("blocks")? } catch {
+                std.json.Bad { .. } => .None,
+            }
+            if arr_opt is .Some(arr) {
+                let it = arr
+                loop {
+                    let el = try { it.next_elem()? } catch { std.json.Bad { .. } => break }
+                    let .Some(e) = el else { break }
+                    if parse_summary_block(e) is .Some(b) { blocks.push(b) }
+                }
+            }
+        }
         // T-43: user 帧 images 数组（缺失/坏形 → 空，向前兼容旧日志）
         let images = Vec.new<str>()
         if item_type == "user" {
@@ -238,7 +327,7 @@ fn replay_lines(lines: [str]) -> Vec<Frame> fails { BadLine } {
             .Some(w) => w,
             .None => "",
         }
-        out.push(Frame { kind: kind, seq: seq, turn: turn, item_type: item_type, text: frame_text, tool_calls_json: tool_calls_json, tool_call_id: tool_call_id, covers_through_seq: covers, reset_through_seq: reset, summary: summary, images: images, workspace: workspace })
+        out.push(Frame { kind: kind, seq: seq, turn: turn, item_type: item_type, text: frame_text, tool_calls_json: tool_calls_json, tool_call_id: tool_call_id, covers_through_seq: covers, reset_through_seq: reset, summary: summary, blocks: blocks, images: images, workspace: workspace })
     }
     return out
 }
