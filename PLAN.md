@@ -53,14 +53,12 @@ blood-code/            # 仓库根：PLAN.md fixtures/ Makefile bin/(gitignore)
 
 ## 7. 里程碑台账
 
-M0–M5 + T-16..T-114 全部完成（详情见 git log 与 .agents/tasks/）；当前 681 测试绿，blood 0.0.26。
+M0–M5 + T-16..T-115 全部完成（详情见 git log 与 .agents/tasks/）；当前 688 测试绿，blood 0.0.26。
 已完成项见 §8 留档。
 
 ### 未完成
 
 **高价值**
-- [ ] #23 断流/长度截断时停止执行本轮工具调用（M/中）：仅 done && !truncated 才执行 tool_calls
-- [ ] #16 拒绝截断/中断的摘要写入会话（S/中）：与 #23 同批（gateway done/truncated）
 
 **中价值**
 - [ ] #30 取消工具批次时补齐未执行调用结果（S/低）
@@ -114,6 +112,7 @@ M0–M5 + T-16..T-114 全部完成（详情见 git log 与 .agents/tasks/）；�
 MITM 代理与 20+ 客户端适配、SQLite/MySQL 会话仓储、四个顶层工具（破坏 codemode 唯一工具）、模型主动 nudge 压缩（先不做）、多代 LSM 全量实现（先块化后按需高层折叠）；MIT 代码若照抄需评估署名条款。
 
 ### 已完成（留档）
+- #23 + #16 截断/断流门禁（T-112，merge `0b7b10d`，688 测试绿）：网关 `Reply`/`ChunkAcc` 加 `truncated`（`finish_reason=="length"` sticky，`acc_apply` 在取 delta 前判）；`run_turn` 工具回复只有 `done && !truncated` 才执行（否则保留已收正文 + `warning: incomplete tool reply (...); tool calls not executed` + done=false 失败收尾，整批不落帧不执行）；`maybe_compact` 摘要与 fold 拒绝未结束/被截断的 reply（`warning: compaction summary incomplete; continuing with full history` / `fold_warn`，不写 checkpoint）。
 - 工具卡片头宽度饱和减法（T-113，merge `fae921e`，681 测试绿）：`vt/main.blood` `.ToolStart` 的 `fill` 改 `if w > hw { w - hw } else { 0 }`，长工具名（模型幻觉，head 宽 > 72）不再 u64 下溢；短名输出不变。
 - #19 围栏标题下溢（T-110，merge `61cec9e`，679 测试绿）：`vt/markdown.blood` 开围栏 `fill` 改饱和减法（`hw >= MD_WIDTH → 0`），长 info（如 `rust file=src/main.rs title=…`）不再 u64 下溢崩溃；`head` 原样不截断；测试覆盖长 info/边界 24/23/CJK 按显示宽/正文+闭围栏。
 - #15 粘贴新图片避开已有附件（T-108，merge `328bd44`，678 测试绿）：`cli/vt.blood` 新增 `clipboard_image_slot(dir, pending_len) = next_image_slot(dir, pending_len+1)`；`attach_clipboard_image`（`/paste` 与 raw Cmd+V 共用）改用它，不再拿 pending 个数当文件槽位覆盖历史 `images/N.png`；提示行 `📎 #k` 仍为 pending 序号（与 `[image #k]` 占位一致）；`/image` 与路径提升本就走 `copy_image_into`。
