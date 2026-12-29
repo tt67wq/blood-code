@@ -70,7 +70,8 @@ blood-code --resume <id>            # resume a session into VT interactive (hist
 blood-code --resume <id> "prompt"   # resume, single turn (streams to stdout)
 blood-code "prompt"                 # new session, single turn
 blood-code --list                   # list the 20 most recent sessions
-blood-code --effort <level> ...     # valid in any mode; level must be in the model's reasoning_efforts map
+blood-code --slim <id>              # copy a compacted session’s resumable history to a new ID and keep the original
+blood-code --effort <level> ...     # valid in conversation modes; level must be in the model's reasoning_efforts map
 ```
 
 Sessions are stored at `~/.blood-code/sessions/v2/<id>/log.jsonl`.

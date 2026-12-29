@@ -7,7 +7,7 @@ pub fn payload_crc(payload: str) -> u32 {
 
 /// Seal one payload into a log line: payload + ,"crc":"<8 hex>"} + newline.
 /// Contract: payload is an unterminated JSON object prefix (no top-level
-/// closing brace); Log.emit is the only producer and guarantees the format.
+/// closing brace); Log.emit and session copies supply the same format.
 /// seal computes crc over the payload as given and supplies the one closing
 /// brace, so the whole line is valid JSON. Nested object braces are untouched.
 pub fn seal(payload: str) -> str {
@@ -151,13 +151,18 @@ fn append_line(path: str, line: str) needs { std.sys.Fs } fails { std.sys.IoErro
     std.sys.Fs.write_all(fd, line)?
 }
 
+const MAX_LOG_BYTES: u64 = 64_000_000
+
 /// Replay: verify each line's crc, return the frames in order.
 pub fn replay(path: str) -> Vec<Frame> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, BadLine } {
-    let bytes = std.sys.Fs.read_regular_bounded(path, 64_000_000u64)?
-    let text = bytes.to_str()?
+    let bytes = std.sys.Fs.read_regular_bounded(path, MAX_LOG_BYTES)?
+    return replay_lines(std.text.lines(bytes.to_str()?).view_of())?
+}
+
+fn replay_lines(lines: [str]) -> Vec<Frame> fails { BadLine } {
     let out = Vec.new<Frame>()
     let line_no = 0u64
-    for line in std.text.lines(text) {
+    for line in lines {
         line_no += 1u64
         if line.len() == 0 { continue }
         let payload = try { check_line(line)? } catch { BadLine {} => fail BadLine { line: line_no } }

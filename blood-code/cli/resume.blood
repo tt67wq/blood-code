@@ -5,7 +5,7 @@ pub struct BadArgs {
     pub why: str,
 }
 
-/// Parsed argv: mode is "ask" | "resume" | "list".
+/// Parsed command and its mode-specific arguments.
 pub struct Args {
     pub mode: str,
     pub id: str = "",
@@ -29,7 +29,7 @@ pub fn check_effort(level: str, efforts: Map<str, str>) -> str fails { BadArgs }
 }
 
 pub fn parse_args(args: [str]) -> Args fails { BadArgs } {
-    // T-18: --effort <level> 可出现在任意位置（ask/resume/vt/tui 都接受）；
+    // T-18: --effort <level> 可出现在任意位置（ask/resume/vt 都接受）；
     // 剥掉旗标对后按原形态解析。悬空/重复 BadArgs；level 合法性由
     // check_effort 对 settings 映射校验（dispatch 在进模式前做）。
     let effort = ""
@@ -55,6 +55,12 @@ fn parse_mode(args: [str], effort: str) -> Args fails { BadArgs } {
     // T-16: 无参进 VT 交互（非 TTY 由入口拒进，报 usage）
     if args.len() == 0u64 { return Args { mode: "vt", effort: effort.clone() } }
     let first = args[0]
+    if first == "--slim" {
+        if args.len() != 2 || !session.valid_id(args[1]) || !effort.is_empty() {
+            fail BadArgs { why: "--slim needs a single session id" }
+        }
+        return Args { mode: "slim", id: args[1].clone() }
+    }
     if first == "--list" {
         return Args { mode: "list", effort: effort.clone() }
     }
@@ -84,10 +90,7 @@ pub fn history(path: str) -> Vec<gateway.ChatMessage> needs { std.sys.Fs } fails
     return history_in(dir, frames.view_of())
 }
 
-/// Checkpoint + tail replay: the newest context_checkpoint's summary stands
-/// in for every message with seq <= covers_through_seq; later frames replay
-/// verbatim. Other unknown item types are still skipped (forward compatible).
-// shortcut: 二进制缓存不做, M5 再说; 现在每次 resume 全文 replay + 摘要顶替
+/// Replay the pinned question, latest summary and uncovered messages.
 pub fn history_from(dir: str, frames: [session.Frame]) -> Vec<gateway.ChatMessage> needs { std.sys.Fs } {
     return history_in(dir, frames)
 }
@@ -231,6 +234,7 @@ pub fn recent_sessions(home: str) -> Vec<SessionInfo> needs { std.sys.Fs } fails
     let out = Vec.new<SessionInfo>()
     if !std.sys.Fs.exists(root)? { return out }
     for e in std.sys.Fs.list(root)? {
+        if e.name.starts_with(session.COPY_PREFIX) { continue }
         match e.kind {
             .Dir => (),
             _ => continue,
@@ -295,3 +299,31 @@ pub fn list_sessions() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fa
     return 0
 }
 
+/// --slim is local like --list: no settings or gateway required.
+fn slim_session(id: str) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    let .Some(home) = std.sys.Env.var_non_empty("HOME") else {
+        std.sys.Stdio.eprintln("cannot slim session: HOME is unset")
+        return 1
+    }
+    let copy = new_id()
+    let stats = try { session.slim(sessions_dir(home), id, copy)? } catch {
+        session.CopyError { why } => {
+            std.sys.Stdio.eprintln("cannot slim session: ${why}")
+            return 1
+        },
+        session.BadLine { line } => {
+            std.sys.Stdio.eprintln("cannot slim session: corrupt log at line ${line}")
+            return 1
+        },
+        std.sys.IoError { kind, path } => {
+            std.sys.Stdio.eprintln("cannot slim session: ${kind.message()}: ${path}")
+            return 1
+        },
+        _ => {
+            std.sys.Stdio.eprintln("cannot slim session: malformed session log")
+            return 1
+        },
+    }
+    std.sys.Stdio.write_out("copied: ${id} -> ${copy}\nhistory_turns: ${stats.history_turns}\nsize_bytes: ${stats.before} -> ${stats.after}\nresume: blood-code --resume ${copy}\n")?
+    return 0
+}
