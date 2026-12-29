@@ -58,6 +58,15 @@ M0–M5 + T-16..T-103 全部完成（详情见 git log 与 .agents/tasks/）；�
 
 ### 未完成
 
+**用户需求（2026-12-29）**
+- [ ] **会话内 `/resume` 后重绘最近对话**（S/低，2026-12-29 用户新增）：现在 `/resume <n|id>`（`cli/vt.blood` `resume_into`，
+  含 `/resume` 列表后的数字/id 选择）只输出 `resumed <id> (N messages)`，屏幕空白，看不到恢复的会话此前聊了什么。
+  需求：会话内 resume 成功后，把新会话最近的历史消息按启动首绘同款渲染重放到屏幕上
+  （复用 `vt.prefill_lines_cols`/`vt.startup_lines` 的 user 行号 rail、assistant 渲染、summary 行；历史来自 `frames`/`history_from`），
+  只渲染最近若干条（建议 20 条，契约定死）；空历史只留 resumed 行；不动 messages/日志；raw/cooked 两路径都生效。
+  落点：`cli/vt.blood`（`resume_into`、`/resume` 分支、`submit_slash_or_text` 的 resume_pick 分支）、`vt/main.blood`（如需要）；
+  测试：resume 后输出含最近 user/assistant 渲染行且截断到上限、空历史/损坏日志不崩、不写日志。
+
 
 来自 PR 巡检（T-89，表在 `.agents/tasks/T-89/triage.md`；**高/中价值**候选；低价值/不收见该文档）——未合并，待排期：
 
