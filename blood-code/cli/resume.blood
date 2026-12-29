@@ -55,14 +55,6 @@ fn parse_mode(args: [str], effort: str) -> Args fails { BadArgs } {
     // T-16: 无参进 VT 交互（非 TTY 由入口拒进，报 usage）
     if args.len() == 0u64 { return Args { mode: "vt", effort: effort.clone() } }
     let first = args[0]
-    // T-16: --tui 指 VT 纯终端（全屏方案已删除）
-    if first == "--tui" {
-        if args.len() == 1u64 { return Args { mode: "vt", effort: effort.clone() } }
-        if args.len() == 3u64 && args[1] == "--resume" {
-            return Args { mode: "vt", id: args[2].clone(), effort: effort.clone() }
-        }
-        fail BadArgs { why: "--tui takes no message; use --tui [--resume <id>] [--effort <level>]" }
-    }
     if first == "--list" {
         return Args { mode: "list", effort: effort.clone() }
     }
@@ -100,6 +92,16 @@ pub fn history_from(dir: str, frames: [session.Frame]) -> Vec<gateway.ChatMessag
     return history_in(dir, frames)
 }
 
+/// A：covers 之内（含）最早的非空 user 帧下标；没有 → frames.len()。
+fn first_user_index(frames: [session.Frame], covers: u64) -> u64 {
+    for fi in 0..frames.len() {
+        let ff = frames[fi]
+        if ff.seq > covers { break }
+        if ff.kind == "item" && ff.item_type == "user" && !ff.text.is_empty() { return fi }
+    }
+    return frames.len()
+}
+
 /// T-43: same rebuild with the session dir for image filename resolution
 /// ("" = unknown dir, image names pass through as stored).
 fn history_in(dir: str, frames: [session.Frame]) -> Vec<gateway.ChatMessage> {
@@ -116,6 +118,22 @@ fn history_in(dir: str, frames: [session.Frame]) -> Vec<gateway.ChatMessage> {
     }
     let out = Vec.new<gateway.ChatMessage>()
     if cp_at < frames.len() {
+        // 压缩升级 A：首条 user 固定保留在摘要之前
+        let first_user_at = first_user_index(frames, covers)
+        if first_user_at < frames.len() {
+            let fu = frames[first_user_at]
+            let imgs = Vec.new<str>()
+            for name in fu.images.view_of() {
+                if dir.is_empty() {
+                    imgs.push(name.clone())
+                } else {
+                    imgs.push("${dir}/${name}")
+                }
+            }
+            out.push(gateway.ChatMessage { role: "user", content: fu.text.clone(), images: imgs })
+        }
+        // ISSUE-4：first_user_index 只取 seq <= covers 的帧，尾巴循环按 seq > covers
+        // 回放，两者互斥 → 首条 user 不会被输出两次；其图片也按 T-43 口径还原。
         out.push(compactor.summary_message(summary))
     }
     for i in 0..frames.len() {

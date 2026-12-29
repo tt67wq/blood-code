@@ -332,18 +332,3 @@ pub fn chat_tools_effort(base_url: str, model: str, messages: [ChatMessage], too
     }
     Reply { text: acc.text, events: events, done: done, tool_calls: acc_calls(acc), prompt_tokens: acc.prompt_tokens }
 }
-
-/// One-shot live smoke against the local gateway: `blood run gateway.main`.
-pub fn main() -> u8 fails { http.ClientError, std.sys.IoError, std.Malformed } {
-    provide { std.sys.Host, http.DnsLookup, http.tls.Live, std.tasks.PoolTasks } {
-        let messages = [ChatMessage { role: "user", content: "Reply with exactly: gateway ok" }]
-        std.sys.Stdio.write_out("assistant: ")?
-        let reply = chat("http://127.0.0.1:3425/v1", "dewu/qwen4-max", messages, { d => std.sys.Stdio.write_out(d) ?? () })?
-        std.sys.Stdio.write_out("\ngateway: ${reply.events} SSE events, [DONE]=${reply.done}\n")?
-        if !reply.done {
-            return 1
-        }
-        0
-    }
-}
-
