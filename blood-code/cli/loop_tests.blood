@@ -199,6 +199,8 @@ test "t49: sessions_in_workspace filters by cwd, keeps order, empty cwd yields n
         let _ = cli.record_turn("/home", "out_b", "/proj/b", "q", "a")?
         std.sim.ClockCtrl.advance(1_000_000_000)
         let _ = cli.record_turn("/home", "in_c", "/proj/a", "第二条丙", "a")?
+        let headers = cli.sessions_in_workspace("/home", "/proj/a", false)?
+        assert headers.len() == 2 && headers[0].id == "in_c" && headers[0].preview.is_empty()
         let rows = cli.sessions_in_workspace("/home", "/proj/a")?
         assert rows.len() == 2
         // mtime 倒序（新会话在前）
