@@ -293,7 +293,9 @@ pub fn chat_tools(base_url: str, model: str, messages: [ChatMessage], tool_descr
 /// T-99: Chat Completions streaming request. Single constructor shared by
 /// every streaming call site so the phase timeouts live in one place.
 pub fn chat_request(base_url: str, body: str) -> http.ClientRequest {
-    return http.ClientRequest.post("${base_url}/chat/completions").with_json_body(body)
+    return http.ClientRequest.post("${base_url}/chat/completions")
+        .with_json_body(body)
+        .with_timeout(http.ClientTimeout.streaming())
 }
 
 /// chat_tools with a reasoning_effort wire value ("" = field off the wire,
