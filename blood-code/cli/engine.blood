@@ -304,7 +304,11 @@ pub fn run_turn(settings: config.Settings, mut t: Turn, mut messages: Vec<gatewa
         t.log.append_assistant_tools(t.turn, calls_json)?
         let round_calls: u64 = 0
         let round_malformed: u64 = 0
-        for call in r.tool_calls.view_of() {
+        // T-116 (#30): how many calls entered the execution path (the one
+        // interrupted mid-run counts: it already has its result frame).
+        let executed: u64 = 0
+        for ci in 0..r.tool_calls.len() {
+            let call = r.tool_calls[ci]
             // T-22: interrupt between tool calls stops the batch; frames already
             // written stay on disk, the turn ends clean below.
             if cancel is .Some(tok) {
@@ -315,6 +319,7 @@ pub fn run_turn(settings: config.Settings, mut t: Turn, mut messages: Vec<gatewa
                 }
             }
             round_calls = round_calls + 1
+            executed = ci + 1
             let preview_opt: Option<str> = try { .Some(script_of(call.arguments)?) } catch { BadScript { .. } => .None }
             let preview_script = preview_opt ?? ""
             on_event(.ToolStart { name: call.name.clone(), id: call.id.clone(), script: preview_script })
@@ -363,6 +368,15 @@ pub fn run_turn(settings: config.Settings, mut t: Turn, mut messages: Vec<gatewa
             if cancelled { break }
         }
         if cancelled {
+            // T-116 (#30): the whole batch is already declared in the assistant
+            // history; every unexecuted call needs a result or the next request
+            // / resume rebuild breaks the tool_call pairing.
+            let note = "tool call cancelled before execution"
+            for j in executed..r.tool_calls.len() {
+                let pending_call = r.tool_calls[j]
+                messages.push(gateway.ChatMessage { role: "tool", content: note.clone(), tool_call_id: pending_call.id.clone() })
+                t.log.append_tool_result(t.turn, pending_call.id, note)?
+            }
             done = true
             hit_limit = false
             break
