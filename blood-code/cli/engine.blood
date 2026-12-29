@@ -268,7 +268,13 @@ pub fn run_turn(settings: config.Settings, mut t: Turn, mut messages: Vec<gatewa
         }
         done = r.done
         // T-38: keep the newest measured count; rounds without usage keep the old one.
-        if r.prompt_tokens > 0 { prompt_tokens = r.prompt_tokens }
+        if r.prompt_tokens > 0 {
+            prompt_tokens = r.prompt_tokens
+            // T-118: remember the measured count with the estimate of this very
+            // request (messages untouched by tool results yet) for calibration.
+            t.last_prompt_tokens = r.prompt_tokens
+            t.last_estimate_tokens = compactor.estimate_tokens(messages.view_of())
+        }
         if r.tool_calls.len() == 0u64 {
             if summary_failed && !r.done && r.events == 0u64 && r.text.is_empty() {
                 // 真网关的 400 上下文超限是非 SSE JSON 错误体：SSE 读取零事件收场。
@@ -425,8 +431,21 @@ fn maybe_compact(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, settings: 
     needs { std.sys.Fs, std.sys.Clock, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, GatewayConsole, std.tasks.Tasks }
     fails { std.sys.IoError, std.Malformed }
 {
-    if !force && !compactor.should_compact(messages.view_of(), budget) { return CompactOutcome { compacted: false, summary_failed: false } }
-    let p = compactor.plan(messages.view_of(), budget)
+    // T-118: with a measurement, judge by the calibrated estimate against the
+    // same trigger point; uncalibrated keeps the old should_compact predicate
+    // (identical: calibrated == est_now there). The plan's kept room is sized
+    // in raw-estimate units, so the budget is mapped back through the ratio.
+    let est_now = compactor.estimate_tokens(messages.view_of())
+    let calibrated = compactor.calibrated_tokens(est_now, t.last_estimate_tokens, t.last_prompt_tokens)
+    let uncalibrated = t.last_estimate_tokens == 0u64 || t.last_prompt_tokens == 0u64
+    let over = if uncalibrated {
+        compactor.should_compact(messages.view_of(), budget)
+    } else {
+        calibrated > compactor.compact_trigger(budget)
+    }
+    if !force && !over { return CompactOutcome { compacted: false, summary_failed: false } }
+    let plan_budget = compactor.estimate_units(budget, t.last_estimate_tokens, t.last_prompt_tokens)
+    let p = compactor.plan(messages.view_of(), plan_budget)
     // T-83: replay before sizing the new interval so prior blocks are known.
     let frames = try { session.replay("${t.dir}/log.jsonl")? } catch {
         // 刚落盘的日志理论上必然可回放；真坏了宁可本轮不压缩也不吞帧
