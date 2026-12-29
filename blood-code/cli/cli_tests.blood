@@ -259,7 +259,7 @@ test "compact_messages keeps system first, summary second, tail verbatim" {
     let p = compactor.plan(messages.view_of(), budget)
     assert p.summarize_through >= 2
     assert p.keep_from == p.summarize_through
-    let compacted = cli.compact_messages(messages.view_of(), p, "要点：早期讨论了长内容")
+    let compacted = compact_messages(messages.view_of(), p, "要点：早期讨论了长内容")
     // 压缩升级 A：[system, 固定保留的首条 user, 摘要, 尾巴...]
     assert compacted.len() == 3 + (messages.len() - p.keep_from)
     assert compacted[0].role == "system"
@@ -390,7 +390,7 @@ test "compact_messages A: first user message is always kept verbatim, never summ
     let budget: u64 = 200
     let p = compactor.plan(messages.view_of(), budget)
     assert p.summarize_through >= 3
-    let compacted = cli.compact_messages(messages.view_of(), p, "要点：早期讨论了长内容")
+    let compacted = compact_messages(messages.view_of(), p, "要点：早期讨论了长内容")
     // [system, 首条 user, 摘要, 尾巴...]
     assert compacted[0].role == "system"
     assert compacted[1].role == "user"
@@ -488,8 +488,8 @@ test "t83 history: explicit blocks replay as N summary messages; legacy stays on
         let hist = history_from(dir, frames.view_of())
         assert hist.len() == 4
         assert hist[0].role == "user" && hist[0].content == "first"
-        assert hist[1].role == "user" && hist[1].content == compactor.summary_message("one").content
-        assert hist[2].role == "user" && hist[2].content == compactor.summary_message("two").content
+        assert hist[1].role == "user" && hist[1].content == block_message(session.SummaryBlock { id: 1, from_seq: 1, to_seq: 3, level: 0, summary: "one" }).content
+        assert hist[2].role == "user" && hist[2].content == block_message(session.SummaryBlock { id: 2, from_seq: 4, to_seq: 4, level: 1, summary: "two" }).content
         assert hist[3].role == "user" && hist[3].content == "tail"
 
         let dir2 = "/home/.blood-code/sessions/v2/t83legacy"
@@ -503,7 +503,13 @@ test "t83 history: explicit blocks replay as N summary messages; legacy stays on
         let hist2 = history_from(dir2, frames2.view_of())
         assert hist2.len() == 3
         assert hist2[0].content == "first"
-        assert hist2[1].content == compactor.summary_message("legacy").content
+        assert hist2[1].content == block_message(session.SummaryBlock { id: 1, from_seq: 1, to_seq: 3, level: 0, summary: "legacy" }).content
         assert hist2[2].content == "tail"
     }
+}
+
+test "t87 block_message: header includes id and covered seq range" {
+    let m = block_message(session.SummaryBlock { id: 4, from_seq: 5, to_seq: 9, level: 2, summary: "sum" })
+    assert m.role == "user"
+    assert m.content == "[conversation summary] b4 seq 5..9\nsum"
 }

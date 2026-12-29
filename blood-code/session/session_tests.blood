@@ -405,3 +405,100 @@ test "t85 fold_apply: folded coordinates/level/summary, remaining order, invalid
         assert same[3].summary == "three" && same[3].level == 3
     }
 }
+
+test "t87 summary block ids: JSON round trip, id-first order, missing id defaults 0" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sim.SimClockStore(), std.sim.SimClock } {
+        std.sys.Fs.make_dir_all("/s/v2/t87json")?
+        let log = session.Log.create("/s/v2/t87json", "t87json", "/ws")?
+        log.append_user(1u64, "first")?
+        let blocks = [
+            session.SummaryBlock { id: 7u64, from_seq: 1, to_seq: 2, level: 1, summary: "one" },
+            session.SummaryBlock { id: 9u64, from_seq: 3, to_seq: 3, level: 0, summary: "two" },
+        ]
+        log.append_checkpoint(3u64, "two", session.CheckpointScope { turn: 1 }, blocks)?
+        let raw = std.sys.Fs.read_text("/s/v2/t87json/log.jsonl")?
+        let line = std.text.lines(raw)[2]
+        assert line.contains("{\"id\":7,\"from_seq\":1,\"to_seq\":2,\"level\":1,\"summary\":\"one\"}")
+        assert line.contains("{\"id\":9,\"from_seq\":3,\"to_seq\":3,\"level\":0,\"summary\":\"two\"}")
+        let id_at = line.find("\"id\":7") ?? 0u64
+        let from_at = line.find("\"from_seq\":1") ?? 0u64
+        assert id_at < from_at
+        let frames = session.replay("/s/v2/t87json/log.jsonl")?
+        assert frames.len() == 3
+        assert frames[2].blocks.len() == 2
+        assert frames[2].blocks[0].id == 7 && frames[2].blocks[1].id == 9
+        assert frames[2].blocks[0].summary == "one" && frames[2].blocks[1].summary == "two"
+
+        let p1 = "{\"v\":1,\"seq\":1,\"ts\":0,\"kind\":\"item\",\"turn\":0,\"type\":\"context_checkpoint\",\"data\":{\"covers_through_seq\":2,\"summary\":\"s\",\"blocks\":[{\"from_seq\":1,\"to_seq\":2,\"summary\":\"no id\"},{\"id\":\"bad\",\"from_seq\":3,\"to_seq\":4,\"summary\":\"bad id\"}]}}"
+        std.sys.write_text("/s/v2/t87json/missing.jsonl", session.seal(p1))?
+        let old = session.replay("/s/v2/t87json/missing.jsonl")?
+        assert old.len() == 1
+        assert old[0].blocks.len() == 1
+        assert old[0].blocks[0].id == 0 && old[0].blocks[0].summary == "no id"
+    }
+}
+
+test "t87 latest_blocks: fills missing ids in list order skipping occupied ids" {
+    let all_zero = [
+        session.Frame { kind: "item", seq: 4, turn: 0, item_type: "context_checkpoint", text: "", covers_through_seq: 5, summary: "leaf", blocks: [
+            session.SummaryBlock { from_seq: 1, to_seq: 2, summary: "a" },
+            session.SummaryBlock { from_seq: 3, to_seq: 4, summary: "b" },
+            session.SummaryBlock { from_seq: 5, to_seq: 5, summary: "c" },
+        ] },
+    ]
+    let got = session.latest_blocks(all_zero[..])
+    assert got.len() == 3
+    assert got[0].id == 1 && got[1].id == 2 && got[2].id == 3
+
+    let partial = [
+        session.Frame { kind: "item", seq: 4, turn: 0, item_type: "context_checkpoint", text: "", covers_through_seq: 5, summary: "leaf", blocks: [
+            session.SummaryBlock { from_seq: 1, to_seq: 1, summary: "zero-first" },
+            session.SummaryBlock { id: 2, from_seq: 2, to_seq: 2, summary: "two" },
+            session.SummaryBlock { from_seq: 3, to_seq: 3, summary: "zero-third" },
+        ] },
+    ]
+    let got2 = session.latest_blocks(partial[..])
+    assert got2.len() == 3
+    assert got2[0].id == 1 && got2[0].summary == "zero-first"
+    assert got2[1].id == 2 && got2[1].summary == "two"
+    assert got2[2].id == 3 && got2[2].summary == "zero-third"
+
+    let occupied_first = [
+        session.Frame { kind: "item", seq: 4, turn: 0, item_type: "context_checkpoint", text: "", covers_through_seq: 5, summary: "leaf", blocks: [
+            session.SummaryBlock { from_seq: 1, to_seq: 1, summary: "new" },
+            session.SummaryBlock { id: 1, from_seq: 2, to_seq: 2, summary: "occupied" },
+        ] },
+    ]
+    let got3 = session.latest_blocks(occupied_first[..])
+    assert got3.len() == 2
+    assert got3[0].id == 2 && got3[1].id == 1
+
+    let legacy = [
+        session.Frame { kind: "item", seq: 7, turn: 0, item_type: "context_checkpoint", text: "", covers_through_seq: 5, summary: "legacy" },
+    ]
+    let migrated = session.latest_blocks(legacy[..])
+    assert migrated.len() == 1 && migrated[0].id == 1
+}
+
+test "t87 fold_apply ids: max all ids + 1, remainder unchanged, all zero -> 1" {
+    let blocks = [
+        session.SummaryBlock { id: 2, from_seq: 1, to_seq: 2, level: 0, summary: "a" },
+        session.SummaryBlock { id: 5, from_seq: 3, to_seq: 4, level: 1, summary: "b" },
+        session.SummaryBlock { id: 9, from_seq: 5, to_seq: 6, level: 0, summary: "c" },
+        session.SummaryBlock { id: 3, from_seq: 7, to_seq: 8, level: 0, summary: "d" },
+    ]
+    let folded = session.fold_apply(blocks[..], 2, "folded")
+    assert folded.len() == 3
+    assert folded[0].id == 10 && folded[0].summary == "folded" && folded[0].level == 2
+    assert folded[1].id == 9 && folded[2].id == 3
+
+    let zeros = [
+        session.SummaryBlock { from_seq: 1, to_seq: 2, summary: "a" },
+        session.SummaryBlock { from_seq: 3, to_seq: 4, summary: "b" },
+        session.SummaryBlock { from_seq: 5, to_seq: 6, summary: "c" },
+    ]
+    let fz = session.fold_apply(zeros[..], 2, "folded")
+    assert fz.len() == 2
+    assert fz[0].id == 1 && fz[0].summary == "folded"
+    assert fz[1].id == 0 && fz[1].summary == "c"
+}

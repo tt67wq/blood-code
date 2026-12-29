@@ -589,6 +589,18 @@ test "vt d: context_breakdown sums to estimate_tokens and images is a subset not
     assert b.system + b.summary + b.recent + b.tool_results == compactor.estimate_tokens(m.view_of())
 }
 
+test "t87 vt context_breakdown: numbered block summary headers count as summary" {
+    let m = Vec.new<gateway.ChatMessage>()
+    m.push(gateway.ChatMessage { role: "system", content: "sys" })
+    m.push(gateway.ChatMessage { role: "user", content: "[conversation summary] b1 seq 1..4\nold leaf" })
+    m.push(gateway.ChatMessage { role: "user", content: "[conversation summary] b2 seq 5..8\nsecond leaf" })
+    let b = cli.context_breakdown(m.view_of())
+    assert b.summaries_n == 2
+    assert b.summary > 0
+    assert b.messages_n == 3
+    assert b.recent == 0 && b.tool_n == 0
+}
+
 test "vt t27b slash: unknown /zzz prints unknown and never reaches engine; plain text routes to engine" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
         provide { std.sys.Stdio.Capture } {

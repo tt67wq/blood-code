@@ -443,7 +443,11 @@ fn maybe_compact(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, settings: 
     let (covers, scope) = checkpoint_range(frames.view_of(), messages.view_of(), p.summarize_through, t.reset_seq)
     let cut = session.history_cut(frames.view_of())
     let floor = std.num.max(scope.reset_through_seq, cut.covers)
-    let new_block = session.SummaryBlock { from_seq: floor + 1u64, to_seq: covers, level: 0u64, summary: summary.clone() }
+    let max_block_id: u64 = 0u64
+    for b in prev_blocks.view_of() {
+        if b.id > max_block_id { max_block_id = b.id }
+    }
+    let new_block = session.SummaryBlock { id: max_block_id + 1u64, from_seq: floor + 1u64, to_seq: covers, level: 0u64, summary: summary.clone() }
     let blocks = prev_blocks.clone()
     blocks.push(new_block)
     // T-85: fold the oldest blocks when there are too many or their summaries are too large.

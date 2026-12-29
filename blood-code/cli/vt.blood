@@ -1028,7 +1028,7 @@ pub struct ContextBreakdown {
 
 /// D: 按消息角色/摘要前缀拆分当前上下文 token 估算。
 /// - system: messages[0] 当 role == "system" 的那条；
-/// - summary: `[conversation summary]` 开头的消息（压缩升级 A 的摘要顶替消息）；
+/// - summary: `[conversation summary]` 开头的消息（含带 id/seq 头的块消息与旧摘要）；
 /// - tool_results: role == "tool" 的消息；
 /// - recent: 其余（最近原文：user 尾巴 + assistant）。
 /// images 只统计附件估算，和四类之和相等（不重复计）。
@@ -1042,7 +1042,7 @@ pub fn context_breakdown(messages: [gateway.ChatMessage]) -> ContextBreakdown {
         b.images += img_tok
         if i == 0 && m.role == "system" {
             b.system += tok
-        } else if m.role == "user" && m.content.starts_with("[conversation summary]\n") {
+        } else if m.role == "user" && m.content.starts_with("[conversation summary]") {
             b.summary += tok
             b.summaries_n += 1
         } else if m.role == "tool" {
@@ -1092,6 +1092,10 @@ pub fn dispatch_slash(s: Slash, mut t: Turn, mut messages: Vec<gateway.ChatMessa
                 for line in context_lines(messages.view_of(), budget, window).view_of() {
                     out.line(line)
                 }
+                return out
+            }
+            if s.name == "expand" {
+                expand_command(s.payload, mut t, mut messages, mut out)?
                 return out
             }
             if s.name == "status" {
