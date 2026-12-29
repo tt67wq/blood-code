@@ -99,3 +99,28 @@ test "fork: a compacted prefix can leave an assistant answer as the first retain
         assert unmatched is .None
     }
 }
+
+test "fork: a pinned question is context, not a completed turn in a compacted copy" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sim.SimClockStore(), std.sim.SimClock } {
+        for mode in ["answer", "user"] {
+            let dir = "/logs/${mode}"
+            std.sys.Fs.make_dir_all(dir)?
+            let log = Log.create(dir, mode, "/ws")?
+            log.append_user(1, "pinned")?
+            log.append_checkpoint(2, "covered turns")?
+            log.append_title("continued")?
+            if mode == "user" { log.append_user(4, "latest")? }
+            log.append_assistant_tools(4, "[{\"id\":\"t\"}]")?
+            let pending: Option<u64> = try fork_session("/logs", mode, "pending", 4)
+            assert pending is .None
+            log.append_tool_result(4, "t", "result")?
+            log.append_assistant(4, "answer")?
+            let pinned: Option<u64> = try fork_session("/logs", mode, "pinned", 1)
+            assert pinned is .None
+            assert fork_session("/logs", mode, "${mode}-fork", 4)? == 4
+            let rows = replay("/logs/${mode}-fork/log.jsonl")?
+            assert rows[1].text == "pinned" && rows[2].covers_through_seq == 2
+            assert rows[rows.len() - 1].text == "answer"
+        }
+    }
+}

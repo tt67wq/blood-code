@@ -5,7 +5,7 @@ namespace session
 fn fork_end(frames: [Frame], turn: u64) -> (u64, u64) fails { CopyError, BadLine, std.json.Bad } {
     // A compacted copy may start with the answer to a summarized user message.
     // Only the first retained turn can start this way. Tool IDs still have to pair.
-    let summarized = frames.len() > 1 && frames[1].item_type == "context_checkpoint" && frames[1].covers_through_seq == 0
+    let summarized = false
     let active = 0u64
     let last = 0u64
     let pending = std.BTreeSet.new<str>()
@@ -15,6 +15,14 @@ fn fork_end(frames: [Frame], turn: u64) -> (u64, u64) fails { CopyError, BadLine
         if f.item_type == "context_checkpoint" {
             if f.summary.trim().is_empty() || f.covers_through_seq >= f.seq || frames[f.covers_through_seq].item_type == "tool_result" {
                 fail BadLine { line: f.seq }
+            }
+            // A slim log starts with a checkpoint or one pinned user followed
+            // by its checkpoint. The pin has no separate answer to fork.
+            if i == 1 && f.covers_through_seq == 0 {
+                summarized = true
+            } else if i == 2 && frames[1].item_type == "user" && f.covers_through_seq == frames[1].seq {
+                active = 0
+                summarized = true
             }
             continue
         }
