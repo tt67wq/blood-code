@@ -1,0 +1,242 @@
+namespace cli
+
+fn release_guidance_io(move requests: std.sync.Sink<str>, move replies: std.sync.Channel<str>) {
+    requests.release()
+    replies.release()
+}
+
+// 只用 SimNetStore 的虚拟连接。HttpStream 发完请求、等待可读时同步投递下一条 SSE，
+// 无真实 socket、后台服务、墙钟超时或调度竞态。
+layer GuidancePoll(listener: i32, move requests: std.sync.Sink<str>, move replies: std.sync.Channel<str>): std.sys.Poll needs { std.sim.NetCtrl, std.sim.ClockCtrl } {
+    defer release_guidance_io(move requests, move replies)
+    fn open() -> std.sys.Poller fails { std.sys.IoError } { std.sys.test_poller() }
+    fn register(mut _p: std.sys.Poller, _fd: i32, _token: std.sys.Token, _interest: std.sys.Interest) fails { std.sys.IoError } {}
+    fn modify(mut _p: std.sys.Poller, _fd: i32, _token: std.sys.Token, _interest: std.sys.Interest) fails { std.sys.IoError } {}
+    fn deregister(mut _p: std.sys.Poller, _fd: i32) fails { std.sys.IoError } {}
+    fn close(mut _p: std.sys.Poller) fails { std.sys.IoError } {}
+    fn wait(mut _p: std.sys.Poller, mut _out: Vec<std.sys.PollEvent>, _timeout: Option<u64>) -> u64 fails { std.sys.IoError } {
+        let .Ok(response) = replies.try_recv() else { fail std.sys.io_of(std.os.EIO, "unexpected request") }
+        let now = std.sim.ClockCtrl.now_ns()
+        let fd = std.sim.NetCtrl.accept(listener, true, now, false)?
+        defer std.sim.NetCtrl.close(fd, now) ?? ()
+        let bytes = std.sim.NetCtrl.recv_chunk(fd, 65536, now, std.sim.NetDecision {})?
+        match requests.try_send(std.bytes.to_str(bytes.view_of()) ?? "") { .Ok(_) => (), .Err(_) => () }
+        let _ = std.sim.NetCtrl.send_chunk(fd, std.bytes.of_str(response), now, std.sim.NetDecision {})?
+        std.sim.NetCtrl.shutdown_write(fd, now, 0)?
+        return 1
+    }
+}
+
+test "turn input: second request includes guidance after both results and matches replay" {
+    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), http.TlsNone, http.LiteralLookup, std.tasks.PoolTasks, lua.LuaC, std.Unsafe, std.mem.Arena, std.sys.ProcSys, std.os.Libc } {
+        let listener = std.sim.NetCtrl.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        defer std.sim.NetCtrl.close(listener, 0) ?? ()
+        let settings = settings_for(std.sim.NetCtrl.local_port(listener)?)
+        let t = turn_with_log("/test", "test")?
+        let messages = base_messages()
+        let requests = std.sync.Channel.unbounded<str>()
+        defer requests.release()
+        let replies = std.sync.Channel.unbounded<str>()
+        let args = "{\"script\":\"text('ok')\"}"
+        let second = tool_chunk("call-b", args).replace("\"index\":0", "\"index\":1")
+        match replies.try_send(sse_reply([tool_chunk("call-a", args), second, finish_chunk()], true)) { .Ok(_) => (), .Err(_) => assert false }
+        match replies.try_send(sse_reply([delta_chunk("完成")], true)) { .Ok(_) => (), .Err(_) => assert false }
+        let draft = vt.Editor.new(80, vt.Theme.plain())
+        let queue = std.sync.Mutex.new(TurnInput {})
+        defer drop_turn_input(move queue)
+        provide { GuidancePoll(listener, requests.sink(), move replies) } {
+            let out = run_turn(settings, mut t, mut messages, 128_000, .None, { ev => match ev {
+                .ToolStart { id, .. } if id == "call-a" => { let _ = busy_feed(mut draft, "指导一\n补充\r", 1, .Some(queue)) },
+                .ToolDone { id, .. } if id == "call-b" => { let _ = busy_feed(mut draft, "指导二\r", 2, .Some(queue)) },
+                .Delta { .. } => { let _ = busy_feed(mut draft, "还没发\r半句", 3, .Some(queue)) },
+                _ => (),
+            } }, .Some(queue))?
+            assert out.done && out.final_text == "完成"
+        }
+        let input = queue.with { mut q => q.clone() }
+        assert input.applied == 2
+        let idle = vt.Editor.new(80, vt.Theme.plain())
+        let done = BusyKeys { raw: true, quit_pending: false, ahead: std.bytes.Bytes.new(), draft: .Some(draft), input }
+        done.restore(mut idle)
+        assert vt.Editor.text(idle) == "还没发\n半句"
+        assert vt.Editor.take_edits(mut idle).is_empty()
+        assert idle.line.history.len() == 2
+        let wire = Vec.new<str>()
+        let _ = requests.drain(mut wire)
+        assert wire.len() == 2
+        assert !wire[0].contains("指导一")
+        assert wire[1].contains("指导一") && !wire[1].contains("还没发")
+        assert messages.len() == 8
+        assert messages[3].tool_call_id == "call-a" && messages[4].tool_call_id == "call-b"
+        assert messages[5].role == "user" && messages[5].content == "指导一\n补充"
+        assert messages[6].role == "user" && messages[6].content == "指导二"
+        let body = gateway.request_body_tools_effort(settings.model, messages.view_of()[0..7], TOOL_DESCRIPTION, settings.effort)?
+        assert wire[1].ends_with(body)
+        let frames = session.replay("/test/log.jsonl")?
+        assert frames.len() == 8
+        let replay = history_from(t.dir, frames.view_of())
+        assert replay.len() == 7
+        for i in 1..frames.len() {
+            assert frames[i].turn == 1 && frames[i].seq == i + 1
+            assert replay[i - 1].role == messages[i].role
+            assert replay[i - 1].content == messages[i].content
+            assert replay[i - 1].tool_call_id == messages[i].tool_call_id
+        }
+    }
+}
+
+fn drop_turn_input(move queue: std.sync.Mutex<TurnInput>) {
+    let _ = std.sync.Mutex.into_inner(move queue)
+}
+
+test "turn input: cancellation before drain leaves every item pending" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sim.SimClockStore(), std.sim.SimClock, std.tasks.PoolTasks } {
+        let t = turn_with_log("/cancel", "cancel")?
+        let queue = std.sync.Mutex.new(TurnInput { items: ["未消费"] })
+        defer drop_turn_input(move queue)
+        let messages = base_messages()
+        let cancel = std.tasks.CancelSource.new()
+        defer cancel.close()
+        cancel.cancel()
+        assert !drain_turn_input(queue, mut t, mut messages, .Some(cancel.token()))?
+        assert queue.with({ mut q => q.applied }) == 0
+        assert messages.len() == 2 && session.replay("${t.dir}/log.jsonl")?.len() == 2
+    }
+}
+
+test "turn input: failed user frame leaves its text pending and out of messages" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sim.SimClockStore(), std.sim.SimClock, std.tasks.PoolTasks } {
+        let t = turn_with_log("/fail", "fail")?
+        let queue = std.sync.Mutex.new(TurnInput { items: ["一", "二"] })
+        defer drop_turn_input(move queue)
+        let messages = base_messages()
+        std.sys.Fs.remove_tree("/fail")?
+        let failed = try {
+            let _ = drain_turn_input(queue, mut t, mut messages, .None)?
+            false
+        } catch { std.sys.IoError { .. } => true }
+        assert failed && messages.len() == 2
+        assert queue.with({ mut q => q.applied }) == 0
+    }
+}
+
+test "turn input: cap or cancellation after a tool never starts a second request or consumes queued input" {
+    for interrupt in [false, true] {
+        provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), http.TlsNone, http.LiteralLookup, std.tasks.PoolTasks, lua.LuaC, std.Unsafe, std.mem.Arena, std.sys.ProcSys, std.os.Libc } {
+            if !interrupt { std.sim.EnvCtrl.set("BLOOD_CODE_MAX_ROUNDS", "1") }
+            let listener = std.sim.NetCtrl.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+            defer std.sim.NetCtrl.close(listener, 0) ?? ()
+            let settings = settings_for(std.sim.NetCtrl.local_port(listener)?)
+            let t = turn_with_log("/stop", "stop")?
+            let messages = base_messages()
+            let requests = std.sync.Channel.unbounded<str>()
+            defer requests.release()
+            let replies = std.sync.Channel.unbounded<str>()
+            let args = "{\"script\":\"text('ok')\"}"
+            match replies.try_send(sse_reply([tool_chunk("call-a", args), finish_chunk()], true)) { .Ok(_) => (), .Err(_) => assert false }
+            let draft = vt.Editor.new(80, vt.Theme.plain())
+            let queue = std.sync.Mutex.new(TurnInput {})
+            defer drop_turn_input(move queue)
+            let cancel = std.tasks.CancelSource.new()
+            defer cancel.close()
+            // 即便泵先于第一条模型请求获调度，也不能把指导塞进首请求。
+            assert !busy_feed(mut draft, "等待\r", 1, .Some(queue))
+            provide { GuidancePoll(listener, requests.sink(), move replies) } {
+                let out = run_turn(settings, mut t, mut messages, 128_000, .Some(cancel.token()), { ev =>
+                    if ev is .ToolDone { .. } {
+                        let keys = if interrupt { "草稿\x03" } else { "草稿" }
+                        if busy_feed(mut draft, keys, 2, .Some(queue)) { cancel.cancel() }
+                    }
+                }, .Some(queue))?
+                assert out.cancelled == interrupt && out.hit_limit != interrupt
+            }
+            let input = queue.with { mut q => q.clone() }
+            assert input.applied == 0
+            let idle = vt.Editor.new(80, vt.Theme.plain())
+            let done = BusyKeys { raw: true, quit_pending: interrupt, ahead: std.bytes.Bytes.new(), draft: .Some(draft), input }
+            done.restore(mut idle)
+            assert vt.Editor.text(idle) == "等待\n草稿"
+            assert vt.Editor.take_edits(mut idle).is_empty()
+            let wire = Vec.new<str>()
+            let _ = requests.drain(mut wire)
+            assert wire.len() == 1 && !wire[0].contains("等待")
+            assert messages.len() == 5 && messages[3].tool_call_id == "call-a"
+            assert session.replay("/stop/log.jsonl")?.len() == 5
+        }
+    }
+}
+
+test "turn input: repeated request boundaries consume each submission just once" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sim.SimClockStore(), std.sim.SimClock, std.tasks.PoolTasks } {
+        let t = turn_with_log("/fifo", "fifo")?
+        let messages = base_messages()
+        let draft = vt.Editor.new(80, vt.Theme.plain())
+        let queue = std.sync.Mutex.new(TurnInput {})
+        defer drop_turn_input(move queue)
+        assert !busy_feed(mut draft, "一\r二\r下", 1, .Some(queue))
+        assert drain_turn_input(queue, mut t, mut messages, .None)?
+        assert drain_turn_input(queue, mut t, mut messages, .None)?
+        assert session.replay("${t.dir}/log.jsonl")?.len() == 4 && messages.len() == 4
+        assert !busy_feed(mut draft, "一条\r", 2, .Some(queue))
+        assert drain_turn_input(queue, mut t, mut messages, .None)?
+        assert session.replay("${t.dir}/log.jsonl")?.len() == 5 && messages.len() == 5
+        assert messages[2].content == "一" && messages[3].content == "二"
+        assert messages[4].content == "下一条"
+    }
+}
+
+test "turn input: guidance arriving during compaction reaches only the next request unless cancelled" {
+    for interrupt in [false, true] {
+        provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), http.TlsNone, http.LiteralLookup, std.tasks.PoolTasks, lua.LuaC, std.Unsafe, std.mem.Arena, std.sys.ProcSys, std.os.Libc } {
+            let listener = std.sim.NetCtrl.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+            defer std.sim.NetCtrl.close(listener, 0) ?? ()
+            let settings = settings_for(std.sim.NetCtrl.local_port(listener)?)
+            let t = turn_with_log("/compact", "compact")?
+            let messages = base_messages()
+            let requests = std.sync.Channel.unbounded<str>()
+            defer requests.release()
+            let replies = std.sync.Channel.unbounded<str>()
+            let args = "{\"script\":\"text(string.rep('x', 600))\"}"
+            for response in [
+                sse_reply([tool_chunk("call", args), finish_chunk()], true),
+                sse_reply([delta_chunk("本轮摘要")], true),
+                sse_reply([delta_chunk("完成")], true),
+            ] {
+                match replies.try_send(response.clone()) { .Ok(_) => (), .Err(_) => assert false }
+            }
+            let draft = vt.Editor.new(80, vt.Theme.plain())
+            let queue = std.sync.Mutex.new(TurnInput {})
+            defer drop_turn_input(move queue)
+            let cancel = std.tasks.CancelSource.new()
+            defer cancel.close()
+            provide { GuidancePoll(listener, requests.sink(), move replies) } {
+                let out = run_turn(settings, mut t, mut messages, 100, .Some(cancel.token()), { ev =>
+                    if ev is .Compacted { .. } {
+                        let _ = busy_feed(mut draft, "压缩期间的指导\r草稿", 1, .Some(queue))
+                        if interrupt { cancel.cancel() }
+                    }
+                }, .Some(queue))?
+                assert out.cancelled == interrupt && !out.hit_limit
+            }
+            let wire = Vec.new<str>()
+            let _ = requests.drain(mut wire)
+            assert wire.len() == (if interrupt { 2u64 } else { 3u64 })
+            assert !wire[0].contains("压缩期间的指导") && !wire[1].contains("压缩期间的指导")
+            let frames = session.replay("/compact/log.jsonl")?
+            assert frames[4].item_type == "context_checkpoint"
+            let input = queue.with { mut q => q.clone() }
+            assert input.items.len() == 1
+            if interrupt {
+                assert input.applied == 0 && frames.len() == 6
+            } else {
+                assert input.applied == 1 && frames.len() == 7
+                assert wire[2].contains("本轮摘要") && wire[2].contains("压缩期间的指导")
+                assert !wire[2].contains("草稿")
+                assert frames[5].item_type == "user" && frames[5].turn == 1
+                assert frames[5].seq > frames[4].covers_through_seq
+                let replay = history_from(t.dir, frames.view_of())
+                assert replay[replay.len() - 2].content == "压缩期间的指导"
+            }
+        }
+    }
+}

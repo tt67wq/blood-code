@@ -62,19 +62,34 @@ fn BusyScan.decode(mut s: BusyScan, now: u64, flush_esc: bool, accept: (terminal
     return quit
 }
 
-/// 普通 raw：Enter 留在草稿，裸 LF 是 Ctrl+J；其余编辑沿用 LineState。
-fn busy_feed(mut ed: vt.Editor, bytes: [u8], now: u64) -> bool {
+/// 一次 read 内先完成解码，再一次性公布所有 Enter。中断与 Enter 同批时，
+/// 当前批只回填，不能被同时发起下一次请求的引擎取走。
+fn busy_feed(mut ed: vt.Editor, bytes: [u8], now: u64, queue: Option<view std.sync.Mutex<TurnInput>> = .None) -> bool {
+    let batch = Vec.new<str>()
     ed.buf.push_bytes(bytes)
     let scan = BusyScan { stream: ed.stream, pending: std.mem.replace(mut ed.buf, std.bytes.Bytes.new()) }
     let quit = scan.decode(now, false, { ev, _raw, pending =>
-        if ev is .Key { .. } {
-            let _ = vt.LineState.feed(mut ed.line, ev, true)
+        if ev is .Key { code, mods, kind } {
+            if queue is .Some(_) && code == terminal.KEY_ENTER && mods == 0 && kind != terminal.KEY_RELEASE {
+                let text = ed.line.input.text()
+                if !text.trim().is_empty() { batch.push(text) }
+                ed.line.input.clear()
+            } else {
+                let _ = vt.LineState.feed(mut ed.line, ev, true)
+            }
         } else if ev is .Paste { span } {
             let _ = ed.line.input.paste(std.bytes.Bytes.view_span(pending, span).to_str() ?? "")
         }
     })
     ed.stream = scan.stream
     ed.buf = scan.pending
+    if quit {
+        prepend_guidance(mut ed, batch.view_of())
+    } else if batch.len() > 0 && queue is .Some(q) {
+        q.with { mut input => {
+            for text in batch.view_of() { input.items.push(text.clone()) }
+        } }
+    }
     return quit
 }
 
@@ -82,4 +97,19 @@ fn BusyScan.drain(mut s: BusyScan, mut ahead: std.bytes.Bytes, idle: bool) -> bo
     return s.decode(std.perf.now_ns(), idle, { _ev, raw, _buf =>
         for b in raw { ahead.push_byte(if b == 13 { 10 } else { b }) }
     })
+}
+
+/// 将排队原文按顺序接在未提交草稿前。只改输入框，不派发命令、不合成按键。
+fn prepend_guidance(mut ed: vt.Editor, pending: [str]) {
+    if pending.len() == 0 { return }
+    let text = ""
+    for item in pending {
+        if !text.is_empty() { text.push("\n") }
+        text.push(item)
+    }
+    if !ed.line.input.is_empty() {
+        text.push("\n")
+        text.push(vt.Editor.text(ed))
+    }
+    ed.line.input.set_text(text)
 }

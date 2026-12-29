@@ -150,7 +150,7 @@ struct CompactOutcome {
 /// 收尾换行 "\n" 属前端职责（stdout 前端在 run_turn 返回后自己打印），事件集不变。
 /// T-14 硬路径：摘要失败后主请求真溢出 → Warning 说明原因 + done=false/hit_limit=false
 /// （round_status=1）收尾，不重试；fails 集不变，前端无需感知新错误形态。
-pub fn run_turn(settings: config.Settings, mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, cancel: Option<std.tasks.CancelToken>, on_event: TurnEvent -> ()) -> TurnOutcome
+pub fn run_turn(settings: config.Settings, mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, cancel: Option<std.tasks.CancelToken>, on_event: TurnEvent -> (), input: Option<view std.sync.Mutex<TurnInput>> = .None) -> TurnOutcome
     needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, lua.LuaC, std.Unsafe, std.mem.Arena, GatewayConsole, std.tasks.Tasks, std.sys.ProcSys, std.os.Libc }
     fails { std.sys.IoError, std.Malformed, http.ClientError }
 {
@@ -207,6 +207,16 @@ pub fn run_turn(settings: config.Settings, mut t: Turn, mut messages: Vec<gatewa
         round = round + 1
         let c = maybe_compact(mut t, mut messages, settings, budget, on_event, false)?
         if c.summary_failed { summary_failed = true }
+        // 只有上一组工具结果配齐、确实要发下一次主请求时才接收指导。
+        // 放在压缩后，压缩期间输入的内容也能进入这次请求。
+        if round > 1 && input is .Some(queue) {
+            if !drain_turn_input(queue, mut t, mut messages, cancel)? {
+                cancelled = true
+                done = true
+                hit_limit = false
+                break
+            }
+        }
         // T-18: effort rides Settings (no new parameter); thinking flows out as
         // display-only events — never appended to messages, never logged.
         let reply: Option<gateway.Reply> = try { .Some(if summary_failed {

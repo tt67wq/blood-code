@@ -93,7 +93,7 @@ Prompt character: `❯`.
 
 During a turn, ESC / Ctrl+C only interrupt that turn and return to the prompt; the process does not exit.
 
-In raw mode you can edit a draft while the model is responding or a tool is running. Enter keeps the draft in the editor until the turn ends. Press Enter at the idle prompt to send it.
+In raw mode you can edit a draft while the model is responding or a tool is running. Press Enter to queue text for the next model request in the current turn. The queue is read after the current tool results are complete. If the turn ends or is interrupted first, unsent entries return to the editor above your draft. They do not start another turn automatically.
 
 ## Slash commands
 
