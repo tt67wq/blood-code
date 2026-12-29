@@ -75,7 +75,7 @@ M0–M5 + T-16..T-87 全部完成（详情见 git log 与 .agents/tasks/）；�
 ### PR 台账（tt67wq/blood-code，2026-12-29）
 
 - 已合入 main（639 测试绿）：#53 HistoryCut、#14 slim（含 #36）、#55+#56 草稿/排队（含 #39）、#43/#51/#57（`reset_through_seq`、切词、`/context --source`）。
-- 建议关（已被 main 取代）：#54（重复 B/T-81）、#52（重复 theme）、#20（重复窄表格）；#54 的 hardlink 防 TOCTOU / compactor 工具 ID 校验可 cherry-pick。
+- 已关（已被 main 取代）：#54（重复 B/T-81）、#52（重复 theme）、#20（重复窄表格）；#54 的 hardlink 防 TOCTOU / compactor 工具 ID 校验留作未来可选加固。
 - 未入 PLAN：#47 read_file 行范围、#48 run_command 诊断尾、#49 stdin 单轮、#50 compact focus。未 push、未关单。
 
 ### 已取消（不再做）
