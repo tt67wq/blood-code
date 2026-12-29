@@ -70,7 +70,8 @@ blood-code --resume <id>            # 续会话进 VT 交互（预填历史）
 blood-code --resume <id> "一句话"    # 续会话单轮（stdout 流式输出）
 blood-code "一句话"                  # 新会话单轮
 blood-code --list                   # 最近 20 条会话列表
-blood-code --effort <level> ...     # 任意模式可加；level 须在模型 reasoning_efforts 映射内
+blood-code --slim <id>              # 将压缩后续聊所需的首问、摘要和尾段复制为新会话，保留原会话
+blood-code --effort <level> ...     # 对话模式可加；level 须在模型 reasoning_efforts 映射内
 ```
 
 会话存储：`~/.blood-code/sessions/v2/<id>/log.jsonl`。

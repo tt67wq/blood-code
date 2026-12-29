@@ -1,0 +1,75 @@
+namespace session
+
+@derive(Copy)
+pub struct SlimStats {
+    /// Retained conversation turns, counting a pinned question only once.
+    pub history_turns: u64,
+    pub before: u64,
+    pub after: u64,
+}
+
+/// Total bytes of the log and its regular image files. Never follow links.
+fn session_bytes(dir: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError, CopyError } {
+    let n = std.sys.Fs.stat("${dir}/log.jsonl")?.len
+    let images = "${dir}/images"
+    if std.sys.Fs.exists(images)? {
+        if !(std.sys.Fs.lstat(images)?.kind is .Dir) { fail CopyError { why: "invalid images directory" } }
+        for entry in std.sys.Fs.list(images)? {
+            if entry.kind is .File { n += std.sys.Fs.stat("${images}/${entry.name}")?.len }
+        }
+    }
+    return n
+}
+
+/// Copy the pinned question, latest checkpoint and uncovered tail.
+/// A single snapshot supplies both the verified frames and the original bytes.
+pub fn slim(root: str, id: str, new_id: str) -> SlimStats
+    needs { std.sys.Fs, std.sys.Clock }
+    fails { CopyError, BadLine, std.sys.IoError, std.Malformed, std.json.Bad }
+{
+    let copy = SessionCopy.begin(root, id, new_id)?
+    errdefer { copy.discard() }
+    let cut = history_cut(copy.frames.view_of())
+    let .Some(latest) = cut.checkpoint_at else { fail CopyError { why: "no checkpoint; run /compact first" } }
+    let cp = copy.frames[latest]
+    if cp.summary.trim().is_empty() || cp.covers_through_seq >= cp.seq {
+        fail CopyError { why: "invalid context checkpoint" }
+    }
+    // A missing coverage field differs from an explicit zero when re-slimming.
+    if cp.covers_through_seq == 0 {
+        let raw = copy.lines[copy.rows[latest]]
+        let _ = std.json.Cursor.new(raw).field("data")?.field("covers_through_seq")?.as_u64()?
+    }
+    let before = session_bytes(copy.source)?
+    // Cover the copied question at its new seq. With no pinned question
+    // zero leaves every tail user after the summary, including on re-slim.
+    let covers = 0u64
+    let turns = 0u64
+    let kept_turn = 0u64
+    if cut.first_user_at is .Some(first) {
+        copy.append(first)?
+        covers = copy.log.seq_now()
+        kept_turn = copy.frames[first].turn
+        if kept_turn > 0 { turns = 1 }
+    }
+    let last_turn = 0u64
+    for i in 1..copy.frames.len() {
+        let f = copy.frames[i]
+        if f.turn > last_turn { last_turn = f.turn }
+        if cut.in_tail(f) && f.turn > kept_turn {
+            turns += 1
+            kept_turn = f.turn
+        }
+    }
+    // A discarded checkpoint can itself be the sole record of the last turn.
+    let carry = if last_turn > kept_turn { last_turn } else { 0 }
+    copy.log.append_checkpoint(covers, cp.summary, CheckpointScope { turn: carry })?
+    // A /rename before the cut still names the resumed session.
+    let title = last_title_at(copy.frames.view_of())
+    for i in 1..copy.frames.len() {
+        if i == title || cut.in_tail(copy.frames[i]) { copy.append(i)? }
+    }
+    let after = session_bytes(copy.log.dir)?
+    copy.publish()?
+    return SlimStats { history_turns: turns, before: before, after: after }
+}
