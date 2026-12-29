@@ -513,3 +513,59 @@ test "t87 block_message: header includes id and covered seq range" {
     assert m.role == "user"
     assert m.content == "[conversation summary] b4 seq 5..9\nsum"
 }
+
+
+test "t90 parse_args accepts --model in ask/resume/vt and with --effort" {
+    let a = cli.parse_args(["--model", "B", "hello"])?
+    assert a.mode == "ask" && a.message == "hello" && a.model == "B"
+    let r = cli.parse_args(["--resume", "abc", "--model", "B", "hi"])?
+    assert r.mode == "resume" && r.id == "abc" && r.message == "hi" && r.model == "B"
+    let x = cli.parse_args(["--model", "B", "--effort", "high", "hello"])?
+    assert x.mode == "ask" && x.message == "hello" && x.model == "B" && x.effort == "high"
+    let y = cli.parse_args(["--effort", "high", "--model", "B", "hello"])?
+    assert y.mode == "ask" && y.message == "hello" && y.model == "B" && y.effort == "high"
+    let v = cli.parse_args(["--model", "B"])?
+    assert v.mode == "vt" && v.model == "B"
+}
+
+test "t90 parse_args rejects duplicate, dangling, empty --model and slim combo" {
+    let dup = try { let _ = cli.parse_args(["--model", "B", "--model", "C", "hi"])?
+        ""
+    } catch { cli.BadArgs { why } => why }
+    assert dup == "--model given more than once"
+    let dangling = try { let _ = cli.parse_args(["--model"])?
+        ""
+    } catch { cli.BadArgs { why } => why }
+    assert dangling == "--model needs <name>"
+    let empty_arg = try { let _ = cli.parse_args(["--model", "", "hi"])?
+        ""
+    } catch { cli.BadArgs { why } => why }
+    assert empty_arg == "--model needs <name>"
+    let slim = try { let _ = cli.parse_args(["--model", "B", "--slim", "abc"])?
+        false
+    } catch { cli.BadArgs { .. } => true }
+    assert slim
+}
+
+test "t90 check_model validates names against the known list" {
+    assert cli.check_model("B", "magpie", ["A", "B"])? == "B"
+    let why = try { let _ = cli.check_model("X", "magpie", ["A", "B"])?
+        ""
+    } catch { cli.BadArgs { why } => why }
+    assert why == "--model X: unknown model for provider magpie"
+}
+
+test "t90 prepare_turn applies --model override through config.load" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sim.SimClockStore(), std.sim.SimClock, std.sim.SimEnvStore(), std.sim.SimSysEnv } {
+        std.sim.Env.set_var("HOME", "/home")
+        std.sim.Env.set_var("PWD", "/work/dir")
+        std.sim.Env.push_arg("--model")
+        std.sim.Env.push_arg("B")
+        std.sys.Fs.make_dir_all("/home/.blood-code")?
+        std.sys.write_text("/home/.blood-code/settings.json",
+            "{\"provider\":\"magpie\",\"providers\":{\"magpie\":{\"base_url\":\"http://x/v1\",\"model_metadata\":{\"A\":{\"context_window\":100},\"B\":{\"context_window\":200}}}},\"models\":{\"magpie\":\"A\"}}")?
+        let t = cli.prepare_turn(["hi"])?
+        assert t.settings.model == "B"
+        assert t.settings.context_window == 200
+    }
+}

@@ -267,11 +267,16 @@ fn dispatch(args: [str]) -> u8
     fails { NoMessage, BadArgs, config.MissingSettings, config.BadSettings, std.sys.IoError, std.Malformed, std.json.Bad, http.ClientError, session.BadLine }
 {
     let a = parse_args(args)?
-    if !a.effort.is_empty() {
-        // level 经 settings 映射校验：没有映射/映射外 level → BadArgs exit 2。
-        // 各模式随后自己 config.load（effort 经 Settings 带入，签名零改动）。
+    if !a.effort.is_empty() || !a.model.is_empty() {
+        // model/level 经 settings 校验：未知 model / 映射外 level → BadArgs exit 2。
+        // 各模式随后自己 config.load（覆盖后的 Settings 带入，签名零改动）。
         let settings = config.load()?
-        let _ = check_effort(a.effort, settings.efforts)?
+        if !a.model.is_empty() {
+            let _ = check_model(a.model, settings.provider, settings.known_models.view_of())?
+        }
+        if !a.effort.is_empty() {
+            let _ = check_effort(a.effort, settings.efforts)?
+        }
     }
     if a.mode == "vt" {
         return vt_session(a.id)?
@@ -290,7 +295,7 @@ pub fn main() -> u8 {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.os.Libc, std.os.ExitCleanup, std.tasks.PoolTasks, std.sys.ProcSys } {
         try { dispatch(std.os.args())? } catch {
             NoMessage {} => {
-                std.sys.Stdio.eprintln("usage: blood-code [\"一句话\" | --resume <id> [\"一句话\"] | --list | --slim <id>] [--effort <level>] (interactive needs a terminal)")
+                std.sys.Stdio.eprintln("usage: blood-code [\"一句话\" | --resume <id> [\"一句话\"] | --list | --slim <id>] [--model <name>] [--effort <level>] (interactive needs a terminal)")
                 2
             },
             BadArgs { why } => {
