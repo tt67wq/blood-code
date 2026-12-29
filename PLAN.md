@@ -85,21 +85,20 @@ M0–M5 + T-16..T-65 全部完成（详情见 git log 与 .agents/tasks/）；�
 
 ### 未完成（按性价比排序，2026-12-29 重排）
 
-1. C 摘要块化 + 多代折叠（M+，D 的前置；无 PR）
+1. C 多代折叠（M，块化已落 T-83；下一步 T-85）
 2. D 剩余 /expand + 块头 id/seq（M，依赖 C）
 
-#### 1. C：摘要块化 + 多代折叠（M+）
+#### 1. C 多代折叠（M）
 
-- [ ] C（P0）摘要块化 + 多代折叠：session checkpoint 扩成摘要块列表（或新增块帧；保留 `covered_seq` 语义，兼容旧会话；`session/main.blood:114`、`cli/engine.blood:380-430`）；每次只折叠新增区间，旧块不重写；system+旧块构成稳定前缀（prompt cache 更友好）；块过多/过大时把最旧几块折成高层块。
-  前置已有：`session/history.blood` 的 `HistoryCut`/`CheckpointScope`（PR #53）、`session/blob.blood` 外置（T-81）、`--slim`（#14）可参考。
+- [ ] 块数 > 4 或块 summary 总字节 > 4096 时，把最旧几块折成一个 `level+1` 的高层块（`session.fold_plan` 返回要折的块数；`fold_apply(blocks, k, summary)` 用 gateway 折出的新 summary 替换最旧 k 块；`compactor.fold_prompt` 只喂旧块 summary，保留关键事实/路径/决策）；折后 `blocks = [folded] + blocks[k..]`；失败（gateway 错/空）→ Warning `summary block fold failed; keeping existing summary blocks` 且保留原块不丢内容。前置：`session.SummaryBlock{from_seq,to_seq,level,summary}`、`latest_blocks`、`append_checkpoint(..., blocks)`、`compact_messages_blocks`（T-83，`6784804`）。
 
 #### 2. D 剩余：/expand + 块头 id/seq（M，依赖 C）
 
-- [~] D（P1）可恢复 + 可观测：块头带 `id + 覆盖 seq 区间`；`/expand <块id|关键词>` 从 `~/.blood-code/sessions/v2/<id>/log.jsonl` 取原始帧、按 token 上限截断后重注入（单次上限 + 块数上限防膨胀）；`/context`（分项）与 `/context --source [词]`（原文片段）已落；**`/expand` 与块头 id/seq 仍待做（依赖 C）**。
+- [~] D（P1）可恢复 + 可观测：块头带 `id + 覆盖 seq 区间`（块已有 from_seq/to_seq/level；T-85 后存在 level>=1 高层块）；`/expand <块id|关键词>` 从 `~/.blood-code/sessions/v2/<id>/log.jsonl` 取原始帧、按 token 上限截断后重注入（单次上限 + 块数上限防膨胀）；`/context`（分项）与 `/context --source [词]`（原文片段）已落；**`/expand` 与块头 id/seq 仍待做（依赖 C）**。
 
 ### PR 台账（tt67wq/blood-code，2026-12-29）
 
-- **已合入 main**（609 测试绿）：#53 HistoryCut 前置 → `a785c5c`；#14 `--slim` → `c8cd847`（含 #36）；#55+#56 草稿/排队 → `1116b71` + `710c587`（含 #39）；#43+#51+#57 → `538468a`/`3678ed8`/`a2ee10b`（`reset_through_seq`、切词、`/context --source`）。
+- **已合入 main**（617 测试绿）：#53 HistoryCut 前置 → `a785c5c`；#14 `--slim` → `c8cd847`（含 #36）；#55+#56 草稿/排队 → `1116b71` + `710c587`（含 #39）；#43+#51+#57 → `538468a`/`3678ed8`/`a2ee10b`（`reset_through_seq`、切词、`/context --source`）。
 - **建议关（已被 main 取代）**：#54（同 B/T-81，仅 hardlink 防 TOCTOU / compactor 工具 ID 校验可 cherry-pick）、#52（theme，已被 T-73/T-75/77/79 超出）、#20（窄表格，已被 T-69/T-71 做全）。
 - **不在 PLAN**：#47 read_file 行范围、#48 run_command 诊断尾、#49 stdin 单轮、#50 compact focus。
 - 未 push、未关单。
@@ -111,6 +110,7 @@ M0–M5 + T-16..T-65 全部完成（详情见 git log 与 .agents/tasks/）；�
 MITM 代理与 20+ 客户端适配、SQLite/MySQL 会话仓储、四个顶层工具（破坏 codemode 唯一工具）、模型主动 nudge 压缩（先不做）、多代 LSM 全量实现（先块化后按需高层折叠）；MIT 代码若照抄需评估署名条款。
 
 ### 已完成（留档，不再逐条展开）
+- [x] C-1 摘要块化（T-83，merge `6784804`，617 测试绿）：checkpoint 带 `blocks`（`SummaryBlock from/to/level/summary`，旧单 summary 迁移 1 块）；每次压缩只折新增区间（`summarize_from` 跳过旧块），新块追加、旧块不重写（稳定前缀）；`history_in`/`context_source`/`slim` 多块兼容。
 - [x] `/context --source` 摘要原文查询 + 依赖（PR #43/#51/#57 → `a2ee10b`，609 测试绿）：`cli/context_source.blood`；`reset_through_seq` 边界（#43）；`slash_word_end` 切词（#51）。
 - [x] session slim（PR #14 → `c8cd847`，596 测试绿）：`session/copy.blood` SessionCopy + `session/slim.blood` + `--slim <id>`（输出 copied/history_turns/size_bytes/resume）。
 - [x] 输入排队/回合中草稿可编辑（PR #55 → `1116b71` + #56 → `710c587`，含 #39；583 测试绿）：`cli/busy_input.blood`/`busy_view.blood`/`turn_input.blood`；Enter 排队，下一模型请求前 drain。
