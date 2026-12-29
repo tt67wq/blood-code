@@ -4406,6 +4406,67 @@ test "t92 copy: dispatch write failure prints Failed to write without crashing" 
         }
     }
 }
+// ---- #15: 剪贴板粘贴避开会话已有附件（不覆盖 images/N.png） ----
+
+test "#15 clipboard: clipboard_image_slot skips existing images on disk" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("t15slot")?
+        defer td.close()?
+        // 空目录（连 images/ 都没有）→ 1
+        let d0 = td.join("empty")?
+        std.sys.Fs.make_dir_all(d0)?
+        assert clipboard_image_slot(d0, 0u64) == 1u64
+        // 预置 images/1.png → 2
+        let d1 = td.join("one")?
+        std.sys.Fs.make_dir_all("${d1}/images")?
+        std.sys.Fs.write("${d1}/images/1.png", [137, 80, 78, 71])?
+        assert clipboard_image_slot(d1, 0u64) == 2u64
+        // 预置 1、2、3 → 4
+        let d3 = td.join("three")?
+        std.sys.Fs.make_dir_all("${d3}/images")?
+        std.sys.Fs.write("${d3}/images/1.png", [137, 80, 78, 71])?
+        std.sys.Fs.write("${d3}/images/2.png", [137, 80, 78, 71])?
+        std.sys.Fs.write("${d3}/images/3.png", [137, 80, 78, 71])?
+        assert clipboard_image_slot(d3, 0u64) == 4u64
+        // 只预置 images/2.png → 1（填洞）
+        let dh = td.join("hole")?
+        std.sys.Fs.make_dir_all("${dh}/images")?
+        std.sys.Fs.write("${dh}/images/2.png", [137, 80, 78, 71])?
+        assert clipboard_image_slot(dh, 0u64) == 1u64
+        // 预置 1、2 且 pending_len = 2 → 3
+        let dp = td.join("pending")?
+        std.sys.Fs.make_dir_all("${dp}/images")?
+        std.sys.Fs.write("${dp}/images/1.png", [137, 80, 78, 71])?
+        std.sys.Fs.write("${dp}/images/2.png", [137, 80, 78, 71])?
+        assert clipboard_image_slot(dp, 2u64) == 3u64
+    }
+}
+
+test "#15 clipboard: failed paste leaves existing images/1.png untouched" {
+    provide { std.sys.Host } {
+        provide { std.sys.Process.Test } {
+            let td = std.r#test.TempDir.with_prefix("t15keep")?
+            defer td.close()?
+            let dir = td.join("a1")?
+            let t = slash_turn_for(dir, "sid-clip-15", "fake-model")?
+            std.sys.Fs.make_dir_all("${dir}/images")?
+            std.sys.Fs.write("${dir}/images/1.png", [79, 76, 68, 49])?
+            let before = std.sys.Fs.read("${dir}/images/1.png")?
+            let ctx = VtContext {}
+            let line = attach_clipboard_image(mut t, mut ctx)
+            assert line == "no image in clipboard"
+            assert ctx.pending_images.len() == 0
+            let after = std.sys.Fs.read("${dir}/images/1.png")?
+            assert after.len() == before.len()
+            let i: u64 = 0
+            while i < before.len() {
+                assert after[i] == before[i]
+                i += 1u64
+            }
+            assert after.len() == 4 && after[0] == 79u8 && after[3] == 49u8
+        }
+    }
+}
 // ---- T-106: in-session /resume redraws the recent conversation ----
 
 fn t106_make_turns(home: str, id: str, ws: str, turns: u64) -> str needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
