@@ -490,10 +490,9 @@ pub fn paste_clipboard_image(dir: str, n: u64) -> Option<str> needs { std.sys.Fs
     return .Some(rel)
 }
 
-/// #15: 剪贴板粘贴的落盘槽位（red stub：等价旧行为 pending_len + 1）。
+/// #15: 剪贴板粘贴的落盘槽位：跳过 pending 之后盘上已有的 images/<n>.png。
 fn clipboard_image_slot(dir: str, pending_len: u64) -> u64 needs { std.sys.Fs } {
-    let _ = dir
-    return pending_len + 1u64
+    return next_image_slot(dir, pending_len + 1u64)
 }
 
 /// T-43: 取图并挂到 ctx.pending_images（/paste 与 Cmd+V 共用），返回提示行。
