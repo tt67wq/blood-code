@@ -94,6 +94,8 @@ M0–M5 + T-16..T-65 全部完成（详情见 git log 与 .agents/tasks/）；�
 
 #### 1. 终端宽表格排版（S，低风险）
 
+✅ 已落：T-69/T-71（merge `e72b4a7`，pass `sha=e6dc299`；508 测试绿）——显式 `Line.table` + 超宽仍折 + 窄屏 header-only/key:value fallback；`fit_widths` 水填平 + 最小列宽 4。
+
 - [ ] 终端宽表格排版挤成一列（VT 外观/输出排版，待排期）：用户贴图：blood-code 的 VT 输出里 Markdown 表格未按可用宽度排，单元格被折成一字一行（`C|完|成|后|紧|跟|着|做|。|` 竖排）、列间只剩 `|`，宽表撑出右缘。根因候选：`vt.wrap_margined`/`wrap_user`（vt/main.blood:838/960）对含 `|` 的行等宽硬折行、逐字节断，未避让表格行；或 `vt/markdown.blood` 表格分支未按终端列数算列宽。修复方向：表格行按列切（按 `|` 分组、按 CJK 宽度预算列宽，超宽列在单元格内折行而非整行硬断），窄终端退化为「键: 值」列表；补中文宽表渲染测试 + pyte PTY 复核（不撑破右缘、单元格不单字成行）；落点 vt 折行 + markdown 表格分支，先定位是折行还是渲染。
 
 #### 2. B：大工具结果外置 + CAS blob（M+）
