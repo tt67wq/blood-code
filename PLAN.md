@@ -63,8 +63,8 @@ blood-code/
 
 ## 7. 里程碑台账
 
-M0–M5 + T-16..T-65 全部完成（详情见 git log 与 .agents/tasks/）；当前全量 609 测试绿，blood 0.0.26。
-已完成项见第 8 节末尾留档。
+M0–M5 + T-16..T-87 全部完成（详情见 git log 与 .agents/tasks/）；当前 639 测试绿，blood 0.0.26。
+**PLAN 无未完成项**（2026-12-29）。已完成项见 §8 留档。
 
 ## 8. 速查与活页
 
@@ -83,16 +83,11 @@ M0–M5 + T-16..T-65 全部完成（详情见 git log 与 .agents/tasks/）；�
 - codemode 预算头是 Lua `-- @options:`；macOS 无 timeout 命令（python subprocess 包超时）
 - `rex window ls --json` 字段是 `label`；skill 发现只认 4 根（.claude/.agents skills）
 
-### 未完成
-
-（无）PLAN 剩余项已全部完成（2026-12-29，639 测试绿）。
-
 ### PR 台账（tt67wq/blood-code，2026-12-29）
 
-- **已合入 main**（639 测试绿）：#53 HistoryCut 前置 → `a785c5c`；#14 `--slim` → `c8cd847`（含 #36）；#55+#56 草稿/排队 → `1116b71` + `710c587`（含 #39）；#43+#51+#57 → `538468a`/`3678ed8`/`a2ee10b`。
-- **建议关（已被 main 取代）**：#54（同 B/T-81，仅 hardlink 防 TOCTOU / compactor 工具 ID 校验可 cherry-pick）、#52（theme，已被 T-73/T-75/77/79 超出）、#20（窄表格，已被 T-69/T-71 做全）。
-- **不在 PLAN**：#47 read_file 行范围、#48 run_command 诊断尾、#49 stdin 单轮、#50 compact focus。
-- 未 push、未关单。
+- 已合入 main（639 测试绿）：#53 HistoryCut、#14 slim（含 #36）、#55+#56 草稿/排队（含 #39）、#43/#51/#57（`reset_through_seq`、切词、`/context --source`）。
+- 建议关（已被 main 取代）：#54（重复 B/T-81）、#52（重复 theme）、#20（重复窄表格）；#54 的 hardlink 防 TOCTOU / compactor 工具 ID 校验可 cherry-pick。
+- 未入 PLAN：#47 read_file 行范围、#48 run_command 诊断尾、#49 stdin 单轮、#50 compact focus。未 push、未关单。
 
 ### 已取消（不再做）
 双版本同任务集对照 → 转正；超长 JSONL 治理（zstd 归档）。
@@ -100,17 +95,13 @@ M0–M5 + T-16..T-65 全部完成（详情见 git log 与 .agents/tasks/）；�
 ### 不搬（记录）
 MITM 代理与 20+ 客户端适配、SQLite/MySQL 会话仓储、四个顶层工具（破坏 codemode 唯一工具）、模型主动 nudge 压缩（先不做）、多代 LSM 全量实现（先块化后按需高层折叠）；MIT 代码若照抄需评估署名条款。
 
-### 已完成（留档，不再逐条展开）
-- [x] D `/expand` + 块头 id/seq（T-87，merge `e6d10f1`，639 测试绿）：`SummaryBlock.id`（旧日志补 1..n，折叠块 id=max+1）；块消息头 `[conversation summary] b{id} seq {from}..{to}`（`block_message`，history/compact/context-source 统一）；`/expand <bN|#N|N|关键词>` 从 log 取 covered 原始帧（单次 6000B UTF-8 截断、关键词最近 4 帧、每会话 3 次上限），落 user 帧并重注入 messages；slash help/补全/classify 接线。
-- [x] C-2 多代折叠（T-85，merge `e2526ad`，624 测试绿）：`session.fold_plan/fold_apply`（>4 块或 summary 总字节 >4096 → 折最旧 k 块成 level+1 高层块）、`compactor.fold_prompt`、`engine maybe_compact` gateway 折叠（失败/空 → Warning 保留原块）；折后 blocks=[folded]+余块，history/slim/context 一致。注：阈值 4 下每新增 1 块即折一次（第 5 块起每次压缩 2 次 gateway 调用），如需降频再加滞后。
-- [x] C-1 摘要块化（T-83，merge `6784804`，617 测试绿）：checkpoint 带 `blocks`（`SummaryBlock from/to/level/summary`，旧单 summary 迁移 1 块）；每次压缩只折新增区间（`summarize_from` 跳过旧块），新块追加、旧块不重写（稳定前缀）；`history_in`/`context_source`/`slim` 多块兼容。
-- [x] `/context --source` 摘要原文查询 + 依赖（PR #43/#51/#57 → `a2ee10b`，609 测试绿）：`cli/context_source.blood`；`reset_through_seq` 边界（#43）；`slash_word_end` 切词（#51）。
-- [x] session slim（PR #14 → `c8cd847`，596 测试绿）：`session/copy.blood` SessionCopy + `session/slim.blood` + `--slim <id>`（输出 copied/history_turns/size_bytes/resume）。
-- [x] 输入排队/回合中草稿可编辑（PR #55 → `1116b71` + #56 → `710c587`，含 #39；583 测试绿）：`cli/busy_input.blood`/`busy_view.blood`/`turn_input.blood`；Enter 排队，下一模型请求前 drain。
-- [x] B 大工具结果外置 + CAS blob（T-81，merge `e6f3610`，548 测试绿）：`session/blob.blood`（BLAKE3 CAS `~/.blood-code/blobs/<hex64>`、16384 阈值/2048 预览、原子写、去重）；live/resume 同函数外置，日志全文。
-- [x] 终端宽表格排版（T-69/T-71，merge `e72b4a7`）：`Line.table` + 超宽仍折 + 窄屏 key:value fallback；`fit_widths` 水填平 + 最小列宽 4。
-- [x] 行内 code 太黑 + theme 对齐 fx（T-73 → T-75/T-77/T-79，merge `0ba507e`）：内置 = fx_dark/fx_light；`theme: "fx-paper-light"` 读 `~/.fx/themes/*.json`（hex→truecolor/256、sibling、回退）；996n 探测 + probe 前移。
-- [x] A 摘要质量（结构化模板 + 首条 user 保留）
-- [x] D 的 /context（分项占用）
-- [x] glob_files UTF-8 崩溃（seg_match 字节化）
-- [x] T-56..T-61 VT 外观；glob/README/ISSUE 等见 git log
+### 已完成（留档）
+- D `/expand` + 块 id（T-87，merge `e6d10f1`）：`SummaryBlock.id`（旧日志补 1..n，折叠块 max+1）；块消息头 `[conversation summary] b{id} seq {from}..{to}`（`block_message`）；`/expand <bN|#N|N|关键词>` 从 log 取 covered 原始帧（6000B UTF-8 截断、关键词最近 4 帧、每会话 3 次），落 user 帧并重注入 messages；slash help/补全/classify 接线。
+- C 摘要块化 + 多代折叠（T-83 `6784804` / T-85 `e2526ad`）：checkpoint 带 `blocks`（SummaryBlock id/from/to/level/summary；旧单 summary 迁移 1 块）；每次只折新增区间、旧块不重写（稳定前缀）；>4 块或 >4096B 经 gateway 折 level+1 高层块（失败 Warning 保留原块）。
+- `/context --source` 原文查询 + 依赖（PR #43/#51/#57，`a2ee10b`）：`cli/context_source.blood`；`reset_through_seq`（#43）；`slash_word_end` 切词（#51）。
+- session slim（PR #14，`c8cd847`）：`--slim <id>` 用 SessionCopy 复制首问+最新块+尾段成新会话。
+- 回合中草稿/排队指导（PR #55 `1116b71` + #56 `710c587`，含 #39）：`cli/busy_input.blood`/`busy_view.blood`/`turn_input.blood`；Enter 排队，下一模型请求前 drain。
+- B 大工具结果外置 + CAS（T-81，`e6f3610`）：`session/blob.blood` BLAKE3 CAS `~/.blood-code/blobs/<hex64>`；>16384 字节外置（2KB UTF-8 预览+字节数+路径），日志全文、缺 blob 回退原文。
+- 宽表格排版（T-69/T-71，`e72b4a7`）：`Line.table` + `fit_widths` + 窄屏 key:value fallback。
+- theme 对齐 fx（T-73 → T-75/77/79，`0ba507e`）：fx_dark/fx_light 色板；`~/.fx/themes/*.json`（hex/256、sibling、回退）；996n 探测 + probe 前移。
+- A 摘要质量（结构化模板+首条 user 保留）；D 的 `/context`；glob_files UTF-8 崩溃；T-56..T-61 VT 外观（细节 git log）。
