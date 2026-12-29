@@ -11,6 +11,7 @@ enum BusyMode {
 /// 同一批事件只需撤下、重画一次，没凑成行的 Delta 不碰终端。
 struct BusyView {
     mode: BusyMode,
+    queued: u64 = 0,
     spinning: bool,
     frame: u64 = 0,
     block: Option<vt.Rendered> = .None,
@@ -81,11 +82,13 @@ fn busy_block(ed: view vt.Editor, height: u64) -> vt.Rendered {
 }
 
 /// 逐批重绘；上一批没有可见输出时，只有按键或换帧才需要重画。
-fn BusyView.paint(mut s: BusyView, ed: view vt.Editor, elapsed: u64, changed: bool) needs { std.sys.Stdio } {
+fn BusyView.paint(mut s: BusyView, ed: view vt.Editor, elapsed: u64, changed: bool, queued: u64 = 0) needs { std.sys.Stdio } {
     let editing = s.mode is .Editing
     if !s.spinning && !editing { return }
+    let redraw = changed || s.queued != queued
+    s.queued = queued
     let frame = elapsed / 120_000_000
-    if !changed && s.caret_row is .Some(_) && (!s.spinning || s.frame == frame) { return }
+    if !redraw && s.caret_row is .Some(_) && (!s.spinning || s.frame == frame) { return }
     s.frame = frame
     s.clear()
     let out = std.bytes.Bytes.new()
@@ -103,8 +106,12 @@ fn BusyView.paint(mut s: BusyView, ed: view vt.Editor, elapsed: u64, changed: bo
         }
     }
     if editing {
+        if queued > 0 && s.height > row + 1 && ed.line.cols >= 16 {
+            out.push_str("  ${ed.theme.dim}已排队 ${queued} 条${ed.theme.reset}\r\n")
+            row += 1
+        }
         // spinner 换帧或输出新行时，未编辑的长草稿不必重新折行。
-        if changed || s.block is .None { s.block = .Some(busy_block(ed, s.height - row)) }
+        if redraw || s.block is .None { s.block = .Some(busy_block(ed, s.height - row)) }
         if s.block is .Some(block) {
             out.push_bytes(block.seq.view_of())
             row += block.geom.caret_row

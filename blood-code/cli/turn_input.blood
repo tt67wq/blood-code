@@ -1,0 +1,24 @@
+namespace cli
+
+/// 一次回合内的 FIFO。输入泵只追加；引擎只推进已落盘、已进入工作消息的前缀。
+/// 保留前缀供回合结束时更新输入历史，余下部分交还编辑器。
+struct TurnInput {
+    items: Vec<str> = Vec.new(),
+    applied: u64 = 0,
+}
+
+/// 只消费请求边界上已提交的那一批。锁内不写日志，键盘泵仍能处理取消。
+/// 写入失败时当前项和后缀留在队列；已写帧与工作消息一一对应。
+fn drain_turn_input(queue: view std.sync.Mutex<TurnInput>, mut t: Turn, mut messages: Vec<gateway.ChatMessage>, cancel: Option<std.tasks.CancelToken>) -> bool
+    needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError }
+{
+    let batch = queue.with { mut q => q.items.view_of()[q.applied..].to_vec() }
+    for text in move batch {
+        if cancel is .Some(tok) && tok.is_cancelled() { return false }
+        t.log.append_user(t.turn, text)?
+        messages.push(gateway.ChatMessage { role: "user", content: text })
+        queue.with { mut q => { q.applied += 1 } }
+    }
+    if cancel is .Some(tok) && tok.is_cancelled() { return false }
+    return true
+}

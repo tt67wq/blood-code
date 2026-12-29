@@ -151,6 +151,7 @@ pub struct BusyKeys {
     pub quit_pending: bool,
     /// 仅普通 raw 回合携带草稿。cooked fallback 沿用字节缓冲。
     draft: Option<vt.Editor> = .None,
+    input: TurnInput = TurnInput {},
     pub ahead: std.bytes.Bytes,
     /// T-63: 本回合正常完成（非中断/非失败）——建议生成的门槛之一。
     pub completed: bool = false,
@@ -178,6 +179,8 @@ fn BusyKeys.restore(mut keys: BusyKeys, mut ed: vt.Editor) {
         draft.buf.clear()
         draft.stream.reset(.ClearAll)
     }
+    for i in 0..keys.input.applied { ed.line.record_history(keys.input.items[i]) }
+    prepend_guidance(mut draft, keys.input.items.view_of()[keys.input.applied..])
     ed.line.input = draft.line.input
     ed.stream = draft.stream
     ed.buf = draft.buf
@@ -2070,11 +2073,13 @@ fn vt_turn(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, tex
     let stop_src = std.tasks.CancelSource.new()
     // fork 只借只读快照，泵在自己的副本上编辑，join 交还所有权。
     let seed = std.mem.replace(mut busy.draft, .None)
+    let queue = std.sync.Mutex.new(TurnInput {})
     let run = scope {
-        let pump_task = fork { keyboard_pump(events, cancel_src.share(), stop_src.token(), raw, seed.clone(), ctx.theme, read_busy) }
+        let input: Option<view std.sync.Mutex<TurnInput>> = if seed is .Some(_) { .Some(queue) } else { .None }
+        let pump_task = fork { keyboard_pump(events, cancel_src.share(), stop_src.token(), raw, seed.clone(), ctx.theme, read_busy, input) }
         let result: Option<TurnOutcome> = try { .Some(run_turn(settings, mut t, mut messages, budget, .Some(cancel_tok), { ev =>
             match events.try_send(ev_of(ev)) { .Ok(_) => (), .Err(_) => () }
-        })?) } catch {
+        }, input)?) } catch {
             http.ClientError.Request { .. } => .None,
             http.ClientError.Response { .. } => .None,
             std.sys.IoError { .. } => .None,
@@ -2084,6 +2089,8 @@ fn vt_turn(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, tex
         busy = pump_task.join_ok()
         result
     }
+    busy.input = std.sync.Mutex.into_inner(move queue)
+    ctx.user_count += busy.input.applied
     stop_src.close()
     events.release()
     cancel_src.close()
@@ -2107,7 +2114,10 @@ fn vt_turn(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, tex
         },
         .None => {
             emit_lines_raw([vt.Line { text: "warning: turn failed (gateway or session log); partial frames stay on disk\n", err: true }], raw, ctx.theme) ?? ()
-            let _ = messages.try_pop()
+            // 已落盘的指导也是工作消息；不能把最后一条当作失败的原始提问撤销。
+            if busy.input.items.is_empty() || (busy.input.applied == 0 && messages.len() > 0 && messages[messages.len() - 1].role == "user") {
+                let _ = messages.try_pop()
+            }
         },
     }
     // T-46: 回合收尾——中断（Ctrl+C/Ctrl+D/ESC）→ idle；成功 → done；失败 → error
@@ -2251,7 +2261,7 @@ fn read_busy(mut chunk: std.bytes.Bytes) needs { std.os.Libc } {
 
 /// T-24: 回合内唯一的终端读写者。stop 在最后一个事件入队后才发出，
 /// 先观察 stop 再排干事件，确保收尾不丢最后一批行。
-fn keyboard_pump(events: view std.sync.Channel<vt.Ev>, move cancel: std.tasks.CancelSource, stop: std.tasks.CancelToken, raw: bool, move seed: Option<vt.Editor>, th: vt.Theme, read: (mut std.bytes.Bytes) -> ()) -> BusyKeys
+fn keyboard_pump(events: view std.sync.Channel<vt.Ev>, move cancel: std.tasks.CancelSource, stop: std.tasks.CancelToken, raw: bool, move seed: Option<vt.Editor>, th: vt.Theme, read: (mut std.bytes.Bytes) -> (), input: Option<view std.sync.Mutex<TurnInput>> = .None) -> BusyKeys
     needs { std.os.Libc, std.tasks.Tasks, std.sys.Stdio }
 {
     let editing = seed is .Some(_)
@@ -2286,7 +2296,7 @@ fn keyboard_pump(events: view std.sync.Channel<vt.Ev>, move cancel: std.tasks.Ca
                 if editing {
                     let due = if busy_prefix(ed.stream, ed.buf) { 0u64 } else { vt.Editor.wait_ns(ed, 0) }
                     changed = chunk.len() > 0 || (due != 0 && now >= due)
-                    if changed { keys.quit_pending = busy_feed(mut ed, chunk.view_of(), now) }
+                    if changed { keys.quit_pending = busy_feed(mut ed, chunk.view_of(), now, input) }
                 } else {
                     scan.pending.push_bytes(chunk.view_of())
                     if scan.pending.len() > 0 {
@@ -2303,7 +2313,13 @@ fn keyboard_pump(events: view std.sync.Channel<vt.Ev>, move cancel: std.tasks.Ca
         let _ = events.drain(mut batch)
         for ev in batch.view_of() { screen.event(ev, th) }
         if stopping { break }
-        if !keys.quit_pending { screen.paint(ed, now - start, changed) }
+        if !keys.quit_pending {
+            let queued = match input {
+                .Some(q) => q.with({ mut state => state.items.len() - state.applied }),
+                .None => 0u64,
+            }
+            screen.paint(ed, now - start, changed, queued)
+        }
         let _ = try { std.tasks.sleep(std.time.millis(20))? } catch { std.tasks.Cancelled { .. } => break }
     }
     screen.finish(th)
