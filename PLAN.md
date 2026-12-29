@@ -67,6 +67,39 @@ M0–M5 + T-16..T-87 全部完成（详情见 git log 与 .agents/tasks/）；�
   `config/main.blood`（load 接受覆盖或 load 后按新模型重算 efforts/context_window）；测试：解析/覆盖生效/非法模型报错/
   --effort 跟随/settings 不变。
 
+来自 PR 巡检（`PR-TRIAGE.md`，**高/中价值**候选；低价值/不收见该文档）——未合并，待排期：
+
+**高价值**
+- [ ] #44 中断时保存本轮已显示的回复（S/低）：流中断把已显示正文写入 final_text/日志
+- [ ] #47 read_file 按行范围 + 续读位置（M/低）：offset/limit/next_offset/truncated
+- [ ] #19 长代码围栏标题整数下溢（S/低）：围栏头 ≥ MD_WIDTH 时不用无符号减法
+- [ ] #15 粘贴新图片避开会话已有附件（S/低）：next_image_slot 防覆盖旧 images/N.png
+- [ ] #23 断流/长度截断时停止执行本轮工具调用（M/中）：仅 done && !truncated 才执行 tool_calls
+- [ ] #16 拒绝截断/中断的摘要写入会话（S/中）：与 #23 同批（gateway done/truncated）
+
+**中价值**
+- [ ] #30 取消工具批次时补齐未执行调用结果（S/低）
+- [ ] #6 read_file 保留末尾完整 UTF-8 字符（S/低）
+- [ ] #4 启动续聊保留历史消息图片（S/低）
+- [ ] #5 压缩保留范围计入图片开销（S/低）
+- [ ] #29 按附件文件头声明图片 MIME（S/低）
+- [ ] #48 命令输出超限时保留失败诊断（S/低）
+- [ ] #24 续写前拒绝缺末尾换行的日志（M/低，#38 依赖）
+- [ ] #17 可取消命令边等边读输出管道（M/中）
+- [ ] #28 写入前拒绝替换末端软链接（S/低）
+- [ ] #22 Lua text 上限 UTF-8 边界 + 限制后续写入（S/低）
+- [ ] #50 手动压缩指定本次保留重点 `/compact <说明>`（S/低）
+- [ ] #41 Ctrl+G 外部编辑器编辑当前草稿（M/低）
+- [ ] #8 /resume 列表优先显示已保存标题（M/低）
+- [ ] #38 `--continue` 继续当前目录最近有效会话（M/中，依赖 #24/#35）
+- [ ] #2 会话首帧 cwd/id 正确 JSON 转义（S/低）
+- [ ] #11 摘要材料保留 tool_call_id 与任务进展（S/低）
+- [ ] #49 `--stdin` 管道作为单轮消息（S/低）
+
+**存疑（部分已在 main，未关闭，待确认）**
+- [ ] #36 `--fork <id> [--turn <n>]` 复制已完成轮次为新会话（中/M）：仅 SessionCopy 已随 #14 入 main
+- [ ] #51 `/resume --find <词>` 按标题/首问筛当前目录会话（中/M）：仅切词前置已入 main
+
 ## 8. 速查与活页
 
 技术要点（踩坑沉淀，写代码前先看）：
@@ -87,7 +120,7 @@ M0–M5 + T-16..T-87 全部完成（详情见 git log 与 .agents/tasks/）；�
 
 - 已合入 main（639 测试绿）：#53 HistoryCut、#14 slim（含 #36）、#55+#56 草稿/排队（含 #39）、#43/#51/#57（`reset_through_seq`、切词、`/context --source`）。
 - 已关（已被 main 取代）：#54（重复 B/T-81）、#52（重复 theme）、#20（重复窄表格）；#54 的 hardlink 防 TOCTOU / compactor 工具 ID 校验留作未来可选加固。
-- 未入 PLAN：#47 read_file 行范围、#48 run_command 诊断尾、#49 stdin 单轮、#50 compact focus。未 push、未关单。
+- 2026-12-29 巡检（`PR-TRIAGE.md`，T-89）：关闭已在 main 的 8 个；高/中价值候选 23+存疑 2 已录入「未完成」；低价值/不收 9 个不入 PLAN。未 push、未关单。
 
 ### 已取消（不再做）
 双版本同任务集对照 → 转正；超长 JSONL 治理（zstd 归档）。
