@@ -211,17 +211,21 @@ fn path_match(pat: [str], path: [str]) -> bool {
 }
 
 /// Wildcard match inside one path segment (* only; byte-wise, UTF-8 safe).
+/// Compares bytes via s.byte()/pat.byte() — a 1-byte str slice of a multi-byte
+/// character traps utf8_boundary, so never slice here. * (0x2A) matches any
+/// byte sequence inside the segment (a byte-wise glob is UTF-8 safe because a
+/// '*' can only consume whole bytes; equal literals still compare byte-wise).
 fn seg_match(pat: str, s: str) -> bool {
     let pi: u64 = 0
     let si: u64 = 0
     let star: u64 = std.u64.MAX
     let mark: u64 = 0
     while si < s.len() {
-        if pi < pat.len() && pat[pi..pi + 1u64] == "*" {
+        if pi < pat.len() && pat.byte(pi) == 42 {
             star = pi
             mark = si
             pi += 1u64
-        } else if pi < pat.len() && pat[pi..pi + 1u64] == s[si..si + 1u64] {
+        } else if pi < pat.len() && pat.byte(pi) == s.byte(si) {
             pi += 1u64
             si += 1u64
         } else if star != std.u64.MAX {
@@ -232,7 +236,7 @@ fn seg_match(pat: str, s: str) -> bool {
             return false
         }
     }
-    while pi < pat.len() && pat[pi..pi + 1u64] == "*" {
+    while pi < pat.len() && pat.byte(pi) == 42 {
         pi += 1u64
     }
     return pi == pat.len()
@@ -374,14 +378,4 @@ fn web_fetch_cancel(args: std.json.Value, cancel: Option<std.tasks.CancelToken>)
         http.ClientError.Request { kind, .. } => fail ToolError { msg: "web_fetch: ${kind}" },
     }
     return "{\"status\":${status},\"body\":${std.json.encode(body)}}"
-}
-
-/// One-shot smoke: `blood run bridge.main` dispatches a real echo.
-pub fn main() -> u8 fails { std.sys.IoError } {
-    provide { std.sys.Host, http.DnsLookup, http.tls.Live, std.tasks.PoolTasks } {
-        let out = dispatch("run_command", "{\"command\":\"echo bridge ok\"}")
-        std.sys.Stdio.write_out(out)?
-        std.sys.Stdio.write_out("\n")?
-    }
-    return 0u8
 }
