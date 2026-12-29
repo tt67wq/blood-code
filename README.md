@@ -110,7 +110,7 @@ In raw mode you can edit a draft while the model is responding or a tool is runn
 | `/context`, `/context --source [keyword]` | Show context usage or inspect up to eight recent log excerpts covered by the active summary. Optional literal search is case-sensitive. No messages are sent or restored. |
 | `/effort [level]` | Show or switch the reasoning effort for the current model |
 | `/skills [name]` | List skills; pass a name to activate and inject it |
-| `/copy` | Copy the last assistant reply to the system clipboard (pbcopy/xclip) |
+| `/copy` | Write the last assistant reply to a temporary `.md` file and copy its path to the system clipboard (pbcopy/xclip) |
 | `/paste` | Attach a clipboard image to the next message |
 | `/image <path>` (alias `/img`) | Attach an image by path to the next message |
 | `/compact` | Compact the context now |
