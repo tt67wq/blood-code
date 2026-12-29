@@ -7,7 +7,6 @@ namespace vt
 //   pct=used/window 封顶 100）；window 0=未知回退旧形态（分母=budget）。
 //   compact at 恒为真实触发预算（压缩判据零改动，诚实显示）。
 // - resume 预填：打印全部重建历史（checkpoint 摘要 + 尾部 user/assistant），不截断。
-// - --tui 改指 VT；旧全屏保留为 --full-tui。
 // - 输入：cooked 行编辑起步（契约首选；终端自带行编辑与 ISIG，进程零 termios
 //   改动）。Zig 交互序列 enter_seq/leave_seq 与 raw 编辑器 LineState/redraw_seq
 //   是规格对照的纯函数面（测试锁定字节形态），cooked 路径不写它们——写了
@@ -406,6 +405,8 @@ pub struct Line {
     pub err: bool,
     /// T-64: >0 = user 消息序号（每个物理行首画 rail；0 = 普通行）
     pub user: u64 = 0,
+    /// A laid-out table needs its full row even at the start of a reply.
+    pub table_start: bool = false,
 }
 
 // ---- T-59: Thinking 折叠 + 等待 spinner ----
@@ -1123,19 +1124,26 @@ fn assistant_lines(content: str, th: Theme) -> Vec<Line> {
     return assistant_lines_cols(content, th, 0)
 }
 
+/// Shared by streamed replies and history prefill. A table cannot share
+/// its first row with the speaker label without moving the right border.
+pub fn assistant_heading(first: Line, th: Theme) -> Line {
+    let prefix = if first.table_start { "${th.s_md.trim()}\n" } else { th.s_md.clone() }
+    return Line { text: "${prefix}${first.text}", err: first.err }
+}
+
 fn assistant_lines_cols(content: str, th: Theme, cols: u64) -> Vec<Line> {
     let md = MarkdownStream.new_with_cols(th.clone(), cols)
     let rendered = md.feed(content)
     let tail = md.flush()
     for l in tail.view_of() {
-        rendered.push(Line { text: l.text.clone(), err: l.err })
+        rendered.push(l.clone())
     }
     let out = Vec.new<Line>()
     if rendered.len() == 0 {
         out.push(Line { text: "${th.s_md}\n", err: false })
         return out
     }
-    out.push(Line { text: "${th.s_md}${rendered[0].text}", err: rendered[0].err })
+    out.push(assistant_heading(rendered[0], th))
     for i in 1..rendered.len() {
         out.push(Line { text: rendered[i].text.clone(), err: rendered[i].err })
     }

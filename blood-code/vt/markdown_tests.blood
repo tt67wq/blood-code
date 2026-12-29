@@ -328,6 +328,56 @@ test "markdown: table falls back to plain lines below minimum box width" {
     assert flush_text(mut exact).contains("│ 1 │ 2 │ 3 │ 4 │\n")
 }
 
+test "markdown: table shares the remaining width across long CJK cells before margin wrapping" {
+    let s = MarkdownStream.new_with_cols(move Theme.dark(), 48)
+    let cell = "一二三四五六七八九"
+    assert feed_text(mut s, "|甲|乙|丙|\n|---|---|---|\n|**${cell}**|`${cell}`|[${cell}](https://example.com)|") == ""
+    let out = flush_text(mut s)
+    // 44 格扣除 10 格框线与空白，三列均分为 12、11、11，九个汉字各占两行。
+    let rows = wrap_margined(out, 48, Theme.dark())
+    assert rows.len() == 6
+    for row in rows.view_of() {
+        assert std.text.str_width(strip_ansi(row).trim()) == 44
+    }
+    assert strip_ansi(rows[3]).trim() == "│ 一二三四五六 │ 一二三四五  │ 一二三四五  │"
+    assert strip_ansi(rows[4]).trim() == "│ 七八九       │ 六七八九    │ 六七八九    │"
+    assert out.contains("\u{1b}[1m一二三四五六\u{1b}[0m")
+    assert out.contains("\u{1b}[1m七八九\u{1b}[0m")
+    // OSC8 只作用于链接文字，不能跨过边框、行首空白和相邻单元格。
+    assert rows[3].contains(render_inline("[一二三四五](https://example.com)", Theme.dark()))
+    assert rows[4].contains(render_inline("[六七八九](https://example.com)", Theme.dark()))
+}
+
+test "markdown: table keeps short columns on both sides of the widest cell" {
+    let s = MarkdownStream.new_with_cols(move Theme.plain(), 38)
+    // 自然宽 4、18、7，24 格内容预算只需收窄中间列。
+    assert feed_text(mut s, "|项|说明|结果|\n|---|---|---|\n|甲乙|一二三四五六七八九|abcdefg|\n") == ""
+    let out = flush_text(mut s)
+    assert out.contains("│ 甲乙 │ 一二三四五六  │ abcdefg │\n")
+    assert out.contains("│      │ 七八九        │         │\n")
+}
+
+test "markdown: table lists every record when a column would wrap one CJK character per line" {
+    let text = "|名称|状态|说明|\n|---|---|---|\n|**甲乙**|完成|一二三四五六七八九|\n|丙丁|等待||\n"
+    // 26 列刚好容下三列各两个汉字，少一格时改按记录展示。
+    let exact = MarkdownStream.new_with_cols(move Theme.dark(), 26)
+    assert feed_text(mut exact, text) == ""
+    assert strip_ansi(flush_text(mut exact)).contains("│ 甲乙 │ 完成 │ 一二 │\n")
+    let narrow = MarkdownStream.new_with_cols(move Theme.dark(), 25)
+    let out = feed_text(mut narrow, "${text}end\n")
+    assert out == "名称: \u{1b}[1m甲乙\u{1b}[0m\n状态: 完成\n说明: 一二三四五六七\n八九\n\n名称: 丙丁\n状态: 等待\n说明: \nend\n"
+}
+
+test "markdown: table reserves two CJK characters alongside short ASCII cells" {
+    let s = MarkdownStream.new_with_cols(move Theme.plain(), 21)
+    // 内容只有 7 格：ASCII 两格、汉字四格、单字符一格。分隔行不挤占预算。
+    assert feed_text(mut s, "|A|B|C|\n|---|---|---|\n|abcd|一二三四|X|\n") == ""
+    assert flush_text(mut s).contains("│ ab │ 一二 │ X │\n│ cd │ 三四 │   │\n")
+    // 表头也需要折行时，没有数据行可配对，仍要保留每个列名。
+    assert feed_text(mut s, "|名称|状态|说明|\n|---|---|---|\n") == ""
+    assert flush_text(mut s) == "名称\n状态\n说明\n"
+}
+
 test "markdown: table without cols stays natural width (no clamp when cols=0)" {
     let s = MarkdownStream.new(move Theme.dark())
     assert feed_text(mut s, "| a | b |\n| --- | --- |\n| 1 | ${std.text.repeat("x", 80)} |\n") == ""
@@ -369,4 +419,17 @@ fn strip_ansi(s: str) -> str {
         i += d.len
     }
     return out
+}
+
+test "markdown: leading table gets the full row in history and streaming" {
+    let source = "|a|b|c|\n|---|---|---|\n|一二三四五六七八九|一二三四五六七八九|一二三四五六七八九|\n"
+    let th = Theme.plain()
+    let lines = assistant_lines_cols(source, th, 48)
+    assert lines[0].text.starts_with("blood-code:\n┌")
+    let stream = MarkdownStream.new_with_cols(th.clone(), 48)
+    let _ = stream.feed(source)
+    let rows = stream.flush()
+    assert assistant_heading(rows[0], th).text == lines[0].text
+    let plain = assistant_lines_cols("plain text", th, 48)
+    assert plain[0].text == "blood-code: plain text\n"
 }
