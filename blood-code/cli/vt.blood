@@ -1,15 +1,9 @@
 namespace cli
 
 // T-16 VT 纯终端交互接线。形态与声明见 vt/main.blood 头注释。
-// 输入：提示符行 cooked 行编辑（契约首选起步，终端行编辑/回显白拿，
-// 空闲 Ctrl+C 走终端 ISIG、Ctrl+D 即 EOF，进程零 termios 改动）。
-// 回合中切 raw（std.os.term_exit_enter_raw，ISIG 关、异常退出快照恢复），
-// on_event 钩子里非阻塞 poll+read 键盘（T-15 busy 泵同款分时）：
-// Ctrl+C/Ctrl+D/ESC 字节置 quit_pending（T-26 起只表示「本回合被打断，回提示符」，
-// 不再退出进程；退出仍只认 q / 空闲 Ctrl+C / Ctrl+D）；
-// 其余字节进 type-ahead 缓冲不丢，回合结束恢复 cooked 后先于新输入处理
-// （\r 归一 \n；busy 中不回显，沿 T-13 缓存不丢语义）。raw 期 OPOST 关，
-// 输出行 \n 统一转 \r\n（scrollback 形态不变）。
+// 普通 raw：回合期间键盘泵独占终端，输入进可编辑草稿，事件通过 FIFO 发给泵。
+// Ctrl+C/Ctrl+D/ESC 中断本回合后回提示符。cooked fallback 仍缓存 type-ahead。
+// raw 期 OPOST 关，输出行 \n 统一转 \r\n（scrollback 形态不变）。
 
 /// 非 TTY（管道）不进交互：stdin 与 stdout 都必须是终端。
 pub fn interactive_ok() -> bool needs { std.sys.Stdio } {
@@ -150,11 +144,12 @@ fn emit_lines_raw(lines: [vt.Line], raw: bool, th: vt.Theme) needs { std.sys.Std
 
 /// 回合中的键盘状态（T-13/T-15 busy 语义）。
 pub struct BusyKeys {
-    /// true = 回合中已切 raw，钩子读键盘
+    /// true = 回合中已切 raw（包括 cooked fallback 临时切入）
     pub raw: bool,
-    /// Ctrl+C / Ctrl+D / ESC 已到：回合落盘后退出
+    /// Ctrl+C / Ctrl+D / ESC 已到：中断回合，回到提示符
     pub quit_pending: bool,
-    /// 其余按键字节（type-ahead 不丢，回合结束后当输入处理）
+    /// 仅普通 raw 回合携带草稿。cooked fallback 沿用字节缓冲。
+    draft: Option<vt.Editor> = .None,
     pub ahead: std.bytes.Bytes,
     /// T-63: 本回合正常完成（非中断/非失败）——建议生成的门槛之一。
     pub completed: bool = false,
@@ -162,6 +157,29 @@ pub struct BusyKeys {
 
 pub fn BusyKeys.cooked() -> BusyKeys {
     return BusyKeys { raw: false, quit_pending: false, ahead: std.bytes.Bytes.new() }
+}
+
+/// 同一次 read 可能在提交键后已有半个字符或下一句。只复制编辑状态，
+/// 历史、补全和建议仍归空闲循环。
+fn BusyKeys.editing(ed: view vt.Editor) -> BusyKeys {
+    let draft = vt.Editor.new(ed.line.cols, ed.theme.clone())
+    draft.line.input = ed.line.input.clone()
+    draft.stream = ed.stream
+    draft.buf = ed.buf.clone()
+    return BusyKeys { raw: true, quit_pending: false, ahead: std.bytes.Bytes.new(), draft: .Some(draft) }
+}
+
+/// 保留光标、撤销栈和跨回合的解码片段，不重放按键、不提交。
+fn BusyKeys.restore(mut keys: BusyKeys, mut ed: vt.Editor) {
+    let .Some(draft) = std.mem.replace(mut keys.draft, .None) else { return }
+    // 取消伴随的悬空 ESC 不能在空闲时兑现为清行。UTF-8 片段仍保留。
+    if keys.quit_pending && draft.buf.len() > 0 && draft.buf.byte(0) == 27 {
+        draft.buf.clear()
+        draft.stream.reset(.ClearAll)
+    }
+    ed.line.input = draft.line.input
+    ed.stream = draft.stream
+    ed.buf = draft.buf
 }
 
 /// T-38: vt 会话级显示口径上下文。只装上一回合实测的 prompt_tokens
@@ -194,135 +212,6 @@ pub struct VtContext {
     /// T-64: 会话内可见 user 消息数（you #N 徽标；resume 按历史初始化，
     /// /reset 不回退；slash 本地命令不占号）。
     pub user_count: u64 = 0,
-}
-
-/// 从 type-ahead 中剥掉退出字节（3=Ctrl+C、4=Ctrl+D），返回是否要求退出。
-/// 其余字节留在 ahead（\r 归一 \n 由取行处做）。
-pub fn scan_quit(mut ahead: std.bytes.Bytes) -> bool {
-    let quit = false
-    let keep = std.bytes.Bytes.new()
-    let n = ahead.len()
-    let i: u64 = 0
-    for b in ahead.view_of() {
-        if b == 3 || b == 4 {
-            quit = true
-        } else if b == 13 {
-            keep.push_byte(10)
-        } else {
-            keep.push_byte(b)
-        }
-        i = i + 1
-    }
-    // T-25: ESC 判定交给 vt.esc_interrupt（kitty CSI-u 形态也认）
-    if esc_interrupt(keep.view_of()) { quit = true }
-    ahead.clear()
-    if !quit {
-        ahead.push_bytes(keep.view_of())
-    } else {
-        // 中断时剥掉 ESC 键本体（孤立 ESC / CSI 27u / 末尾孤立 ESC），
-        // 其余 type-ahead 保留
-        let stripped = strip_esc(keep.view_of())
-        ahead.push_bytes(stripped.view_of())
-    }
-    let _ = i
-    let _ = n
-    return quit
-}
-
-/// T-25: 字节流里是否有「作为按键的 ESC」：
-/// 孤立 ESC（后面不是 [ 或 O，即非转义序列开头）、kitty CSI `27u` / `27;…u`、
-/// 或末尾悬空 ESC（消歧交给 25ms 后的下一片——序列会先补全）。
-pub fn esc_interrupt(bs: [u8]) -> bool {
-    let n = bs.len()
-    let i: u64 = 0
-    loop {
-        if i >= n { break }
-        if bs[i] == 27 {
-            if i + 1 >= n { return true } // 末尾孤立 ESC
-            let nx = bs[i + 1]
-            if nx != 91u8 && nx != 79u8 { return true } // ESC+普通字节 = Alt 组合或独立 ESC，都算中断
-            // CSI 序列：找终结字节；27u / 27;…u = kitty 编码的 ESC 键
-            if nx == 91u8 {
-                let j = i + 2
-                let params = std.bytes.Bytes.new()
-                loop {
-                    if j >= n { break }
-                    let c = bs[j]
-                    if c >= 0x40 && c <= 0x7e {
-                        // 终结字节
-                        if c == 117u8 {
-                            let ps = params.to_str() ?? ""
-                            if ps == "27" || ps.starts_with("27;") || ps.starts_with("27:") { return true }
-                        }
-                        break
-                    }
-                    params.push_byte(c)
-                    j = j + 1
-                }
-                if j >= n {
-                    // 未完成的 CSI：先不算，等下一片补全
-                    return false
-                }
-                i = j + 1
-                continue
-            }
-            // SS3 (ESC O X)：三字节序列
-            if i + 2 >= n { return false }
-            i = i + 3
-            continue
-        }
-        i = i + 1
-    }
-    return false
-}
-
-/// 剥掉 ESC 键本体，保留其余字节（type-ahead 不丢）。
-fn strip_esc(bs: [u8]) -> std.bytes.Bytes {
-    let out = std.bytes.Bytes.new()
-    let n = bs.len()
-    let i: u64 = 0
-    loop {
-        if i >= n { break }
-        if bs[i] == 27 {
-            if i + 1 >= n { break } // 末尾孤立 ESC：丢弃
-            let nx = bs[i + 1]
-            if nx != 91u8 && nx != 79u8 {
-                // ESC+普通字节：丢 ESC 保留后续（Alt 组合在 busy 期无意义）
-                i = i + 1
-                continue
-            }
-            if nx == 91u8 {
-                let j = i + 2
-                let params = std.bytes.Bytes.new()
-                loop {
-                    if j >= n { break }
-                    let c = bs[j]
-                    if c >= 0x40 && c <= 0x7e { break }
-                    params.push_byte(c)
-                    j = j + 1
-                }
-                if j < n && bs[j] == 117u8 {
-                    let ps = params.to_str() ?? ""
-                    if ps == "27" || ps.starts_with("27;") || ps.starts_with("27:") {
-                        i = j + 1
-                        continue
-                    }
-                }
-                // 非 ESC 键的 CSI：整段保留
-                let end = if j >= n { n } else { j + 1 }
-                out.push_bytes(bs[i..end])
-                i = end
-                continue
-            }
-            let end = if i + 3 > n { n } else { i + 3 }
-            out.push_bytes(bs[i..end])
-            i = end
-            continue
-        }
-        out.push_byte(bs[i])
-        i = i + 1
-    }
-    return out
 }
 
 /// cooked 行读交互循环（Stdio 服务面，Capture 可测）：
@@ -962,7 +851,7 @@ pub fn image_placeholder(images: [str]) -> str {
 
 /// T-43: 字节流里是否有 kitty CSI-u 编码的 Cmd+V（`\x1b[118;<mods>u`，
 /// code 'v'=118，mods-1 含 MOD_SUPER=8；super+shift 的 13 也认）。
-/// 与 esc_interrupt 同款 CSI 扫描：未完成的序列不算（等下一片补全）。
+/// 未完成的序列不算（等下一片补全）。
 pub fn has_super_v(bs: [u8]) -> bool {
     let n = bs.len()
     let i: u64 = 0
@@ -1462,27 +1351,6 @@ fn run_editor(path: str) -> bool needs { std.sys.Env, std.sys.Process } {
     return ok
 }
 
-/// T-53: busy 回合收尾 type-ahead 按批循环喂回同一编辑器——连续多个 busy
-/// 回合各自的 ahead 都不丢（多层消费；T-26 语义不变：按 busy 解码，中断键
-/// 出 quit_pending，绝不产生 Quit/Submit）。某批含中断键 → 丢弃该批及其后
-/// （恢复该批喂入前文本），返回 true；调用方重绘回提示符。
-fn consume_ahead(mut ed: vt.Editor, layers: [std.bytes.Bytes]) -> bool {
-    ed.busy = true
-    let residual = for bs in layers {
-        // 批前快照：该批被中断时整批丢弃（输入回到批前形态）
-        let before = ed.line.input.text()
-        let _ = vt.Editor.feed_bytes(mut ed, bs.view_of(), std.perf.now_ns())
-        if ed.line.quit_pending {
-            ed.line.input.set_text(before)
-            break true
-        }
-    } else { false }
-    ed.line.quit_pending = false
-    ed.busy = false
-    let _ = vt.Editor.take_edits(mut ed)
-    return residual
-}
-
 /// T-52: 取走 ctx.prefill 设进输入编辑器（set_text 光标在末尾；不自动提交，
 /// Enter 才提交）。无 prefill 不动输入。raw 循环 .Handled 后单点调用。
 fn apply_prefill(mut ed: vt.Editor, mut ctx: VtContext) {
@@ -1857,23 +1725,9 @@ fn raw_suggest_loop(mut ed: vt.Editor, mut t: Turn, mut messages: Vec<gateway.Ch
                             // T-27b: slash 行本地执行（绝不进引擎）；普通文本走原回合路径。
                             match t63_submit(tx, mut t, mut messages, budget, mut ctx) {
                                 .Engine { text: input } => {
-                                    let busy = run_turn_held(mut t, mut messages, budget, input, mut ctx)
-                                    // T-26: quit_pending 只表示「这一回合被 ESC/Ctrl+C 打断」，
-                                    // 中断后回到提示符继续；只有 q / 空闲 Ctrl+C / Ctrl+D 才退出。
-                                    if busy.quit_pending {
-                                        // 打断即收尾：不把 type-ahead 当新回合提交
-                                        let _ = std.mem.replace(mut busy.ahead, std.bytes.Bytes.new())
-                                    } else if busy.ahead.len() > 0 {
-                                        // T-53: type-ahead 走 consume_ahead 多批消费（不丢字节，
-                                        // T-26 语义不变：busy 解码，中断批丢弃该批及其后）。
-                                        let ahead = std.mem.replace(mut busy.ahead, std.bytes.Bytes.new())
-                                        let residual_quit = consume_ahead(mut ed, [ahead])
-                                        if residual_quit {
-                                            // 用户在回合收尾瞬间又按了中断键：丢弃残留输入，回提示符
-                                            std.sys.Stdio.write_out(redraw_prompt(mut ed, ctx.pending_images.view_of()).view_of()) ?? ()
-                                            continue
-                                        }
-                                    }
+                                    let busy = BusyKeys.editing(ed)
+                                    vt_turn(mut t, mut messages, budget, input, mut busy, mut ctx)
+                                    busy.restore(mut ed)
                                     // T-63: 回合正常完成 → 按 gate 发起后台建议
                                     if suggest_wanted(ed, busy, t.settings, ctx, flight_live) {
                                         // 素材快照进 Shared<Mutex>（fork 内 .share()，
@@ -1985,8 +1839,7 @@ fn raw_suggest_loop(mut ed: vt.Editor, mut t: Turn, mut messages: Vec<gateway.Ch
     return 0
 }
 
-/// raw 自绘主循环：enter_seq → 编辑/回合共用一个 Editor（type-ahead 字节
-/// 不丢：回合泵收集的 ahead 经 consume_ahead 多批喂回同一解码器）→ leave_seq。
+/// raw 自绘主循环：回合中由泵编辑草稿，join 后再交回空闲循环。
 /// T-53 镜像声明：与 raw_edit_loop（Capture 测试面）是两份相似循环，T-17
 /// review 结论保持不合并（I/O 层不同：此处 term_poll+Libc.read 真终端，
 /// 彼处 Stdio.read_in 可注入）。共享行为须两处同步：T-51 submit_clear_seq
@@ -2089,12 +1942,11 @@ fn vt_run_cooked(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u6
     return 0
 }
 
-/// 全程 raw 下的一个回合：不再 enter/finish（外层 vt_run 已持有 raw），
-/// busy 泵/type-ahead/quit_pending 语义与 run_turn_raw 完全一致。
+/// EOF 残行（已无待回填的空闲编辑器）及回合接线测试。
 fn run_turn_held(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, text: str, mut ctx: VtContext) -> BusyKeys
     needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, std.sys.Random, lua.LuaC, std.Unsafe, std.mem.Arena, std.os.Libc, std.tasks.Tasks, std.sys.ProcSys  }
 {
-    let busy = BusyKeys { raw: true, quit_pending: false, ahead: std.bytes.Bytes.new() }
+    let busy = BusyKeys.editing(vt.Editor.new(term_cols(), ctx.theme.clone()))
     vt_turn(mut t, mut messages, budget, text, mut busy, mut ctx)
     return busy
 }
@@ -2121,48 +1973,6 @@ fn run_turn_raw(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64
         pending.push_str(rest)
     }
     return busy
-}
-
-/// T-35: 单个引擎事件 → 输出行。Delta 喂流式 Markdown 状态机（按行渲染 ANSI）；
-/// 其余事件先 flush Markdown 行缓冲残余，再走原样事件行（raw 语义不变）。
-/// T-57: prefixed 标记本回合首条正文首行是否已加 S_MD（与 prefill 一致；
-/// 工具卡/思考不消耗该标记，前缀只落在首条正文首行）。
-/// T-59: Thinking 经 ThinkingView 折叠；正文/工具事件先结算思考；
-/// 首段可见输出前停清 spinner（spin 原子置 0，回调写清行序列）。
-priv fn emit_event(mut md: vt.MarkdownStream, mut tv: vt.ThinkingView, ev: TurnEvent, raw: bool, mut prefixed: bool, spin: view std.sync.Shared<std.sync.Atomic<bool>>, th: vt.Theme) needs { std.sys.Stdio, std.os.Libc } {
-    if ev is .Thinking { text } {
-        let lines = tv.feed(text)
-        if lines.len() > 0 {
-            spinner_stop(spin, raw)
-            emit_lines_raw(lines.view_of(), raw, th) ?? ()
-        }
-        return
-    }
-    if ev is .Delta { text } {
-        // 思考结束（正文到来）：先结算折叠注，再出正文
-        let settled = tv.finish("")
-        let body = md.feed(text)
-        if settled.len() > 0 || body.len() > 0 { spinner_stop(spin, raw) }
-        emit_lines_raw(settled.view_of(), raw, th) ?? ()
-        emit_md_lines(body, raw, mut prefixed, th) ?? ()
-        return
-    }
-    // 工具/压缩/警告事件：结算思考 + flush 行缓冲，再走事件行
-    let settled = tv.finish("")
-    if settled.len() > 0 { spinner_stop(spin, raw) }
-    emit_lines_raw(settled.view_of(), raw, th) ?? ()
-    emit_md_lines(md.flush(), raw, mut prefixed, th) ?? ()
-    let evlines = vt.event_lines(ev_of(ev), th)
-    if evlines.len() > 0 { spinner_stop(spin, raw) }
-    emit_lines_raw(evlines.view_of(), raw, th) ?? ()
-}
-
-/// T-59: 停 spinner（原子置 false）；曾显示过则写清行序列（幂等：CAS 只清一次）。
-fn spinner_stop(spin: view std.sync.Shared<std.sync.Atomic<bool>>, raw: bool) needs { std.sys.Stdio } {
-    let was = spin.with { a => std.sync.Atomic.swap(a, false, std.sync.Ordering.AcqRel) }
-    if was {
-        std.sys.Stdio.write_out(std.bytes.of_str(vt.spinner_clear()).view_of()) ?? ()
-    }
 }
 
 /// Markdown 渲染行落屏：本回合第一条渲染行前加 S_MD（一次性）。
@@ -2230,54 +2040,28 @@ fn vt_turn(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, tex
     // stream mid-flight (fx requestTurnCancel parity), not just defer to turn end.
     let cancel_src = std.tasks.CancelSource.new()
     let cancel_tok = cancel_src.token()
-    // T-24: 回合全程键盘泵任务。事件钩子只在有事件时跑——流沉默/工具执行期
-    // 按键没人读（用户实测 Ctrl+C 无效的根因）。泵任务 50ms 醒一次读 fd 0，
-    // 退出字节即 cancel + 通过 channel 送回 quit/ahead。
-    let quit_ch = std.sync.Channel.unbounded<bool>()
-    let ahead_ch = std.sync.Channel.unbounded<std.bytes.Bytes>()
+    // LuaC 和引擎留在当前任务。fork 至 join 之间只有泵写终端，含静默/工具期。
+    let events = std.sync.Channel.unbounded<vt.Ev>()
     let stop_src = std.tasks.CancelSource.new()
-    // T-59: spinner 状态（true = 等待中可画帧；首输出/收尾 swap 成 false 并清行）。
-    // cooked fallback（raw=false）初始 false：优雅跳过 spinner，不崩。
-    let spin = std.sync.Shared.new_atomic<bool>(raw)
-    let spin_start = std.perf.now_ns()
-    scope {
-    let pump_task = fork { keyboard_pump(quit_ch.sink(), ahead_ch.sink(), cancel_src.share(), stop_src.token(), spin.share(), spin_start, ctx.theme) }
-    // T-35: Delta 经流式 Markdown 状态机渲染；跨事件保持行缓冲/围栏状态
-    let md = vt.MarkdownStream.new_with_cols(ctx.theme.clone(), out_cols())
-    // T-59: 思考折叠视图（每回合一个）
-    let tv = vt.ThinkingView.new(ctx.theme.clone())
-    let prefixed = false
-    let run: Option<TurnOutcome> = try { .Some(run_turn(settings, mut t, mut messages, budget, .Some(cancel_tok), { ev => {
-        emit_event(mut md, mut tv, ev, raw, mut prefixed, spin, ctx.theme)
-        // 事件间隙顺带停泵：quit 已到就不用等回合收尾才停键盘任务
-        if cancel_tok.is_cancelled() { stop_src.cancel() }
-    } })?) } catch {
-        http.ClientError.Request { .. } => .None,
-        http.ClientError.Response { .. } => .None,
-        std.sys.IoError { .. } => .None,
-        std.Malformed { .. } => .None,
+    // fork 只借只读快照，泵在自己的副本上编辑，join 交还所有权。
+    let seed = std.mem.replace(mut busy.draft, .None)
+    let run = scope {
+        let pump_task = fork { keyboard_pump(events, cancel_src.share(), stop_src.token(), raw, seed.clone(), ctx.theme, read_busy) }
+        let result: Option<TurnOutcome> = try { .Some(run_turn(settings, mut t, mut messages, budget, .Some(cancel_tok), { ev =>
+            match events.try_send(ev_of(ev)) { .Ok(_) => (), .Err(_) => () }
+        })?) } catch {
+            http.ClientError.Request { .. } => .None,
+            http.ClientError.Response { .. } => .None,
+            std.sys.IoError { .. } => .None,
+            std.Malformed { .. } => .None,
+        }
+        stop_src.cancel()
+        busy = pump_task.join_ok()
+        result
     }
-    // 回合结束：先停清 spinner，结算思考折叠，再吐行缓冲残余（无换行结尾的行）
-    spinner_stop(spin, raw)
-    let settled = tv.finish("")
-    emit_lines_raw(settled.view_of(), raw, ctx.theme) ?? ()
-    let md_tail = md.flush()
-    emit_md_lines(md_tail, raw, mut prefixed, ctx.theme) ?? ()
-    stop_src.cancel()
-    pump_task.join_ok()
     stop_src.close()
-    // 泵已停：排干 channel，退出信号/type-ahead 都不丢
-    let quits = quit_ch.into_vec()
-    for q in quits.view_of() {
-        if q { busy.quit_pending = true }
-    }
-    let aheads = ahead_ch.into_vec()
-    for bs in aheads.view_of() {
-        busy.ahead.push_bytes(bs.view_of())
-    }
-    if scan_quit(mut busy.ahead) { busy.quit_pending = true }
+    events.release()
     cancel_src.close()
-    std.sync.Shared.release_atomic(move spin)
     match run {
         .Some(out) => {
             // T-63: 正常完成（非中断/非失败）才亮建议门槛
@@ -2304,7 +2088,6 @@ fn vt_turn(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, tex
     // T-46: 回合收尾——中断（Ctrl+C/Ctrl+D/ESC）→ idle；成功 → done；失败 → error
     let outcome = if busy.quit_pending { "idle" } else if run is .Some(_) { "done" } else { "error" }
     if vt.Reporter.note_finished(mut ctx.status, outcome) is .Some(rep) { status_write(rep) }
-    }
 }
 
 
@@ -2433,76 +2216,77 @@ priv fn raw_edit_loop(mut ed: vt.Editor, on_submit: str -> (), now_ns: u64) -> u
     }
 }
 
-/// T-24 回合全程键盘泵任务：50ms 片 poll fd 0，退出字节（3/4/末尾孤立 ESC）
-/// 即 cancel 回合并发 quit 信号；其余字节进 ahead channel。stop 取消即退出。
-/// 只读键盘不碰 LuaC/stdio —— 跨纤维安全面。
-/// 泵收尾：残留 type-ahead 送回，sink/source 全部消费（线性契约）。
-/// sink 用 release 不用 close：close 后 Channel.into_vec 排干会拿不到尾字节。
-fn pump_finish(move quit_tx: std.sync.Sink<bool>, move ahead_tx: std.sync.Sink<std.bytes.Bytes>, move cancel: std.tasks.CancelSource, mut pending: std.bytes.Bytes) {
-    if pending.len() > 0 {
-        let bs = std.mem.replace(mut pending, std.bytes.Bytes.new())
-        match ahead_tx.try_send(bs) { .Ok(_) => (), .Err(_) => () }
-    }
-    quit_tx.release()
-    ahead_tx.release()
-    cancel.close()
+/// 非阻塞读一批；一次 tick 最多取 1024 字节，连续粘贴也要留机会处理输出。
+fn read_busy(mut chunk: std.bytes.Bytes) needs { std.os.Libc } {
+    if std.os.term_poll(0, std.os.POLLIN, 0) <= 0 { return }
+    let scratch: [u8; 1024] = [0; 1024]
+    let n = try { std.os.Libc.read(0, mut scratch)? } catch { std.os.Errno { .. } => 0 }
+    if n > 0 { chunk.push_bytes(scratch[0..n.to_u64()]) }
 }
 
-fn keyboard_pump(move quit_tx: std.sync.Sink<bool>, move ahead_tx: std.sync.Sink<std.bytes.Bytes>, move cancel: std.tasks.CancelSource, stop: std.tasks.CancelToken, move spin: std.sync.Shared<std.sync.Atomic<bool>>, spin_start: u64, th: vt.Theme)
+/// T-24: 回合内唯一的终端读写者。stop 在最后一个事件入队后才发出，
+/// 先观察 stop 再排干事件，确保收尾不丢最后一批行。
+fn keyboard_pump(events: view std.sync.Channel<vt.Ev>, move cancel: std.tasks.CancelSource, stop: std.tasks.CancelToken, raw: bool, move seed: Option<vt.Editor>, th: vt.Theme, read: (mut std.bytes.Bytes) -> ()) -> BusyKeys
     needs { std.os.Libc, std.tasks.Tasks, std.sys.Stdio }
 {
-    let scratch: [u8; 1024] = [0; 1024]
-    let pending = std.bytes.Bytes.new()
+    let editing = seed is .Some(_)
+    let ed = match move seed {
+        .Some(draft) => draft,
+        .None => vt.Editor.new(80, th.clone()),
+    }
+    let keys = BusyKeys { raw, ..BusyKeys.cooked() }
+    let scan = BusyScan {}
+    let mode: BusyMode = if editing { .Editing } else if raw { .TemporaryRaw } else { .Cooked }
+    let screen = BusyView.new(mode, out_cols(), th)
+    if editing {
+        let rows = try { std.os.term_winsize(1)?.rows.to_u64() } catch { std.os.Errno { .. } => 0 }
+        if rows > 0 { screen.height = rows }
+    }
+    let start = std.perf.now_ns()
     loop {
-        if stop.is_cancelled() {
-            std.sync.Shared.release_atomic(move spin)
-            pump_finish(quit_tx, ahead_tx, cancel, mut pending)
-            return
-        }
-        // T-59: 等待 spinner——首输出前每 50ms 片重画（帧 ~120ms 一换）。
-        // 只写当前行（\r + ESC[K 原地刷新），不进 scrollback。
-        if spin.with({ a => std.sync.Atomic.load(a, std.sync.Ordering.Acquire) }) {
-            let elapsed = std.perf.now_ns() - spin_start
-            let frame = elapsed / 120_000_000
-            std.sys.Stdio.write_out(std.bytes.of_str(vt.spinner_line(frame, elapsed, th)).view_of()) ?? ()
-            // 写帧间隙前台可能已停 spinner 并开始打印正文：复查并补清，
-            // 不让残帧插进正文（收窄竞争窗口）
-            if !spin.with({ a => std.sync.Atomic.load(a, std.sync.Ordering.Acquire) }) {
-                std.sys.Stdio.write_out(std.bytes.of_str(vt.spinner_clear()).view_of()) ?? ()
+        let stopping = stop.is_cancelled()
+        let now = std.perf.now_ns()
+        let changed = false
+        if !keys.quit_pending {
+            if stopping {
+                // 消歧窗口内结束：孤立 ESC 仍属回合，其他半包留给空闲解码器。
+                if editing {
+                    keys.quit_pending = ed.buf.len() == 1 && ed.buf.byte(0) == 27
+                } else if scan.pending.len() > 0 {
+                    keys.quit_pending = scan.drain(mut keys.ahead, true)
+                }
+            } else {
+                let chunk = std.bytes.Bytes.new()
+                read(mut chunk)
+                if editing {
+                    let due = if busy_prefix(ed.stream, ed.buf) { 0u64 } else { vt.Editor.wait_ns(ed, 0) }
+                    changed = chunk.len() > 0 || (due != 0 && now >= due)
+                    if changed { keys.quit_pending = busy_feed(mut ed, chunk.view_of(), now) }
+                } else {
+                    scan.pending.push_bytes(chunk.view_of())
+                    if scan.pending.len() > 0 {
+                        keys.quit_pending = scan.drain(mut keys.ahead, chunk.len() == 0)
+                    }
+                }
             }
-        }
-        let ready = std.os.term_poll(0, std.os.POLLIN, 0)
-        if ready > 0 {
-            let n = try { std.os.Libc.read(0, mut scratch)? } catch { std.os.Errno { .. } => 0 }
-            if n > 0 { pending.push_bytes(scratch[0..n.to_u64()]) }
-            if scan_quit(mut pending) {
-                match quit_tx.try_send(true) { .Ok(_) => (), .Err(_) => () }
+            if keys.quit_pending {
                 cancel.cancel()
-            }
-            if pending.len() > 0 {
-                let bs = std.mem.replace(mut pending, std.bytes.Bytes.new())
-                match ahead_tx.try_send(bs) { .Ok(_) => (), .Err(_) => () }
+                screen.clear()
             }
         }
-        let _ = try { std.tasks.sleep(std.time.millis(50))? } catch { std.tasks.Cancelled { .. } => {
-            std.sync.Shared.release_atomic(move spin)
-            pump_finish(quit_tx, ahead_tx, cancel, mut pending)
-            return
-        } }
+        let batch = Vec.new<vt.Ev>()
+        let _ = events.drain(mut batch)
+        for ev in batch.view_of() { screen.event(ev, th) }
+        if stopping { break }
+        if !keys.quit_pending { screen.paint(ed, now - start, changed) }
+        let _ = try { std.tasks.sleep(std.time.millis(20))? } catch { std.tasks.Cancelled { .. } => break }
     }
-}
-
-/// busy 键盘泵（回合事件间隙，非阻塞）：poll(0) 有字节才 read；
-/// 3/4 → quit_pending，其余进 type-ahead。单线程分时，LuaC 不跨 worker。
-fn pump_keys(mut busy: BusyKeys) needs { std.os.Libc } {
-    let scratch: [u8; 1024] = [0; 1024]
-    loop {
-        let ready = std.os.term_poll(0, std.os.POLLIN, 0)
-        if ready <= 0 { break }
-        // poll 已就绪：read 不会阻塞；EINTR/EAGAIN 静默重轮
-        let n = try { std.os.Libc.read(0, mut scratch)? } catch { std.os.Errno { .. } => break }
-        if n <= 0 { break }
-        busy.ahead.push_bytes(scratch[0..n.to_u64()])
+    screen.finish(th)
+    cancel.close()
+    if editing {
+        keys.draft = .Some(ed)
+    } else {
+        keys.ahead.push_bytes(scan.pending.view_of())
     }
-    if scan_quit(mut busy.ahead) { busy.quit_pending = true }
+    return keys
 }

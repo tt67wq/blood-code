@@ -149,6 +149,14 @@ test "vt wiring: real engine turn streams append-only lines + status into Stdio"
     }
 }
 
+// T-16 的整批测试面，沿用临时 raw 的流式解码和中断判定。
+fn scan_quit(mut ahead: std.bytes.Bytes) -> bool {
+    let scan = BusyScan { pending: std.mem.replace(mut ahead, std.bytes.Bytes.new()) }
+    let quit = scan.drain(mut ahead, true)
+    ahead.push_bytes(scan.pending.view_of())
+    return quit
+}
+
 test "vt wiring: busy scan_quit strips Ctrl+C/Ctrl+D, keeps type-ahead, CR->LF" {
     let ahead = std.bytes.Bytes.new()
     ahead.push_bytes(b"ab\x03cd\r")
@@ -166,6 +174,67 @@ test "vt wiring: busy scan_quit strips Ctrl+C/Ctrl+D, keeps type-ahead, CR->LF" 
     assert scan_quit(mut d)
     assert d.to_str()? == "x"
 }
+
+test "vt wiring: busy scan_quit strips kitty and modifyOtherKeys Ctrl+C/Ctrl+D" {
+    for key in ["\x1b[99;5u", "\x1b[100;5u", "\x1b[99;5:2u", "\x1b[27;5;99~", "\x1b[27;5;100~"] {
+        let ahead = std.bytes.Bytes.new()
+        ahead.push_str("前${key}后\r")
+        assert scan_quit(mut ahead)
+        assert ahead.to_str()? == "前后\n"
+    }
+}
+
+test "vt wiring: busy scan_quit spares arrow keys, ordinary CSI-u and key releases" {
+    let text = "a\x1b[A\x1bOD\x1b[99u\x1b[99;5:3u\x1b[100;5:3u\x1b[27;1:3ub"
+    let ahead = std.bytes.Bytes.new()
+    ahead.push_str(text)
+    assert !scan_quit(mut ahead)
+    assert ahead.to_str()? == text
+}
+
+test "vt wiring: busy scan_quit waits for split CSI and SS3 before cancelling" {
+    let scan = BusyScan {}
+    let ahead = std.bytes.Bytes.new()
+    scan.pending.push_bytes(b"ab\x1b")
+    assert !scan.drain(mut ahead, false)
+    assert ahead.to_str()? == "ab"
+    scan.pending.push_bytes(b"[A\x1bO")
+    assert !scan.drain(mut ahead, false)
+    scan.pending.push_bytes(b"D\x1b[99;")
+    assert !scan.drain(mut ahead, false)
+    assert !scan.drain(mut ahead, true)
+    scan.pending.push_bytes(b"5ucd")
+    assert scan.drain(mut ahead, false)
+    scan.pending.push_bytes(b"\x1b[27;5;")
+    assert !scan.drain(mut ahead, false)
+    scan.pending.push_bytes(b"100~")
+    assert scan.drain(mut ahead, false)
+    assert ahead.to_str()? == "ab\x1b[A\x1bODcd"
+}
+
+test "vt wiring: busy scan_quit resolves lone ESC on the next idle poll" {
+    let scan = BusyScan {}
+    let ahead = std.bytes.Bytes.new()
+    scan.pending.push_bytes(b"\x1b")
+    assert !scan.drain(mut ahead, false)
+    assert scan.drain(mut ahead, true)
+    assert scan.pending.len() == 0 && ahead.len() == 0
+}
+
+test "vt wiring: busy scan_quit reaches Ctrl+C after kitty text subevents" {
+    let ahead = std.bytes.Bytes.new()
+    ahead.push_bytes(b"\x1b[97;1;97:98u\x03")
+    assert scan_quit(mut ahead)
+    assert ahead.to_str()? == "\x1b[97;1;97:98u"
+}
+
+test "vt wiring: busy scan_quit preserves input following ESC" {
+    let ahead = std.bytes.Bytes.new()
+    ahead.push_bytes(b"\x1bx\x1b\r\x1b\x03\x1b\x1b[A\x1b\x1b")
+    assert scan_quit(mut ahead)
+    assert ahead.to_str()? == "x\n\x1b[A"
+}
+
 // ---- T-17 空闲 raw 自绘接线（红阶段先行）----
 // raw_loop：字节流 → decode → LineState.feed → redraw_seq；cooked 路径无此面。
 
@@ -338,6 +407,12 @@ test "vt t19 wiring: settings context_window feeds status denominator (Capture f
         }
     }
     }
+}
+
+fn esc_interrupt(bs: [u8]) -> bool {
+    let ahead = std.bytes.Bytes.new()
+    ahead.push_bytes(bs)
+    return scan_quit(mut ahead)
 }
 
 test "vt t25 wiring: esc_interrupt recognizes lone ESC, kitty CSI-u ESC, spares real sequences" {
@@ -3325,53 +3400,37 @@ test "vt t52 raw loop step: empty editor file keeps current input untouched" {
 }
 
 // ---- T-53: type-ahead 多层消费（红阶段先行）----
-// 连续多个 busy 回合各自的 ahead 都不丢：consume_ahead 按批喂回同一编辑器，
-// 中断批丢弃该批及其后（T-26 语义），返回残留中断。
+// 每批直接编辑共享的草稿，回合结束时无需重放。
 
 test "vt t53: consume_ahead feeds every busy layer into the editor buffer" {
     let ed = vt.Editor.new(80, move vt.Theme.dark())
-    let l1 = std.bytes.Bytes.new()
-    l1.push_str("ab")
-    let l2 = std.bytes.Bytes.new()
-    l2.push_str("cd")
-    let layers = [l1, l2]
-    let residual = consume_ahead(mut ed, layers)
-    assert !residual
-    // 两轮 busy 的字节都在缓冲里（一层消费旧形态第二批会丢）
+    assert !busy_feed(mut ed, b"ab", 1)
+    assert !busy_feed(mut ed, b"cd", 2)
     assert vt.Editor.text(ed) == "abcd"
     assert !ed.busy
 }
 
-test "vt t53: consume_ahead interrupt layer discards that layer and the rest" {
+test "vt t53: consume_ahead stops on interrupt without losing typed text" {
     let ed = vt.Editor.new(80, move vt.Theme.dark())
-    let l1 = std.bytes.Bytes.new()
-    l1.push_str("ab")
-    let l2 = std.bytes.Bytes.new()
-    // 第二层含 Ctrl+C：该层丢弃（ab 保留），第三层不再消费
-    l2.push_bytes(b"cd\x03ef")
-    let l3 = std.bytes.Bytes.new()
-    l3.push_str("gh")
-    let layers = [l1, l2, l3]
-    let residual = consume_ahead(mut ed, layers)
-    assert residual
-    assert vt.Editor.text(ed) == "ab"
-    assert !ed.line.quit_pending
-    assert !ed.busy
+    for layer in ["ab", "cd\x03ef", "gh"] {
+        if busy_feed(mut ed, layer, 1) { break }
+    }
+    // 草稿已经可见；中断键本身不入文本，同批的普通键仍保留。
+    assert vt.Editor.text(ed) == "abcdef"
+    assert !ed.line.quit_pending && !ed.busy
+    assert vt.Editor.take_edits(mut ed).is_empty()
 }
 
 test "vt t53: consume_ahead single layer and empty layers keep T-26 semantics" {
-    // 单轮 type-ahead：字节进缓冲，不产生 Submit（busy 中 Enter 不排队）
     let ed = vt.Editor.new(80, move vt.Theme.dark())
-    let l1 = std.bytes.Bytes.new()
-    l1.push_bytes(b"hi\r")
-    let layers = [l1]
-    assert !consume_ahead(mut ed, layers)
+    assert !busy_feed(mut ed, b"hi\r", 1)
     assert vt.Editor.text(ed) == "hi"
-    // 空批列表：无操作
+    assert vt.Editor.take_edits(mut ed).is_empty()
     let e2 = vt.Editor.new(80, move vt.Theme.dark())
-    assert !consume_ahead(mut e2, [])
+    assert !busy_feed(mut e2, b"", 2)
     assert vt.Editor.text(e2) == ""
 }
+
 // ---- T-54: 折行 + 几何状态接线（红阶段先行）----
 // enter_seq 恢复 ?7h；raw_edit_loop 逐键多行不堆叠、提交按几何清块；
 // redraw_prompt 图片占位加宽后几何按加宽文本算。

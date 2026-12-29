@@ -93,6 +93,8 @@ blood-code --effort <level> ...     # 任意模式可加；level 须在模型 re
 
 回合中 ESC / Ctrl+C 只中断当前回合、回到提示符继续，不退出进程。
 
+在 raw 模式下，模型回复或执行工具时仍能编辑草稿。此时按 Enter 会保留草稿，回到空闲提示符后再按 Enter 发送。
+
 ## Slash 命令
 
 | 命令 | 说明 |
