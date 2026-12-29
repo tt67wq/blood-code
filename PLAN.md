@@ -5,12 +5,8 @@
 
 ## 1. 定性：功能迁移，不是源码翻译
 
-Zig 版 fx 只当**行为规格**用：跑它、抓输入输出、录会话样本，做成回放夹具。
-Blood 版按 Blood 的习惯重新设计，模块划分、类型、行数都不与 Zig 版对应。
-
-保真契约（只有这四样）：session 磁盘格式（自家 v2 JSONL，crc32c；**不读 fx 旧会话**）、
-网关线上协议（SSE/chat completions）、CLI 参数与交互行为、工具语义（输入输出）。
-不保真：内部模块划分、并发结构、测试代码、代码行数。
+fx 只当**行为规格**（跑它、抓输入输出、录回放夹具）；Blood 版按 Blood 习惯重设计，模块/类型/行数不对应。
+保真四样：session 磁盘格式（自家 v2 JSONL crc32c，**不读 fx 旧会话**）、网关协议（SSE/chat completions）、CLI 交互、工具语义；不保真：内部划分、并发结构、测试代码、行数。
 
 ## 2. 已定决策
 
@@ -24,20 +20,15 @@ Blood 版按 Blood 的习惯重新设计，模块划分、类型、行数都不�
 
 ## 3. 形态与包选型
 
-CLI 入口 → agent 循环（cli/engine.blood，TurnEvent 五形态+Thinking）→ gateway（pkg/http+SSE）；
-codemode 唯一模型工具（vendor/lua FFI）→ tools.* 桥 7 工具；session v2 JSONL crc32c 封帧；
-VT 纯终端交互（无参/make tui；全屏 TUI 代码已物理删除 @1cd1012）。配置 ~/.blood-code/settings.json（fx schema）。
-现成包：http+http.tls（HTTPS/SSE）、tui+terminal+ansi（输入解码/编辑器）、std.sys.Process、
-walk/fuzzy/diff/regex/syntax/md 按需。compactor/profiles/recovery 并入相邻模块不单独建包。
+CLI → agent 循环（`cli/engine.blood`，TurnEvent）→ gateway（http+SSE）；唯一模型工具 `codemode`（vendor/lua FFI）→ tools.* 桥 7 工具；session v2 JSONL crc32c；VT 纯终端（无参/make tui；全屏 TUI 已删 @1cd1012）；配置 `~/.blood-code/settings.json`（fx schema）。
+现成包：http/http.tls、tui+terminal+ansi、std.sys.Process、walk/fuzzy/diff/regex/syntax/md 按需；compactor/profiles/recovery 并入相邻模块。
 
 ## 4. 风险与红线
 
-- **Blood pre-alpha**：1.0 前不保兼容。workspace.blood 锁 toolchain（当前 0.0.26），升级单独排期并 blood pkg update 对齐 pin。
-- **并发重新设计**：Blood 无隐藏引用计数，Channel/Shared 是显式线性类型，不能照抄 Zig 线程结构（Zig 版 63 个文件用线程共享）。
-- **行为遗漏**：夹具没覆盖的边角行为会丢。自用中发现缺啥补啥，不追求一次覆盖。
-- **会话数据**：写路径先过回放测试再上线；起步只读旧格式。
-- **HashDoS**：来自模型/网络的键用 std.SecureMap，不用 Map/Set。
-- **无权限门**：模型可直跑任意命令，个人机自担。
+- **Blood pre-alpha**：1.0 前不保兼容；`workspace.blood` 锁 toolchain（0.0.26），升级单独排期。
+- **并发**：Blood 无隐藏引用计数，Channel/Shared 显式线性，不照抄 Zig 线程结构。
+- **行为遗漏**：夹具没覆盖的边角会丢，自用中缺啥补啥；**会话数据**：写路径先过回放测试。
+- **HashDoS**：模型/网络来的键用 `std.SecureMap`；**无权限门**：模型可直跑任意命令，个人机自担。
 
 ## 5. 施工总则
 
@@ -52,12 +43,11 @@ walk/fuzzy/diff/regex/syntax/md 按需。compactor/profiles/recovery 并入相�
 ## 6. 仓库结构
 
 ```
-blood-code/
-  PLAN.md  fixtures/  Makefile  bin/(gitignore)
-  blood-code/            # workspace（workspace.blood 锁 toolchain + grants）
+blood-code/            # 仓库根：PLAN.md fixtures/ Makefile bin/(gitignore)
+  blood-code/          # workspace（workspace.blood 锁 toolchain + grants）
     lua/ config/ gateway/ session/ compactor/ bridge/
-    cli/                 # main/engine/vt/resume/prompt/loop
-    vt/                  # VT 纯终端面（LineState grapheme 编辑器/status_line/事件渲染）
+    cli/               # main/engine/vt/resume/prompt/loop
+    vt/                # VT 纯终端面（LineState 编辑器/status_line/事件渲染）
     spike_http/ spike_tui/   # M0 探路存档
 ```
 
@@ -80,8 +70,7 @@ M0–M5 + T-16..T-87 全部完成（详情见 git log 与 .agents/tasks/）；�
 - **假网关 cancel 坑（T-21）**：`Net.accept_nonblocking` 不查 cancel token；cancel 后 `Net.connect` poke 一下 listener 再 join；replies 末尾加 done 哨兵
 - **Blood 闭包传参坑（T-22）**：多行块闭包 `{ x => { ... } }` 后不能再跟实参；捕获闭包不能 let 绑定；cancel 参数放闭包形参之前
 - 测量教训：宽字符行比对以 raw 字节为权威；termios 恢复以子进程内 stty 为权威；流式判定用内容 hash 采样 + 长任务 ≥1.5s 窗
-- codemode 预算头是 Lua `-- @options:`；macOS 无 timeout 命令（python subprocess 包超时）
-- `rex window ls --json` 字段是 `label`；skill 发现只认 4 根（.claude/.agents skills）
+- codemode 预算头是 Lua `-- @options:`；macOS 无 timeout（python subprocess 包超时）；`rex window ls --json` 字段是 `label`；skill 发现只认 4 根（.claude/.agents skills）
 
 ### PR 台账（tt67wq/blood-code，2026-12-29）
 
