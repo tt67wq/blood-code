@@ -1,0 +1,157 @@
+namespace session
+
+priv const FIRST_SESSION: str = "/home/.blood-code/sessions/v2/one"
+priv const SECOND_SESSION: str = "/home/.blood-code/sessions/v2/two"
+priv const BLOBS: str = "/home/.blood-code/blobs"
+
+test "tool blob: small and exactly 16 KiB stay inline, with no store" {
+    provide { std.sim.SimDisk(), std.sys.SimFs } {
+        std.sys.Fs.make_dir_all(FIRST_SESSION)?
+        for text in ["", "中文", std.text.repeat("x", 16_384)] {
+            let live = project_tool_result(FIRST_SESSION, text, .Live)
+            let replayed = project_tool_result(FIRST_SESSION, text, .Replay)
+            assert live.content == text && live.warning.is_empty()
+            assert replayed.content == text && replayed.warning.is_empty()
+        }
+        assert !std.sys.Fs.exists(BLOBS)?
+    }
+}
+
+test "tool blob: raw BLAKE3 key, UTF-8 preview and read-only reuse across sessions" {
+    provide { std.sim.SimDisk(), std.sys.SimFs } {
+        std.sys.Fs.make_dir_all(FIRST_SESSION)?
+        std.sys.Fs.make_dir_all(SECOND_SESSION)?
+        let head = std.text.repeat("中", 682)
+        let text = "${head}文${std.text.repeat("x", 14_336)}"
+        assert text.len() == 16_385
+        let h = std.hash.Blake3.new()
+        h.update(text)
+        let path = "${BLOBS}/${std.enc.hex_32(h.finish())}"
+        let first = project_tool_result(FIRST_SESSION, text, .Live)
+        assert first.warning.is_empty()
+        assert first.content == "${head}\n\n[Full tool result (16385 bytes): ${path}]"
+        assert std.sys.Fs.read_text(path)? == text
+        let before = std.sys.Fs.stat(path)?
+        // A second write would fail, including a redundant staging write.
+        std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 2, space: 0 })
+        let second = project_tool_result(SECOND_SESSION, text, .Live)
+        assert second.content == first.content && second.warning.is_empty()
+        let replayed = project_tool_result(SECOND_SESSION, text, .Replay)
+        assert replayed.content == first.content && replayed.warning.is_empty()
+        assert std.sys.Fs.stat(path)? == before
+        assert std.sys.Fs.list(BLOBS)?.len() == 1
+    }
+}
+
+test "tool blob: projection preserves sealed log, missing blob replays verbatim without repair" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sim.SimClockStore(), std.sim.SimClock } {
+        std.sys.Fs.make_dir_all(FIRST_SESSION)?
+        let log = session.Log.create(FIRST_SESSION, "one", "/ws")?
+        let text = "${std.text.repeat("x", 16_384)}\n\"尾部\""
+        log.append_tool_result(1, "call", text)?
+        let file = "${FIRST_SESSION}/log.jsonl"
+        let raw = std.sys.Fs.read_text(file)?
+        let frames = session.replay(file)?
+        assert frames[1].text == text && frames[1].tool_call_id == "call"
+        let legacy = project_tool_result(FIRST_SESSION, frames[1].text, .Replay)
+        assert legacy.content == text && !legacy.warning.is_empty()
+        assert !std.sys.Fs.exists(BLOBS)?
+        let live = project_tool_result(FIRST_SESSION, text, .Live)
+        assert live.content.starts_with("${std.text.repeat("x", 2048)}\n")
+        let other = project_tool_result(FIRST_SESSION, "${text}!", .Live)
+        assert other.content != live.content && other.warning.is_empty()
+        assert std.sys.Fs.list(BLOBS)?.len() == 2
+        let again = project_tool_result(FIRST_SESSION, frames[1].text, .Replay)
+        assert again.content == live.content
+        std.sys.Fs.remove("${BLOBS}/${std.enc.hex_32(std.hash.blake3(text))}")?
+        let missing = project_tool_result(FIRST_SESSION, frames[1].text, .Replay)
+        assert missing.content == text && !missing.warning.is_empty()
+        assert std.sys.Fs.list(BLOBS)?.len() == 1
+        assert std.sys.Fs.read_text(file)? == raw
+    }
+}
+
+test "tool blob: wrong bytes and links never replace or impersonate a blob" {
+    provide { std.sim.SimDisk(), std.sys.SimFs } {
+        std.sys.Fs.make_dir_all(BLOBS)?
+        let text = std.text.repeat("x", 16_385)
+        let path = "${BLOBS}/${std.enc.hex_32(std.hash.blake3(text))}"
+        let damaged = std.text.repeat("y", 16_385)
+        std.sys.write_text(path, damaged)?
+        let live = project_tool_result(FIRST_SESSION, text, .Live)
+        let replayed = project_tool_result(FIRST_SESSION, text, .Replay)
+        assert live.content == text && !live.warning.is_empty()
+        assert replayed.content == text && !replayed.warning.is_empty()
+        assert std.sys.Fs.read_text(path)? == damaged
+        std.sys.Fs.remove(path)?
+        std.sys.write_text("/other", text)?
+        std.sys.Fs.symlink("/other", path)?
+        let linked = project_tool_result(FIRST_SESSION, text, .Live)
+        assert linked.content == text && !linked.warning.is_empty()
+        assert std.sys.Fs.read_link(path)? == "/other"
+    }
+}
+
+test "tool blob: inaccessible storage and unknown session roots fall back safely" {
+    provide { std.sim.SimDisk(), std.sys.SimFs } {
+        std.sys.Fs.make_dir_all(FIRST_SESSION)?
+        std.sys.Fs.make_dir_all("/other")?
+        std.sys.Fs.symlink("/other", BLOBS)?
+        let text = std.text.repeat("x", 16_385)
+        let unavailable = project_tool_result(FIRST_SESSION, text, .Live)
+        assert unavailable.content == text && !unavailable.warning.is_empty()
+        assert std.sys.Fs.list("/other")?.len() == 0
+    }
+    provide { std.sim.SimDisk(), std.sys.SimFs } {
+        let text = std.text.repeat("x", 16_385)
+        for dir in ["", "relative", "/unrelated/sessions/v2/one"] {
+            let unknown = project_tool_result(dir, text, .Live)
+            assert unknown.content == text && !unknown.warning.is_empty()
+        }
+        assert std.sys.Fs.list("/")?.len() == 0
+    }
+}
+
+test "tool blob: short write exposes no partial result or temporary file" {
+    provide { std.sim.SimDisk(), std.sys.SimFs } {
+        std.sys.Fs.make_dir_all(FIRST_SESSION)?
+        std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0, short_write_at: 1 })
+        let text = std.text.repeat("x", 16_385)
+        let failed = project_tool_result(FIRST_SESSION, text, .Live)
+        assert failed.content == text && !failed.warning.is_empty()
+        assert std.sys.Fs.list(BLOBS)?.len() == 0
+        let retry = project_tool_result(FIRST_SESSION, text, .Live)
+        assert retry.warning.is_empty() && retry.content != text
+        assert std.sys.Fs.list(BLOBS)?.len() == 1
+    }
+}
+
+test "tool blob: an existing publication wins even after the miss check" {
+    provide { std.sim.SimDisk(), std.sys.SimFs } {
+        std.sys.Fs.make_dir_all(BLOBS)?
+        let path = "${BLOBS}/winner"
+        std.sys.write_text(path, "first")?
+        let before = std.sys.Fs.stat(path)?
+        assert !publish_blob(path, "second")?
+        assert std.sys.Fs.stat(path)? == before
+        assert std.sys.Fs.read_text(path)? == "first"
+        assert std.sys.Fs.list(BLOBS)?.len() == 1
+    }
+}
+
+test "tool blob: coverage accepts only the original or a complete projection of it without IO" {
+    let raw = std.text.repeat("x", 16_385)
+    let hash = std.enc.hex_32(std.hash.blake3(raw))
+    let preview = "${std.text.repeat("x", 2048)}\n\n[Full tool result (16385 bytes): ${BLOBS}/${hash}]"
+    assert tool_result_matches(raw, raw)
+    assert tool_result_matches(raw, preview)
+    assert !tool_result_matches("x", preview)
+    assert !tool_result_matches("${std.text.repeat("x", 16_384)}y", preview)
+    assert !tool_result_matches(raw, preview.replace("16385 bytes", "16384 bytes"))
+    assert !tool_result_matches(raw, preview.replace("/blobs/", "/sessions/"))
+    assert !tool_result_matches(raw, preview.replace("/home/", "/a/../home/"))
+    assert !tool_result_matches(raw, preview.replace("/home/", "/"))
+    assert !tool_result_matches(raw, preview.replace(hash, std.text.repeat("0", 64)))
+    assert !tool_result_matches(raw, "y${preview[1..]}")
+    assert !tool_result_matches(raw, "${preview} extra")
+}

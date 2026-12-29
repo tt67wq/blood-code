@@ -1,0 +1,203 @@
+namespace cli
+
+// No listener or peer. Hand one small SSE response to each request on SimNet
+// and capture the actual request bytes on SimFs for prompt assertions.
+priv layer ToolReplies(replies: Vec<str>): std.sys.Net needs { std.sys.Net, std.sys.Fs } {
+    let next: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    fn connect(_addr: std.sys.SocketAddr, _timeout: Option<std.os.Timespec>) -> std.os.Fd fails { std.sys.IoError } {
+        return std.sys.Net.socket(.V4, .Stream)?
+    }
+    fn send_from(_fd: std.os.Fd, tx: std.bytes.Bytes, from: u64) -> u64 fails { std.sys.IoError } {
+        let i = next.load(.Acquire)
+        let file = std.sys.Fs.open("/request-${i}", .Append)?
+        defer std.sys.Fs.close_quiet(move file)
+        std.sys.Fs.write_all(file, tx.view_range(from, tx.len()))?
+        return tx.len() - from
+    }
+    fn recv_upto(_fd: std.os.Fd, mut into: std.bytes.Bytes, _spare: u64) -> u64 {
+        let i = next.fetch_add(1, .AcqRel)
+        if i >= replies.len() { return 0 }
+        into.push_str(replies[i])
+        return replies[i].len()
+    }
+    ..
+}
+
+priv fn request_message(request: u64, index: u64) -> str
+    needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad }
+{
+    let wire = std.sys.Fs.read_text("/request-${request}")?
+    let start = wire.find("\r\n\r\n")? + 4
+    let body = std.json.Cursor.new(wire[start..])
+    return body.field("messages")?.index(index)?.field("content")?.as_str()?
+}
+
+test "tool view: live event and log stay complete, request and resume share a preview" {
+    let args = "{\"script\":\"text(string.rep('x', 16384) .. 'TAIL')\"}"
+    let replies: Vec<str> = [
+        sse_reply([tool_chunk("call_a", args), finish_chunk()], true),
+        sse_reply([delta_chunk("final")], true),
+        sse_reply([delta_chunk("continued")], true),
+        sse_reply([delta_chunk("fallback")], true),
+    ]
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sim.SimClockStore(), std.sim.SimNetStore(), std.sim.SimTapeStore(), std.sim.NetEnv,
+        std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home"), ("PWD", "/ws")])?), std.sys.Process.Test, std.sys.Random.Fixed, std.sys.Stdio.Capture,
+        http.LiteralLookup, http.TlsNone, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+        provide { ToolReplies(replies) } {
+            let dir = resume_dir("/home", "one")
+            let t = turn_with_log(dir, "one")?
+            let messages = base_messages()
+            let events = Vec.new<str>()
+            let out = run_turn(settings_for(80), mut t, mut messages, 128_000, .None, { ev => events.push(event_line(ev)) })?
+            let text = "${std.text.repeat("x", 16_384)}TAIL"
+            assert out.done && out.final_text == "final"
+            assert events[1] == "T:call_a:${text}"
+            let frames = session.replay("${dir}/log.jsonl")?
+            assert frames[3].text == text && frames[3].tool_call_id == "call_a"
+            assert history_from(dir, frames.view_of())[2].content == text
+            let preview = messages[3].content.clone()
+            assert preview.contains("/home/.blood-code/blobs/") && !preview.contains("TAIL")
+            assert out.messages[3].content == preview
+            assert request_message(1, 3)? == preview
+            assert history("${dir}/log.jsonl")?[2].content == preview
+            assert covered_seq(frames.view_of(), messages.view_of(), 4) == 4
+            let wrong = messages.clone()
+            wrong[3].tool_call_id = "call_b"
+            assert covered_seq(frames.view_of(), wrong.view_of(), 4) == 0
+
+            let ctx = VtContext {}
+            let context = dispatch_slash(slash_req("/context"), mut t, mut messages, 128_000, mut ctx)?
+            assert slash_text(context).contains("tool ${preview.len() / 4} (1)")
+            let other = turn_with_log(resume_dir("/home", "other"), "other")?
+            let restored = base_messages()
+            let ok = dispatch_slash(slash_req("/resume one"), mut other, mut restored, 128_000, mut ctx)?
+            assert slash_text(ok).contains("resumed one") && !slash_text(ok).contains("warning")
+            assert restored[3].content == preview && restored[3].tool_call_id == "call_a"
+            assert other.history[2].content == text
+            let after = dispatch_slash(slash_req("/context"), mut other, mut restored, 128_000, mut ctx)?
+            assert slash_text(after) == slash_text(context)
+
+            std.sys.write_text("/home/.blood-code/settings.json",
+                r#"{"provider":"fake","providers":{"fake":{"base_url":"http://127.0.0.1/v1"}},"models":{"fake":"fake-model"}}"#)?
+            let resumed = prepare_resume("one", ["next"])?
+            assert resumed.history[2].content == text
+            assert ask_resume("one", ["continue"])? == 0
+            assert request_message(2, 3)? == preview
+            assert std.sys.Stdio.Capture.stderr_text()?.is_empty()
+            let blobs = "/home/.blood-code/blobs"
+            let path = "${blobs}/${std.sys.Fs.list(blobs)?[0].name}"
+            std.sys.Fs.remove(path)?
+            let missing = prepare_resume("one", ["again"])?
+            assert missing.history[2].content == text
+            assert std.sys.Stdio.Capture.stderr_text()?.is_empty()
+            assert ask_resume("one", ["fallback"])? == 0
+            assert request_message(3, 3)? == text
+            assert std.sys.Stdio.Capture.stderr_text()?.contains("warning: tool result blob missing")
+            assert std.sys.Fs.list(blobs)?.len() == 0
+            std.sys.write_text(path, "broken")?
+            let bad = SlashOutcome.new()
+            resume_into("one", mut other, mut restored, mut ctx, mut bad)?
+            assert slash_text(bad).contains("warning: tool result blob corrupt") && bad.lines[0].err
+            assert restored[3].content == text
+            assert std.sys.Fs.read_text(path)? == "broken"
+        }
+    }
+}
+
+test "tool view: two manual summaries anchor to projected results and do not replay covered tools" {
+    let arg1 = "{\"script\":\"text(string.rep('x', 16384) .. 'A')\"}"
+    let arg2 = "{\"script\":\"text(string.rep('x', 16384) .. 'B')\"}"
+    let replies: Vec<str> = [
+        sse_reply([tool_chunk("same", arg1), finish_chunk()], true),
+        sse_reply([delta_chunk("answer one")], true),
+        sse_reply([delta_chunk("summary one")], true),
+        sse_reply([tool_chunk("same", arg2), finish_chunk()], true),
+        sse_reply([delta_chunk("answer two")], true),
+        sse_reply([delta_chunk("summary two")], true),
+    ]
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sim.SimClockStore(), std.sim.SimNetStore(), std.sim.SimTapeStore(), std.sim.NetEnv,
+        std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home"), ("PWD", "/ws")])?), std.sys.Process.Test, std.sys.Random.Fixed, std.sys.Stdio.Capture,
+        http.LiteralLookup, http.TlsNone, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+        provide { ToolReplies(replies) } {
+            let dir = resume_dir("/home", "two")
+            let t = turn_with_log(dir, "two")?
+            t.settings = settings_for(80)
+            let messages = base_messages()
+            let ctx = VtContext {}
+            let first = run_turn(settings_for(80), mut t, mut messages, 128_000, .None, { _ => () })?
+            let first_view = first.messages[3].content.clone()
+            let _ = dispatch_slash(slash_req("/compact"), mut t, mut messages, 200, mut ctx)?
+            let file = "${dir}/log.jsonl"
+            let one = session.replay(file)?
+            assert one[5].covers_through_seq == 4 && one[5].summary == "summary one"
+            assert first_view.contains("/blobs/")
+            let prompt1 = request_message(2, 1)?
+            assert prompt1.contains(first_view) && !prompt1.contains(one[3].text)
+            resume_into("two", mut t, mut messages, mut ctx, mut SlashOutcome.new())?
+            assert messages.len() == 4 && messages[2].content.contains("summary one")
+            t.log.append_user(t.turn, "next")?
+            messages.push(gateway.ChatMessage { role: "user", content: "next" })
+            let second = run_turn(settings_for(80), mut t, mut messages, 128_000, .None, { _ => () })?
+            let second_view = second.messages[6].content.clone()
+            assert second_view != first_view && second_view.contains("/blobs/")
+            resume_into("two", mut t, mut messages, mut ctx, mut SlashOutcome.new())?
+            assert messages[6].content == second_view
+            let _ = dispatch_slash(slash_req("/compact"), mut t, mut messages, 200, mut ctx)?
+            let two = session.replay(file)?
+            assert two[10].covers_through_seq == 9 && two[10].summary == "summary two"
+            assert !session.tool_result_matches(two[8].text, first_view)
+            let prompt2 = request_message(5, 1)?
+            assert prompt2.contains("summary one") && prompt2.contains(second_view)
+            assert !prompt2.contains(first_view) && !prompt2.contains(two[8].text)
+            assert std.sys.Fs.list("/home/.blood-code/blobs")?.len() == 2
+            std.sys.Fs.remove_tree("/home/.blood-code/blobs")?
+            let check = SlashOutcome.new()
+            resume_into("two", mut t, mut messages, mut ctx, mut check)?
+            assert !slash_text(check).contains("warning")
+            let final = history(file)?
+            assert final.len() == 3 && final[0].content == "q"
+            assert final[1].content == messages[2].content && final[1].content.contains("summary two")
+            assert final[2].content == "answer two"
+            assert std.sys.Stdio.Capture.stderr_text()?.is_empty()
+        }
+    }
+}
+
+test "tool view: projection preserves resolved images and other roles under a short home" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sim.SimClockStore(), std.sim.SimClock } {
+        let dir = resume_dir("/h", "s")
+        let log = open_log("/h", "s", "/ws")?
+        let raw = std.text.repeat("中", 5500)
+        log.append_user_images(1, raw, ["images/1.png"])?
+        log.append_assistant_tools(1, "[{\"id\":\"a\"},{\"id\":\"b\"}]")?
+        log.append_tool_result(1, "a", raw)?
+        log.append_tool_result(1, "b", "small")?
+        log.append_assistant(1, raw)?
+        let live = session.project_tool_result(dir, raw, .Live)
+        assert live.content.contains("/h/.blood-code/blobs/")
+        let messages = history("${dir}/log.jsonl")?
+        assert messages[0].content == raw && messages[0].images[0] == "${dir}/images/1.png"
+        assert messages[2].content == live.content && messages[2].tool_call_id == "a"
+        assert messages[3].content == "small" && messages[3].tool_call_id == "b"
+        assert messages[4].content == raw
+    }
+}
+
+test "tool view: VT startup reports the projected tool budget" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sim.SimClockStore(), std.sim.SimNetStore(), std.sim.SimTapeStore(), std.sim.NetEnv,
+        std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home"), ("PWD", "/ws")])?), std.sys.Process.Test, std.sys.Random.Fixed, std.sys.Stdio.Capture,
+        http.LiteralLookup, http.TlsNone, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+        let t = turn_with_log(resume_dir("/home", "startup"), "startup")?
+        std.sys.write_text("/home/.blood-code/settings.json",
+            r#"{"provider":"fake","providers":{"fake":{"base_url":"http://127.0.0.1/v1"}},"models":{"fake":"fake-model"}}"#)?
+        let raw = std.text.repeat("x", 16_385)
+        t.log.append_assistant_tools(1, "[{\"id\":\"call\"}]")?
+        t.log.append_tool_result(1, "call", raw)?
+        let preview = session.project_tool_result(t.dir, raw, .Live)
+        assert preview.warning.is_empty()
+        std.sys.Stdio.Capture.set_tty(true)
+        std.sys.Stdio.Capture.feed_text("/context\n/quit\n")
+        assert vt_session("startup")? == 0
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("tool ${preview.content.len() / 4} (1)")
+    }
+}

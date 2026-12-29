@@ -81,7 +81,9 @@ pub fn history(path: str) -> Vec<gateway.ChatMessage> needs { std.sys.Fs } fails
     let frames = session.replay(path)?
     // 裸文件名（无父目录）= 会话目录就是 cwd：相对图片名原样透传。
     let dir = std.path.parent(path) ?? ""
-    return history_in(dir, frames.view_of())
+    let messages = history_from(dir, frames.view_of())
+    project_history(dir, mut messages, { _ => () })
+    return messages
 }
 
 /// Checkpoint + tail replay: the newest context_checkpoint's summary stands

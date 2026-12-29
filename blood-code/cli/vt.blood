@@ -416,6 +416,7 @@ pub fn vt_session(id: str) -> u8
     ], theme)?
     if !fresh {
         emit_lines(vt.prefill_lines_cols(hist_of(t.history.view_of()).view_of(), theme, out_cols()).view_of(), theme)?
+        project_history(t.dir, mut messages, { warning => std.sys.Stdio.eprintln(warning) })
     }
     return vt_run(mut t, mut messages, budget, theme)?
 }
@@ -1110,6 +1111,7 @@ fn resume_into(id: str, mut t: Turn, mut messages: Vec<gateway.ChatMessage>, mut
     ctx.title = ""
     if !stored_title.is_empty() { set_session_title(stored_title, mut ctx) }
     ctx.resume_pick = .None
+    project_history(t.dir, mut messages, { warning => out.lines.push(vt.Line { text: "${warning}\n", err: true }) })
     out.line("resumed ${id} (${messages.len()} messages)")
 }
 

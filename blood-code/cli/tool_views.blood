@@ -1,0 +1,12 @@
+namespace cli
+
+/// Project only the model's working messages after checkpoint filtering and
+/// image resolution. The original history remains available for display.
+priv fn project_history(dir: str, mut messages: Vec<gateway.ChatMessage>, warn: str -> ()) needs { std.sys.Fs } {
+    for i in 0..messages.len() {
+        if messages[i].role != "tool" { continue }
+        let projected = session.project_tool_result(dir, messages[i].content, .Replay)
+        if !projected.warning.is_empty() { warn(projected.warning) }
+        messages[i].content = projected.content
+    }
+}
