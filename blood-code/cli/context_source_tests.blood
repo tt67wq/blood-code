@@ -133,3 +133,34 @@ test "context source: separate tool frames, visible late UTF-8 matches and bound
         assert context_sources(t, messages.view_of(), long)[0].contains("keyword too long")
     }
 }
+
+test "t83 context source: multi-block active summary exposes originals and rejects mismatch" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sim.SimClockStore(), std.sim.SimClock } {
+        let t = slash_turn_for("/s", "t83src", "fake")?
+        t.log.append_user(1, "pin")?
+        t.log.append_assistant(1, "first answer")?
+        t.log.append_user(2, "second question")?
+        t.log.append_assistant(2, "second answer")?
+        let blocks = [
+            session.SummaryBlock { from_seq: 1, to_seq: 3, level: 0, summary: "block one" },
+            session.SummaryBlock { from_seq: 4, to_seq: 5, level: 1, summary: "block two" },
+        ]
+        t.log.append_checkpoint(5, "block two", session.CheckpointScope { turn: 2 }, blocks)?
+        t.log.append_user(3, "tail")?
+        let frames = session.replay("/s/log.jsonl")?
+        let messages = slash_messages()
+        messages.push(gateway.ChatMessage { role: "user", content: "pin" })
+        messages.push(compactor.summary_message("block one"))
+        messages.push(compactor.summary_message("block two"))
+        messages.push(gateway.ChatMessage { role: "user", content: "tail" })
+        let lines = source_lines(frames.view_of(), messages.view_of(), "", t.reset_seq)
+        assert lines.len() == 4
+        assert lines[0] == "checkpoint seq 6 / covered seq 1..5"
+        assert lines[1] == "seq 5 assistant: second answer"
+        assert lines[2] == "seq 4 user: second question"
+        assert lines[3] == "seq 3 assistant: first answer"
+        messages[2] = compactor.summary_message("changed")
+        let stale = source_lines(frames.view_of(), messages.view_of(), "", t.reset_seq)
+        assert stale.len() == 1 && stale[0].contains("no active checkpoint")
+    }
+}

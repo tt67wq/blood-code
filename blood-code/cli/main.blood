@@ -208,6 +208,11 @@ pub fn compact_messages(messages: [gateway.ChatMessage], p: compactor.Plan, summ
     return out
 }
 
+pub fn compact_messages_blocks(messages: [gateway.ChatMessage], p: compactor.Plan, blocks: [session.SummaryBlock]) -> Vec<gateway.ChatMessage> {
+    let out = Vec.new<gateway.ChatMessage>()
+    return out
+}
+
 /// Best-effort git branch for the turn context ("" outside a repo).
 fn git_branch() -> str needs { std.sys.Process, std.sys.Clock, std.sys.Fs } {
     let out = try { std.sys.Process.run(std.sys.command("git branch --show-current"))? } catch {

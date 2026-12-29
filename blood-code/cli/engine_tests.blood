@@ -35,7 +35,7 @@ fn finish_chunk() -> str {
 
 /// 假网关：监听 127.0.0.1:port，按请求顺序回放 replies。
 /// Content-Length 请求体读完整才回下一段（compaction 的纯文本请求也走这里）。
-fn fake_gateway(port: u16, replies: [str], tok: std.tasks.CancelToken) -> u64 needs { std.sys.Net, std.tasks.Tasks } fails { std.sys.IoError } {
+fn fake_gateway(port: u16, replies: [str], tok: std.tasks.CancelToken, capture_dir: str = "") -> u64 needs { std.sys.Net, std.tasks.Tasks, std.sys.Fs } fails { std.sys.IoError } {
     let listener = std.sys.Net.listen(.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f00_0001 }, port: port }, std.sys.ListenOptions {})?
     defer std.sys.Net.close_quiet(move listener)
     let served: u64 = 0
@@ -64,6 +64,9 @@ fn fake_gateway(port: u16, replies: [str], tok: std.tasks.CancelToken) -> u64 ne
             let want = content_length(s)
             if buf.len() >= head_end + want { break () }
         }
+        if !capture_dir.is_empty() {
+            std.sys.write_text("${capture_dir}/req-${served}.txt", buf.to_str() ?? "")?
+        }
         std.sys.Net.send(conn, std.bytes.of_str(reply).view_of())?
         std.sys.Net.shutdown_write(conn)?
         served += 1
@@ -77,6 +80,15 @@ fn content_length(head: str) -> u64 {
     let rest = lower[at + 15..]
     let .Some(nl) = try { .Some(rest.find("\r\n")?) } catch { NotFound {} => .None } else { return 0 }
     return std.num.parse_u64(rest[0..nl].trim()) ?? 0
+}
+
+fn capture_body(dir: str, n: u64) -> str needs { std.sys.Fs } {
+    let raw = try { std.sys.Fs.read_text("${dir}/req-${n}.txt")? } catch {
+        std.sys.IoError { .. } => return "",
+        std.Malformed { .. } => return "",
+    }
+    let at = try { raw.find("\r\n\r\n")? } catch { NotFound {} => return "" }
+    return raw[at + 4u64..raw.len()].clone()
 }
 
 /// 收集到的事件压成一行文本，便于顺序断言。
@@ -207,7 +219,7 @@ test "engine: compaction emits Compacted and writes checkpoint frame" {
                 // 压缩升级 A：首条 user 固定保留（messages[1] 是 base 的 "q"），摘要退到 messages[2]
                 assert out.messages[1].role == "user"
                 assert out.messages[1].content == "q"
-                assert out.messages[2].content.contains("[conversation summary]")
+                assert out.messages[2].content == compactor.summary_message("要点：早期讨论了长内容").content
                 let frames = session.replay("${dir}/log.jsonl")?
                 // created + user + checkpoint + assistant final
                 assert frames.len() == 4
@@ -217,6 +229,11 @@ test "engine: compaction emits Compacted and writes checkpoint frame" {
                 // covered_seq 找不到锚 → 退回最后一个 checkpoint 之前的安全帧 = 0。
                 assert frames[2].covers_through_seq == 0
                 assert frames[2].summary == "要点：早期讨论了长内容"
+                assert frames[2].blocks.len() == 1
+                assert frames[2].blocks[0].from_seq == 1
+                assert frames[2].blocks[0].to_seq == frames[2].covers_through_seq
+                assert frames[2].blocks[0].level == 0
+                assert frames[2].blocks[0].summary == "要点：早期讨论了长内容"
             } catch { e => { src.cancel(); fail e } }
         }
     }
@@ -686,7 +703,7 @@ test "engine: summary failure then ClientError.Response 400 hard-fails without r
     }
 }
 
-test "engine: second compaction checkpoint covers only its own prefix; newest checkpoint wins on resume" {
+test "engine t83: second compaction appends block, summary prompt skips old block, stable prefix" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
         let port1: u16 = 39825
         let port2: u16 = 39826
@@ -697,22 +714,29 @@ test "engine: second compaction checkpoint covers only its own prefix; newest ch
         let td = std.r#test.TempDir.with_prefix("t14c3")?
         defer td.close()?
         let dir = td.join("c3")?
+        let cap1 = td.join("cap1")?
+        let cap2 = td.join("cap2")?
+        std.sys.Fs.make_dir_all(cap1)?
+        std.sys.Fs.make_dir_all(cap2)?
         std.sys.Fs.make_dir_all(dir)?
         let log = session.Log.create(dir, "c3", "/ws")?
         log.append_user(1u64, long)?
         log.append_assistant(1u64, long)?
         log.append_user(2u64, "第二次提问")?
         let t0 = Turn { msg: "第二次提问", settings: settings_for(port1), home: "/home", id: "c3", dir: dir.clone(), log: log, turn: 2u64 }
+        let summary1 = "要点一：早期长内容"
+        let summary2 = "要点二：含第一次回答与第二次提问"
+        let msg1 = compactor.summary_message(summary1).content
         // 第一段：第一次压缩（摘要请求 + 主请求）
         let replies1 = [
-            sse_reply([delta_chunk("要点一：早期长内容")], true),
+            sse_reply([delta_chunk(summary1)], true),
             sse_reply([delta_chunk(long_reply)], true),
         ]
         let src1 = std.tasks.CancelSource.new()
         defer src1.close()
         let t = t0
         scope {
-            let server = fork { fake_gateway(port1, replies1, src1.token())? }
+            let server = fork { fake_gateway(port1, replies1, src1.token(), cap1)? }
             try {
                 let messages = Vec.new<gateway.ChatMessage>()
                 messages.push(gateway.ChatMessage { role: "system", content: "sys" })
@@ -726,26 +750,34 @@ test "engine: second compaction checkpoint covers only its own prefix; newest ch
                 let .Some(out1) = o1 else { fail std.sys.IoError { path: "run_turn 1 failed", kind: .Other { code: 1 } } }
                 assert served == 2
                 assert out1.final_text == long_reply
+                assert out1.messages[0].role == "system" && out1.messages[0].content == "sys"
+                assert out1.messages[1].role == "user" && out1.messages[1].content == long
+                assert out1.messages[2].role == "user" && out1.messages[2].content == msg1
             } catch { e => { src1.cancel(); fail e } }
         }
         // 第二段走真 resume 形态：crc replay → history_from 重建 → 本轮 user 帧落盘
         let frames1 = session.replay("${dir}/log.jsonl")?
         let hist1 = history_from("", frames1.view_of())
+        assert hist1.len() == 4
+        assert hist1[0].content == long
+        assert hist1[1].content == msg1
+        assert hist1[2].content == "第二次提问"
+        assert hist1[3].content == long_reply
         t.log.append_user(3u64, "第三次提问")?
         t.turn = 3u64
         let replies2 = [
-            sse_reply([delta_chunk("要点二：含第一次回答与第二次提问")], true),
+            sse_reply([delta_chunk(summary2)], true),
             sse_reply([delta_chunk("第二次压缩后回答")], true),
         ]
         let src2 = std.tasks.CancelSource.new()
         defer src2.close()
         scope {
-            let server = fork { fake_gateway(port2, replies2, src2.token())? }
+            let server = fork { fake_gateway(port2, replies2, src2.token(), cap2)? }
             try {
                 let m2 = Vec.new<gateway.ChatMessage>()
                 m2.push(gateway.ChatMessage { role: "system", content: "sys" })
                 for m in hist1.view_of() {
-                    m2.push(gateway.ChatMessage { role: m.role.clone(), content: m.content.clone(), tool_calls_json: m.tool_calls_json.clone(), tool_call_id: m.tool_call_id.clone() })
+                    m2.push(gateway.ChatMessage { role: m.role.clone(), content: m.content.clone(), tool_calls_json: m.tool_calls_json.clone(), tool_call_id: m.tool_call_id.clone(), images: m.images.clone() })
                 }
                 m2.push(gateway.ChatMessage { role: "user", content: "第三次提问" })
                 let events2 = Vec.new<str>()
@@ -755,30 +787,54 @@ test "engine: second compaction checkpoint covers only its own prefix; newest ch
                 let .Some(out2) = o2 else { fail std.sys.IoError { path: "run_turn 2 failed", kind: .Other { code: 1 } } }
                 assert served == 2
                 assert out2.final_text == "第二次压缩后回答"
+                // 稳定前缀：sys/首问/块1 与第一次压缩后逐字节相同。
+                assert out2.messages[0].role == "system" && out2.messages[0].content == "sys"
+                assert out2.messages[1].role == "user" && out2.messages[1].content == long
+                assert out2.messages[2].role == "user" && out2.messages[2].content == msg1
+                assert out2.messages[3].content == compactor.summary_message(summary2).content
+                assert out2.messages[4].content == "第三次提问"
+                assert out2.messages[5].content == "第二次压缩后回答"
             } catch { e => { src2.cancel(); fail e } }
         }
+        // 第二次摘要请求只含新增区间，不含旧块摘要文本。
+        let body2 = std.json.decode<std.json.Value>(capture_body(cap2, 0u64))?
+        let prompt2 = body2.get("messages")?.at(1)?.get("content")?.as_str() ?? ""
+        assert !prompt2.contains(summary1)
+        assert !prompt2.contains("[conversation summary]")
+        assert prompt2.contains("第二次提问")
+        assert prompt2.contains("第一次压缩后回答")
+
         let frames = session.replay("${dir}/log.jsonl")?
         // created+user+assistant+user2 + cp1+final1 + user3 + cp2+final2
         assert frames.len() == 9
         assert frames[4].item_type == "context_checkpoint"
         assert frames[7].item_type == "context_checkpoint"
         // cp1 只盖到 assistant(seq3)；cp2 前缀盖到 final1(seq6)，都不吞本轮 pending user
-        // （seq_now() 旧实现分别给 4 和 7）
         assert frames[4].covers_through_seq == 3
         assert frames[7].covers_through_seq == 6
+        assert frames[4].summary == summary1
+        assert frames[4].blocks.len() == 1
+        assert frames[4].blocks[0].from_seq == 1 && frames[4].blocks[0].to_seq == 3
+        assert frames[4].blocks[0].level == 0 && frames[4].blocks[0].summary == summary1
+        assert frames[7].summary == summary2
+        assert frames[7].blocks.len() == 2
+        assert frames[7].blocks[0].from_seq == 1 && frames[7].blocks[0].to_seq == 3
+        assert frames[7].blocks[0].level == 0 && frames[7].blocks[0].summary == summary1
+        assert frames[7].blocks[1].from_seq == 4 && frames[7].blocks[1].to_seq == 6
+        assert frames[7].blocks[1].level == 0 && frames[7].blocks[1].summary == summary2
         let hist = history_from("", frames.view_of())
-        // 压缩升级 A：[首条 user, 最新摘要, 第三次提问, 回答]
+        // 压缩升级 A + T-83 多块：[首条 user, 块1, 块2, 第三次提问, 回答]
+        assert hist.len() == 5
         assert hist[0].role == "user"
         assert hist[0].content == long
-        assert hist[1].content.contains("要点二")
-        assert !hist[1].content.contains("要点一")
-        assert hist[2].role == "user"
-        assert hist[2].content == "第三次提问"
-        assert hist[3].role == "assistant"
-        assert hist[3].content == "第二次压缩后回答"
+        assert hist[1].content == compactor.summary_message(summary1).content
+        assert hist[2].content == compactor.summary_message(summary2).content
+        assert hist[3].role == "user"
+        assert hist[3].content == "第三次提问"
+        assert hist[4].role == "assistant"
+        assert hist[4].content == "第二次压缩后回答"
     }
 }
-
 
 test "engine: done stream with empty text warns instead of silent no-reply" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {

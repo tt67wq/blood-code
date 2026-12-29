@@ -18,6 +18,14 @@ pub fn seal(payload: str) -> str {
     return "${payload},\"crc\":\"${hx}\"}\n"
 }
 
+@derive(std.Eq, std.Show)
+pub struct SummaryBlock {
+    pub from_seq: u64,
+    pub to_seq: u64,
+    pub level: u64 = 0,
+    pub summary: str,
+}
+
 pub struct Frame {
     pub kind: str,
     pub seq: u64,
@@ -34,6 +42,8 @@ pub struct Frame {
     pub reset_through_seq: u64 = 0,
     /// context_checkpoint frames: the compaction summary text.
     pub summary: str = "",
+    /// T-83: context_checkpoint summary blocks (empty for legacy frames).
+    pub blocks: Vec<SummaryBlock> = Vec.new(),
     /// T-43: user frames: attached image filenames relative to the session
     /// dir (e.g. "images/1.png"); empty for every other frame kind.
     pub images: Vec<str> = Vec.new(),
@@ -113,9 +123,13 @@ pub fn Log.open_existing(dir: str) -> Log needs { std.sys.Fs } fails { std.sys.I
 
 /// Compaction checkpoint: the summary covers seq 1..=covers_through_seq.
 /// The pinned user belongs to the latest window within that prefix.
-pub fn Log.append_checkpoint(mut l: Log, covers_through_seq: u64, summary: str, scope: CheckpointScope = CheckpointScope {}) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+pub fn Log.append_checkpoint(mut l: Log, covers_through_seq: u64, summary: str, scope: CheckpointScope = CheckpointScope {}, blocks: [SummaryBlock] = []) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
     let reset = if scope.reset_through_seq > 0 { ",\"reset_through_seq\":${scope.reset_through_seq}" } else { "" }
     l.emit("item", "\"turn\":${scope.turn},\"type\":\"context_checkpoint\",\"data\":{\"covers_through_seq\":${covers_through_seq}${reset},\"summary\":${std.json.encode(summary)}}")?
+}
+
+pub fn latest_blocks(frames: [Frame]) -> Vec<SummaryBlock> {
+    return Vec.new()
 }
 
 /// T-65: persisted session title (manual /rename or first auto title).

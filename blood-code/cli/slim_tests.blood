@@ -291,3 +291,45 @@ test "slim: remap the first question after a reset and discard the source coordi
         }
     }
 }
+
+test "t83 slim: two-block checkpoint copies both summaries in order with source seqs" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("slibtwo")?
+        defer td.close()?
+        let home = td.path()
+        let log = open_log(home, "old", "/ws")?
+        log.append_user(1, "first")?
+        log.append_assistant(1, "answer one")?
+        log.append_user(2, "second")?
+        log.append_assistant(2, "answer two")?
+        let blocks = [
+            session.SummaryBlock { from_seq: 1, to_seq: 3, level: 0, summary: "block one" },
+            session.SummaryBlock { from_seq: 4, to_seq: 5, level: 0, summary: "block two" },
+        ]
+        log.append_checkpoint(5, "block two", session.CheckpointScope { turn: 2 }, blocks)?
+        log.append_user(3, "tail")?
+        let src_path = "${resume_dir(home, "old")}/log.jsonl"
+        let src = history(src_path)?
+        assert src.len() == 4
+        assert src[0].content == "first"
+        assert src[1].content == compactor.summary_message("block one").content
+        assert src[2].content == compactor.summary_message("block two").content
+        assert src[3].content == "tail"
+        let _ = session.slim(sessions_dir(home), "old", "copy")?
+        let copy_path = "${resume_dir(home, "copy")}/log.jsonl"
+        let frames = session.replay(copy_path)?
+        let cp = frames[2]
+        assert cp.item_type == "context_checkpoint"
+        assert cp.blocks.len() == 2
+        assert cp.blocks[0].from_seq == 1 && cp.blocks[0].to_seq == 3 && cp.blocks[0].summary == "block one"
+        assert cp.blocks[1].from_seq == 4 && cp.blocks[1].to_seq == 5 && cp.blocks[1].summary == "block two"
+        let dst = history(copy_path)?
+        assert dst.len() == src.len()
+        for i in 0..src.len() {
+            assert src[i].role == dst[i].role
+            assert src[i].content == dst[i].content
+        }
+        assert dst[1].content == compactor.summary_message("block one").content
+        assert dst[2].content == compactor.summary_message("block two").content
+    }
+}

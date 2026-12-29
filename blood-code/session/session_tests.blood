@@ -239,3 +239,96 @@ test "t65: title frames round-trip and newest non-empty title wins" {
         assert session.title_of(frames.view_of()) == "第二个标题"
     }
 }
+
+test "t83 blocks: append_checkpoint round-trips blocks and empty output has no blocks field" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sim.SimClockStore(), std.sim.SimClock } {
+        std.sys.Fs.make_dir_all("/s/v2/t83a")?
+        let log = session.Log.create("/s/v2/t83a", "t83a", "/ws")?
+        log.append_checkpoint(2, "legacy", session.CheckpointScope { turn: 3 })?
+        let raw1 = std.sys.Fs.read_text("/s/v2/t83a/log.jsonl")?
+        let line1 = std.text.lines(raw1)[1]
+        assert !line1.contains("\"blocks\"")
+        assert line1.contains("\"data\":{\"covers_through_seq\":2,\"summary\":\"legacy\"")
+
+        let blocks = [
+            session.SummaryBlock { from_seq: 1, to_seq: 3, level: 0, summary: "块一" },
+            session.SummaryBlock { from_seq: 4, to_seq: 6, level: 1, summary: "块二 \"q\" \\ 中文" },
+        ]
+        log.append_checkpoint(6, blocks[1].summary, session.CheckpointScope { turn: 2 }, blocks)?
+        let frames = session.replay("/s/v2/t83a/log.jsonl")?
+        assert frames.len() == 3
+        let cp = frames[2]
+        assert cp.item_type == "context_checkpoint"
+        assert cp.covers_through_seq == 6
+        assert cp.summary == blocks[1].summary
+        assert cp.blocks.len() == 2
+        assert cp.blocks[0].from_seq == 1 && cp.blocks[0].to_seq == 3
+        assert cp.blocks[0].level == 0 && cp.blocks[0].summary == "块一"
+        assert cp.blocks[1].from_seq == 4 && cp.blocks[1].to_seq == 6
+        assert cp.blocks[1].level == 1 && cp.blocks[1].summary == blocks[1].summary
+        let raw2 = std.sys.Fs.read_text("/s/v2/t83a/log.jsonl")?
+        let line2 = std.text.lines(raw2)[2]
+        let summary_at = line2.find("\"summary\":") ?? 0u64
+        let blocks_at = line2.find("\"blocks\":") ?? 0u64
+        assert blocks_at > summary_at
+        let cu = std.json.Cursor.new(line2)
+        let arr = cu.field("data")?.field("blocks")?
+        let it = arr
+        let count = 0u64
+        while it.next_elem()? is .Some(el) {
+            count += 1
+            let _ = el
+        }
+        assert count == 2
+    }
+}
+
+test "t83 blocks: replay tolerates missing fields, skips bad elements, and ignores missing/non-array" {
+    provide { std.sim.SimDisk(), std.sys.SimFs } {
+        std.sys.Fs.make_dir_all("/s/v2/t83b")?
+        let p1 = "{\"v\":1,\"seq\":1,\"ts\":0,\"kind\":\"item\",\"turn\":0,\"type\":\"context_checkpoint\",\"data\":{\"covers_through_seq\":5,\"summary\":\"leaf\",\"blocks\":[{\"from_seq\":1,\"to_seq\":3,\"level\":0,\"summary\":\"a\"},{\"summary\":\"only\"},\"bad\",{\"from_seq\":\"oops\",\"to_seq\":2,\"summary\":\"skip\"},{\"from_seq\":4,\"to_seq\":5,\"level\":1}]}"
+        let p2 = "{\"v\":1,\"seq\":2,\"ts\":0,\"kind\":\"item\",\"turn\":0,\"type\":\"context_checkpoint\",\"data\":{\"covers_through_seq\":2,\"summary\":\"old\"}"
+        let p3 = "{\"v\":1,\"seq\":3,\"ts\":0,\"kind\":\"item\",\"turn\":0,\"type\":\"context_checkpoint\",\"data\":{\"covers_through_seq\":2,\"summary\":\"nonarr\",\"blocks\":\"nope\"}"
+        let raw = "${session.seal(p1)}${session.seal(p2)}${session.seal(p3)}"
+        std.sys.write_text("/s/v2/t83b/log.jsonl", raw)?
+        let frames = session.replay("/s/v2/t83b/log.jsonl")?
+        assert frames.len() == 3
+        assert frames[0].blocks.len() == 3
+        assert frames[0].blocks[0].from_seq == 1 && frames[0].blocks[0].to_seq == 3 && frames[0].blocks[0].level == 0 && frames[0].blocks[0].summary == "a"
+        assert frames[0].blocks[1].from_seq == 0 && frames[0].blocks[1].to_seq == 0 && frames[0].blocks[1].level == 0 && frames[0].blocks[1].summary == "only"
+        assert frames[0].blocks[2].from_seq == 4 && frames[0].blocks[2].to_seq == 5 && frames[0].blocks[2].level == 1 && frames[0].blocks[2].summary == ""
+        assert frames[1].blocks.len() == 0
+        assert frames[2].blocks.len() == 0
+    }
+}
+
+test "t83 latest_blocks: explicit blocks win, legacy migrates, blank/absent yield empty" {
+    let explicit = [
+        session.Frame { kind: "item", seq: 2, turn: 0, item_type: "context_checkpoint", text: "", covers_through_seq: 1, summary: "earlier" },
+        session.Frame { kind: "item", seq: 5, turn: 0, item_type: "context_checkpoint", text: "", covers_through_seq: 6, summary: "leaf", blocks: [
+            session.SummaryBlock { from_seq: 1, to_seq: 3, level: 0, summary: "one" },
+            session.SummaryBlock { from_seq: 4, to_seq: 6, level: 1, summary: "two" },
+        ] },
+    ]
+    let got = session.latest_blocks(explicit[..])
+    assert got.len() == 2
+    assert got[0].from_seq == 1 && got[0].to_seq == 3 && got[0].level == 0 && got[0].summary == "one"
+    assert got[1].from_seq == 4 && got[1].to_seq == 6 && got[1].level == 1 && got[1].summary == "two"
+
+    let legacy = [
+        session.Frame { kind: "item", seq: 7, turn: 0, item_type: "context_checkpoint", text: "", covers_through_seq: 5, reset_through_seq: 2, summary: "legacy" },
+    ]
+    let migrated = session.latest_blocks(legacy[..])
+    assert migrated.len() == 1
+    assert migrated[0].from_seq == 3 && migrated[0].to_seq == 5 && migrated[0].level == 0 && migrated[0].summary == "legacy"
+
+    let blank = [
+        session.Frame { kind: "item", seq: 7, turn: 0, item_type: "context_checkpoint", text: "", covers_through_seq: 5, summary: "   " },
+    ]
+    assert session.latest_blocks(blank[..]).len() == 0
+
+    let plain = [
+        session.Frame { kind: "item", seq: 2, turn: 1, item_type: "user", text: "q" },
+    ]
+    assert session.latest_blocks(plain[..]).len() == 0
+}
