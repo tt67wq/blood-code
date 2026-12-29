@@ -1,0 +1,90 @@
+namespace cli
+
+priv const SOURCE_LIMIT: u64 = 8
+priv const SOURCE_BYTES: u64 = 160
+
+fn context_sources(t: Turn, messages: [gateway.ChatMessage], keyword: str) -> Vec<str> needs { std.sys.Fs } {
+    let frames = try { session.replay("${t.dir}/log.jsonl")? } catch {
+        session.BadLine { line } => return ["context: bad log line ${line}"],
+        std.sys.IoError { .. } => return ["context: cannot read session log"],
+        std.Malformed { .. } => return ["context: invalid log encoding"],
+    }
+    return source_lines(frames.view_of(), messages, keyword, t.reset_seq)
+}
+
+/// Match the resume prefix exactly. A copied marker later in the tail is not a checkpoint.
+priv fn active_summary(frames: [session.Frame], cut: session.HistoryCut, messages: [gateway.ChatMessage], summary: str) -> bool {
+    if messages.len() < 2 || messages[0].role != "system" { return false }
+    let at = 1u64
+    if cut.first_user_at is .Some(pin) {
+        if messages[1].role != "user" || messages[1].content != frames[pin].text { return false }
+        at += 1
+    }
+    return at < messages.len() && messages[at].role == "user" && messages[at].content == compactor.summary_message(summary).content
+}
+
+/// Window around the first literal match, keeping both byte cuts on UTF-8 boundaries.
+priv fn source_excerpt(text: str, keyword: str) -> Option<str> {
+    let hit = if keyword.is_empty() { 0u64 } else {
+        try { text.find(keyword)? } catch { NotFound {} => return .None }
+    }
+    let left = (SOURCE_BYTES - keyword.len()) / 2
+    let start = if hit > left && text.len() > SOURCE_BYTES { hit - left } else { 0u64 }
+    while !text.is_char_boundary(start) { start += 1 }
+    let end = text.floor_char_boundary(std.num.min(text.len(), start + SOURCE_BYTES))
+    let before = if start > 0 { "..." } else { "" }
+    let after = if end < text.len() { "..." } else { "" }
+    let body = vt.sanitize_title(text[start..end].clone().replace("\n", " "))
+    return .Some("${before}${body}${after}")
+}
+
+fn source_lines(frames: [session.Frame], messages: [gateway.ChatMessage], keyword: str, reset_seq: u64) -> Vec<str> {
+    if keyword.len() > SOURCE_BYTES { return ["context: keyword too long (max ${SOURCE_BYTES} bytes)"] }
+    // Replay verifies each line independently. Gaps are fine, ambiguous seqs are not.
+    let last = 0u64
+    for f in frames {
+        if f.seq <= last { return ["context: invalid sequence at seq ${f.seq}"] }
+        last = f.seq
+    }
+    let cut = session.history_cut(frames)
+    let .Some(cp) = cut.checkpoint_at else { return ["context: no active checkpoint"] }
+    let checkpoint = frames[cp]
+    if checkpoint.summary.trim().is_empty() || cut.covers >= checkpoint.seq || checkpoint.reset_through_seq > cut.covers {
+        return ["context: invalid checkpoint at seq ${checkpoint.seq}"]
+    }
+    // A memory-only /reset may still have the previous checkpoint on disk.
+    if cut.reset_through_seq < reset_seq || !active_summary(frames, cut, messages, checkpoint.summary) {
+        return ["context: no active checkpoint in this window"]
+    }
+    let range = if cut.covers > cut.reset_through_seq { "${cut.reset_through_seq + 1}..${cut.covers}" } else { "none" }
+    let lines = Vec.new<str>()
+    lines.push("checkpoint seq ${checkpoint.seq} / covered seq ${range}")
+    let available = false
+    let i = cp
+    while i > 0 {
+        i -= 1
+        let f = frames[i]
+        if f.seq <= cut.reset_through_seq { break }
+        if f.kind != "item" || cut.in_tail(f) || cut.first_user_at == .Some(i) { continue }
+        if f.item_type != "user" && f.item_type != "assistant" && f.item_type != "tool_result" { continue }
+        // Show individual frames by seq. A filtered or truncated list cannot imply tool pairing.
+        let calls = f.item_type == "assistant" && !f.tool_calls_json.is_empty()
+        let text = if calls { f.tool_calls_json } else { f.text }
+        if text.is_empty() { continue }
+        available = true
+        let .Some(excerpt) = source_excerpt(text, keyword) else { continue }
+        if lines.len() > SOURCE_LIMIT {
+            lines.push("showing the latest ${SOURCE_LIMIT} matches")
+            break
+        }
+        let label = if calls { "assistant tool_calls" } else if f.item_type == "tool_result" && !f.tool_call_id.is_empty() {
+            let id = preview_n(f.tool_call_id, 32)
+            let suffix = if id.len() < f.tool_call_id.len() { "..." } else { "" }
+            "tool_result (${vt.sanitize_title(id)}${suffix})"
+        } else { f.item_type }
+        lines.push("seq ${f.seq} ${label}: ${excerpt}")
+    }
+    if !available { lines.push("no original messages available") }
+    else if lines.len() == 1 { lines.push("no matches in covered messages") }
+    return lines
+}
