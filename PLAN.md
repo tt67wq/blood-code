@@ -135,7 +135,7 @@ M0–M5 + T-16..T-65 全部完成（详情见 git log 与 .agents/tasks/）；�
 
 | PR | 内容 | PLAN 落点 | 状态/备注 |
 | --- | --- | --- | --- |
-| [#53](https://github.com/tt67wq/blood-code/pull/53) | `HistoryCut` 统一摘要覆盖/首问/尾段选择 | C 的前置（非 C 本身） | 是 #14/#43/#57 的公共基座；不实现块化/多代折叠 |
+| [#53](https://github.com/tt67wq/blood-code/pull/53) | `HistoryCut` 统一摘要覆盖/首问/尾段选择 | C 的前置（非 C 本身） | **已合**：`6a7a65b`，merge `a785c5c`（rebase 解 `cli/resume.blood` 冲突：保留 T-81 blob 外置 + 换用 `history_cut`；586/586）；`session/history.blood` 新 `HistoryCut`/`CheckpointScope`/`history_cut`/`in_tail`，`Log.append_checkpoint` 加可选 scope（turn/reset_through_seq），不实现块化/多代折叠 |
 | [#14](https://github.com/tt67wq/blood-code/pull/14) | `--slim` 摘要+首问+尾段 → 新会话 | PLAN #4 session slim | **实现完整度高**；依赖 #53/#36；冲突需 rebase |
 | [#57](https://github.com/tt67wq/blood-code/pull/57) | `/context --source` 只读查摘要原文片段 | PLAN #3 D（部分：可观测） | 不做 `/expand`、不加块头 id/seq、不动磁盘格式；依赖 #43+#53+#51 |
 | [#55](https://github.com/tt67wq/blood-code/pull/55) | 回合中草稿可见可编辑（BusyView） | PLAN #5 前半 | **已合**：squash-rebase 到 main → `11c23f6`，merge `1116b71`（含 #39 忙碌键解码；572/572） |
