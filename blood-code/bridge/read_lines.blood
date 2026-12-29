@@ -1,0 +1,104 @@
+namespace bridge
+
+const READ_CHUNK_BYTES: u64 = 65_536
+
+/// T-97: line-range read for read_file. Scans the file in 64 KiB chunks,
+/// keeping only complete requested lines (line endings and blank lines
+/// preserved, never splitting a line or a UTF-8 character). Returns the tool
+/// JSON directly: {"content":"..."} plus "truncated":true,"next_offset":N
+/// when the limit or max_bytes cap leaves more lines unread.
+pub fn read_lines_json(path: str, offset: u64, limit: Option<u64>, max_bytes: u64) -> str
+    needs { std.sys.Fs }
+    fails { ToolError, std.sys.IoError, std.Malformed }
+{
+    let fd = std.sys.Fs.open(path, .ReadNonBlock)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let chunk = std.bytes.Bytes.new()
+    let cur = std.bytes.Bytes.new()
+    let out = std.bytes.Bytes.new()
+    let pos: u64 = 0
+    let line_no: u64 = 1
+    let returned: u64 = 0
+    let truncated = false
+    let next_off: u64 = 0
+    let stop = false
+    let need_probe = false
+    let probe_at: u64 = 0
+    while !stop {
+        chunk.clear()
+        let n = std.sys.Fs.read_at(fd, pos, READ_CHUNK_BYTES, mut chunk)?
+        if n == 0u64 {
+            // EOF: a trailing segment without a newline is the final line.
+            if line_no >= offset && cur.len() > 0u64 {
+                if cur.len() > max_bytes {
+                    fail ToolError { msg: big_line_error(line_no, max_bytes) }
+                }
+                if out.len() + cur.len() > max_bytes {
+                    truncated = true
+                    next_off = line_no
+                } else {
+                    out.push_bytes(cur.view_of())
+                    returned += 1u64
+                    line_no += 1u64
+                    cur.clear()
+                }
+            }
+            break
+        }
+        let chunk_start = pos
+        pos += n
+        let view = chunk.view_of()
+        let i: u64 = 0
+        while i < n && !stop {
+            let b = view[i]
+            i += 1u64
+            if line_no < offset {
+                if b == 10u8 {
+                    line_no += 1u64
+                }
+            } else {
+                cur.push_byte(b)
+                if cur.len() > max_bytes {
+                    fail ToolError { msg: big_line_error(line_no, max_bytes) }
+                }
+                if out.len() + cur.len() > max_bytes {
+                    truncated = true
+                    next_off = line_no
+                    stop = true
+                } else if b == 10u8 {
+                    out.push_bytes(cur.view_of())
+                    cur.clear()
+                    returned += 1u64
+                    line_no += 1u64
+                    let hit_limit = match limit {
+                        .Some(l) => returned >= l,
+                        .None => false,
+                    }
+                    if hit_limit {
+                        stop = true
+                        need_probe = true
+                        probe_at = chunk_start + i
+                    }
+                }
+            }
+        }
+    }
+    // limit stop: only claim truncated if a byte really follows (line starts).
+    if need_probe {
+        let probe = std.bytes.Bytes.new()
+        let m = std.sys.Fs.read_at(fd, probe_at, 1u64, mut probe)?
+        if m > 0u64 {
+            truncated = true
+            next_off = line_no
+        }
+    }
+    let text = out.to_str()?
+    if truncated {
+        return "{\"content\":${std.json.encode(text)},\"truncated\":true,\"next_offset\":${next_off}}"
+    }
+    return "{\"content\":${std.json.encode(text)}}"
+}
+
+fn big_line_error(line_no: u64, max_bytes: u64) -> str {
+    return "read_file: line ${line_no} exceeds ${max_bytes} bytes; continue at offset ${line_no + 1u64}"
+}

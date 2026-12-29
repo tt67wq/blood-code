@@ -83,9 +83,28 @@ fn arg_u64_opt(args: std.json.Value, key: str) -> Option<u64> fails { ToolError 
     return .Some(n)
 }
 
-/// read_file {path} -> {content, truncated?}; text only, capped at 1 MiB.
+/// read_file {path, offset?, limit?} -> {content, truncated?, next_offset?}.
+/// No offset/limit: the legacy whole-file read, capped at MAX_BYTES.
+/// With offset and/or limit: 1-based line range via the chunked line scanner.
 fn read_file(args: std.json.Value) -> str needs { std.sys.Fs } fails { ToolError, std.sys.IoError, std.Malformed } {
     let path = arg_str(args, "path")?
+    let offset = arg_u64_opt(args, "offset")?
+    let limit = arg_u64_opt(args, "limit")?
+    if offset.is_none() && limit.is_none() {
+        return read_file_whole(path)?
+    }
+    let start = offset ?? 1u64
+    if start == 0u64 {
+        fail ToolError { msg: "read_file: offset must be >= 1" }
+    }
+    if limit is .Some(l) && l == 0u64 {
+        fail ToolError { msg: "read_file: limit must be >= 1" }
+    }
+    return read_lines_json(path, start, limit, MAX_BYTES)?
+}
+
+/// Whole-file legacy path behind read_file {path}.
+fn read_file_whole(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
     let fd = std.sys.Fs.open(path, .ReadNonBlock)?
     defer std.sys.Fs.close_quiet(move fd)
     let buf = std.bytes.Bytes.new()
