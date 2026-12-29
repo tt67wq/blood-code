@@ -688,15 +688,29 @@ pub fn Theme.plain() -> Theme {
 @derive(std.Eq, Copy)
 pub enum ThemeChoice { Dark, Light, Plain }
 
-/// 环境优先级：NO_COLOR 非空 > BLOOD_CODE_THEME=light|dark > COLORFGBG
-/// 末段（<8 light / >=8 dark）> 默认 dark（终端多数深底；raw 路径另有
-/// OSC 11 实测覆盖）。非法值忽略落到下一级。
-pub fn theme_from_env(no_color: Option<str>, explicit: Option<str>, fgbg: Option<str>) -> ThemeChoice {
-    if no_color is .Some(v) && !v.is_empty() { return .Plain }
-    if explicit is .Some(v) {
-        if v == "light" { return .Light }
-        if v == "dark" { return .Dark }
+/// T-73: ASCII 小写（主题名大小写不敏感）。
+fn lower_ascii(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for b in std.bytes.of_str(s).view_of() {
+        if b >= 65 && b <= 90 {
+            out.push_byte(b + 32u8)
+        } else {
+            out.push_byte(b)
+        }
     }
+    return out.to_str() ?? ""
+}
+
+/// T-73: 主题名识别：trim+小写后含 light → Light、含 dark → Dark；
+/// auto/空/其它未知 → None（继续下一级回退）。
+pub fn theme_name_choice(v: str) -> Option<ThemeChoice> {
+    let l = lower_ascii(v.trim())
+    if l.contains("light") { return .Some(.Light) }
+    if l.contains("dark") { return .Some(.Dark) }
+    return .None
+}
+
+fn theme_from_fgbg(fgbg: Option<str>) -> ThemeChoice {
     if fgbg is .Some(v) && !v.is_empty() {
         // 末段数字（"15;0" → 0）；非纯数字忽略
         let parts = v.split(";")
@@ -714,6 +728,38 @@ pub fn theme_from_env(no_color: Option<str>, explicit: Option<str>, fgbg: Option
         }
     }
     return .Dark
+}
+
+/// 环境优先级：NO_COLOR 非空 > BLOOD_CODE_THEME > COLORFGBG > 默认 dark。
+/// 保留旧签名；settings.theme 入口见 theme_from_settings。
+pub fn theme_from_env(no_color: Option<str>, explicit: Option<str>, fgbg: Option<str>) -> ThemeChoice {
+    if no_color is .Some(v) && !v.is_empty() { return .Plain }
+    if explicit is .Some(v) {
+        if theme_name_choice(v) is .Some(c) { return c }
+    }
+    return theme_from_fgbg(fgbg)
+}
+
+/// T-73 优先级：NO_COLOR 非空 > BLOOD_CODE_THEME > settings.theme >
+/// COLORFGBG（<8 light / >=8 dark）> 默认 dark；auto/空/未知继续回退。
+pub fn theme_from_settings(no_color: Option<str>, explicit: Option<str>, settings_theme: Option<str>, fgbg: Option<str>) -> ThemeChoice {
+    if no_color is .Some(v) && !v.is_empty() { return .Plain }
+    if explicit is .Some(v) {
+        if theme_name_choice(v) is .Some(c) { return c }
+    }
+    if settings_theme is .Some(v) {
+        if theme_name_choice(v) is .Some(c) { return c }
+    }
+    return theme_from_env(.None, .None, fgbg)
+}
+
+/// T-73: 是否有明确主题来源（NO_COLOR / 可识别 env / 可识别 settings.theme），
+/// 供 raw 路径跳过 OSC 11 探测；auto/空/未知不算显式。
+pub fn theme_explicit(no_color: Option<str>, explicit: Option<str>, settings_theme: Option<str>) -> bool {
+    if no_color is .Some(v) && !v.is_empty() { return true }
+    if explicit is .Some(v) && theme_name_choice(v) is .Some(_) { return true }
+    if settings_theme is .Some(v) && theme_name_choice(v) is .Some(_) { return true }
+    return false
 }
 
 /// 档位 → 主题实例。

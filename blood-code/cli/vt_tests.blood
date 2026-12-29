@@ -4165,3 +4165,13 @@ test "vt t73 wiring: settings.theme dark selects dark over COLORFGBG light" {
     }
     }
 }
+
+test "vt t73 wiring: explicit theme skips OSC11 probe" {
+    provide { std.sys.Stdio.Capture, std.os.Libc, std.sim.SimEnvStore(), std.sim.SimSysEnv } {
+        let ctx = VtContext { theme_explicit: true }
+        let keys = probe_osc11_theme(mut ctx)
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        assert out == ""
+        assert keys.len() == 0
+    }
+}
