@@ -422,15 +422,25 @@ fn copy_to_clipboard(text: str) -> bool needs { std.sys.Process } {
     return false
 }
 
-/// T-39: /copy 的提示行（纯决策，fx 文案）：无回复优先，其次成败。
-fn copy_result_line(last_reply: str, copied: bool) -> str {
+/// T-92: temp directory for /copy output; TMPDIR with trailing slashes trimmed.
+fn copy_tmp_dir() -> str needs { std.sys.Env } {
+    return "/tmp"
+}
+
+fn copy_file_path(dir: str, id: str) -> str {
+    return ""
+}
+
+fn write_copy_file(path: str, text: str) -> bool needs { std.sys.Fs } {
+    return false
+}
+
+/// T-39/T-92: /copy 的提示行（纯决策）。
+fn copy_result_line(last_reply: str, path: str, wrote: bool, clipboard_ok: bool) -> str {
     if last_reply.is_empty() {
         return "No assistant reply to copy."
     }
-    if copied {
-        return "Copied to clipboard."
-    }
-    return "Failed to copy to clipboard."
+    return ""
 }
 
 // ---- T-43: 剪贴板图片粘贴（macOS osascript；/paste 与 raw Cmd+V 共用） ----
@@ -1275,11 +1285,11 @@ pub fn dispatch_slash(s: Slash, mut t: Turn, mut messages: Vec<gateway.ChatMessa
         .Copy => {
             // T-39: 只用本进程的 last_reply（不翻历史帧）；payload 忽略。
             if ctx.last_reply.is_empty() {
-                out.line(copy_result_line("", false))
+                out.line(copy_result_line("", "", false, false))
                 return out
             }
             let copied = copy_to_clipboard(ctx.last_reply)
-            out.line(copy_result_line(ctx.last_reply, copied))
+            out.line(copy_result_line(ctx.last_reply, "", copied, copied))
             return out
         },
         .Paste => {

@@ -131,7 +131,7 @@ test "slash help_lines lists fx commands in fx order with padded columns" {
         "expand original frames from a summary block or keyword",
         "choose the reasoning effort for the current model",
         "list available skills",
-        "copy the last assistant response",
+        "write the last reply to a temp .md file and copy its path",
         "attach a clipboard image to the next message",
         "attach an image by path",
         "summarize context into a fresh window",
@@ -297,7 +297,7 @@ test "slash help_lines includes copy with the fx description" {
         if l.starts_with("/copy") {
             hit = true
             // 命令列宽 15 + 两空格 = 描述从第 17 字节起
-            assert l[21..].clone() == "copy the last assistant response"
+            assert l[21..].clone() == "write the last reply to a temp .md file and copy its path"
         }
     }
     assert hit

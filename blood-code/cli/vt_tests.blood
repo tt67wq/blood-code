@@ -1382,12 +1382,17 @@ test "vt t39 copy: /copy with no reply prints the fx no-reply line" {
             let td = std.r#test.TempDir.with_prefix("t39a")?
             defer td.close()?
             let dir = td.join("a1")?
+            let tmpdir = td.join("tmp")?
+            std.sys.Fs.make_dir_all(tmpdir)?
             let t = slash_turn_for(dir, "sid-copy-a", "fake-model")?
             let messages = slash_messages()
             let ctx = VtContext {}
             assert ctx.last_reply.is_empty()
-            let out = dispatch_slash(slash_req("/copy"), mut t, mut messages, 128_000, mut ctx)?
-            assert slash_text(out) == "No assistant reply to copy.\n"
+            provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("TMPDIR", tmpdir.clone())])?) } {
+                let out = dispatch_slash(slash_req("/copy"), mut t, mut messages, 128_000, mut ctx)?
+                assert slash_text(out) == "No assistant reply to copy.\n"
+                assert !std.sys.Fs.exists("${tmpdir}/blood-code-copy-sid-copy-a.md")?
+            }
             // 不进引擎、不写日志
             assert messages.len() == 1
         }
@@ -1400,28 +1405,39 @@ test "vt t39 copy: /copy with a reply really runs the clipboard executor" {
             let td = std.r#test.TempDir.with_prefix("t39b")?
             defer td.close()?
             let dir = td.join("b1")?
+            let tmpdir = td.join("tmp")?
+            std.sys.Fs.make_dir_all(tmpdir)?
             let t = slash_turn_for(dir, "sid-copy-b", "fake-model")?
             let messages = slash_messages()
             let ctx = VtContext { last_reply: "最终回答原文\n第二行" }
-            // Process.Test 禁真 spawn（Denied）→ 执行器确定性失败：证明 dispatch
-            // 真调了复制路径而不是只打印成功提示；不碰机器剪贴板。
-            let out = dispatch_slash(slash_req("/copy"), mut t, mut messages, 128_000, mut ctx)?
-            assert slash_text(out) == "Failed to copy to clipboard.\n"
-            // payload 被忽略（无参命令，与 status 等一致）
-            let out2 = dispatch_slash(slash_req("/copy foo"), mut t, mut messages, 128_000, mut ctx)?
-            assert slash_text(out2) == "Failed to copy to clipboard.\n"
+            let path = "${tmpdir}/blood-code-copy-sid-copy-b.md"
+            provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("TMPDIR", tmpdir.clone())])?) } {
+                // Process.Test 禁真 spawn（Denied）→ 剪贴板失败但仍写文件。
+                let out = dispatch_slash(slash_req("/copy"), mut t, mut messages, 128_000, mut ctx)?
+                assert slash_text(out) == "Copied to ${path} (clipboard copy failed)\n"
+                assert std.sys.Fs.exists(path)?
+                assert std.sys.Fs.read_text(path)? == "最终回答原文\n第二行"
+                // payload 被忽略；第二次覆盖同一路径为新内容
+                ctx.last_reply = "覆盖后的内容"
+                let out2 = dispatch_slash(slash_req("/copy foo"), mut t, mut messages, 128_000, mut ctx)?
+                assert slash_text(out2) == "Copied to ${path} (clipboard copy failed)\n"
+                assert std.sys.Fs.read_text(path)? == "覆盖后的内容"
+            }
             // 复制不消耗 last_reply
-            assert ctx.last_reply == "最终回答原文\n第二行"
+            assert ctx.last_reply == "覆盖后的内容"
         }
     }
 }
 
-test "vt t39 copy: copy_result_line locks the three fx prompt strings" {
-    // 无回复优先（copied 无关）
-    assert copy_result_line("", false) == "No assistant reply to copy."
-    assert copy_result_line("", true) == "No assistant reply to copy."
-    assert copy_result_line("回复", true) == "Copied to clipboard."
-    assert copy_result_line("回复", false) == "Failed to copy to clipboard."
+test "vt t39 copy: copy_result_line locks the new path prompt strings" {
+    // 无回复优先（wrote/clipboard 无关）
+    assert copy_result_line("", "/x.md", false, false) == "No assistant reply to copy."
+    assert copy_result_line("", "/x.md", true, true) == "No assistant reply to copy."
+    // 写失败优先于剪贴板结果
+    assert copy_result_line("回复", "/x.md", false, true) == "Failed to write /x.md"
+    assert copy_result_line("回复", "/x.md", false, false) == "Failed to write /x.md"
+    assert copy_result_line("回复", "/x.md", true, true) == "Copied to /x.md (path on clipboard)"
+    assert copy_result_line("回复", "/x.md", true, false) == "Copied to /x.md (clipboard copy failed)"
 }
 
 test "vt t39 copy: clipboard executor maps spawn/write failures to false" {
@@ -4330,4 +4346,61 @@ test "vt t77 wiring: theme probe sends OSC11 and color-scheme queries" {
     let q = theme_probe_queries()
     assert q.contains("\u{1b}]11;?")
     assert q.contains("\u{1b}[?996n")
+}
+
+
+test "t92 copy: copy_tmp_dir trims trailing slashes and defaults to /tmp" {
+    provide { std.sim.SimEnvStore(), std.sim.SimSysEnv } {
+        std.sim.Env.set_var("TMPDIR", "/var/tmp/")
+        assert copy_tmp_dir() == "/var/tmp"
+        std.sim.Env.set_var("TMPDIR", "/")
+        assert copy_tmp_dir() == "/"
+        std.sim.Env.set_var("TMPDIR", "/var/tmp///")
+        assert copy_tmp_dir() == "/var/tmp"
+    }
+    provide { std.sim.SimEnvStore(), std.sim.SimSysEnv } {
+        assert copy_tmp_dir() == "/tmp"
+        std.sim.Env.set_var("TMPDIR", "")
+        assert copy_tmp_dir() == "/tmp"
+    }
+}
+
+test "t92 copy: copy_file_path builds the session markdown path" {
+    assert copy_file_path("/tmp", "abc") == "/tmp/blood-code-copy-abc.md"
+    assert copy_file_path("/var/tmp", "sid-1") == "/var/tmp/blood-code-copy-sid-1.md"
+}
+
+test "t92 copy: write_copy_file overwrites exact UTF-8 bytes and maps IoError to false" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("t92w")?
+        defer td.close()?
+        let path = td.join("copy.md")?
+        assert write_copy_file(path, "第一行\n第二行")
+        assert std.sys.Fs.read_text(path)? == "第一行\n第二行"
+        assert write_copy_file(path, "second")
+        assert std.sys.Fs.read_text(path)? == "second"
+        assert !write_copy_file("${td.path()}/missing/sub/copy.md", "x")
+    }
+}
+
+test "t92 copy: dispatch write failure prints Failed to write without crashing" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+        provide { std.sys.Stdio.Capture, std.sys.Process.Test } {
+            let td = std.r#test.TempDir.with_prefix("t92f")?
+            defer td.close()?
+            let dir = td.join("f1")?
+            let blocked = td.join("blocked")?
+            std.sys.write_text(blocked, "not a dir")?
+            let bad_tmp = "${blocked}/sub"
+            let t = slash_turn_for(dir, "sid-copy-f", "fake-model")?
+            let messages = slash_messages()
+            let ctx = VtContext { last_reply: "写失败也不能崩" }
+            let path = "${bad_tmp}/blood-code-copy-sid-copy-f.md"
+            provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("TMPDIR", bad_tmp.clone())])?) } {
+                let out = dispatch_slash(slash_req("/copy"), mut t, mut messages, 128_000, mut ctx)?
+                assert slash_text(out) == "Failed to write ${path}\n"
+            }
+            assert ctx.last_reply == "写失败也不能崩"
+        }
+    }
 }
