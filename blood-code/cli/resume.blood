@@ -97,6 +97,13 @@ pub fn resume_dir(home: str, id: str) -> str {
     "${sessions_dir(home)}/${id}"
 }
 
+/// T-102: replace a leading home prefix with `~`; empty/mismatched home keeps the path.
+pub fn abbreviate_home(home: str, path: str) -> str {
+    if home.is_empty() { return path.clone() }
+    if !path.starts_with(home) { return path.clone() }
+    return "~${path[home.len()..path.len()]}"
+}
+
 /// Rebuild the chat history from a session log: user / assistant (with
 /// tool_calls) / tool messages in frame order; session_created and unknown
 /// item types are skipped (forward compatible). Lives in cli because the
@@ -184,6 +191,8 @@ pub fn prepare_resume(id: str, args: [str]) -> Turn
 /// One row of --list: session id, log mtime (ns), first user text preview.
 pub struct SessionInfo {
     pub id: str,
+    /// T-102: session directory path (`~` for the home prefix).
+    pub path: str = "",
     pub mtime_ns: i64,
     pub preview: str,
     /// T-49: launch cwd from the session_created frame ("" for old/corrupt logs).
@@ -259,10 +268,11 @@ pub fn recent_sessions(home: str) -> Vec<SessionInfo> needs { std.sys.Fs } fails
             .Dir => (),
             _ => continue,
         }
-        let path = "${root}/${e.name}/log.jsonl"
-        if !std.sys.Fs.exists(path)? { continue }
-        let st = std.sys.Fs.stat(path)?
-        out.push(SessionInfo { id: e.name.clone(), mtime_ns: st.modified.ns, preview: preview_of(first_user_text(path)), workspace: first_line_workspace(path) })
+        let log_path = "${root}/${e.name}/log.jsonl"
+        if !std.sys.Fs.exists(log_path)? { continue }
+        let st = std.sys.Fs.stat(log_path)?
+        let dir = abbreviate_home(home, "${root}/${e.name}")
+        out.push(SessionInfo { id: e.name.clone(), path: dir, mtime_ns: st.modified.ns, preview: preview_of(first_user_text(log_path)), workspace: first_line_workspace(log_path) })
     }
     // Newest first; equal mtimes (e.g. SimFs) fall back to the id, which is
     // the creation-time ns in hex, so a later session still sorts first.
@@ -290,7 +300,7 @@ pub fn session_rows(entries: [SessionInfo]) -> Vec<str> {
     let n = std.num.min(entries.len(), 20u64)
     for i in 0..n {
         let e = entries[i]
-        rows.push("${pad_right(e.id, 18u64)}  ${pad_right(mtime_text(e.mtime_ns), 20u64)}  ${e.preview}")
+        rows.push("${pad_right(e.id, 18u64)}  ${pad_right(e.path, 42u64)}  ${pad_right(mtime_text(e.mtime_ns), 20u64)}  ${e.preview}")
     }
     return rows
 }
@@ -312,7 +322,7 @@ fn mtime_text(ns: i64) -> str {
 pub fn list_sessions() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
     let home = std.sys.Env.var_non_empty("HOME") ?? ""
     let entries = recent_sessions(home)?
-    std.sys.Stdio.write_out("${pad_right("ID", 18u64)}  ${pad_right("MTIME (UTC)", 20u64)}  FIRST USER MESSAGE\n")?
+    std.sys.Stdio.write_out("${pad_right("ID", 18u64)}  ${pad_right("PATH", 42u64)}  ${pad_right("MTIME (UTC)", 20u64)}  FIRST USER MESSAGE\n")?
     for row in session_rows(entries.view_of()) {
         std.sys.Stdio.write_out("${row}\n")?
     }

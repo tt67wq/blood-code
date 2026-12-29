@@ -111,8 +111,10 @@ test "recent_sessions lists newest first with mtime and first-user preview" {
         // sess_b was created later (larger clock ns id), so it sorts first
         assert rows[0].id == "sess_b"
         assert rows[0].preview.contains("第二条用户消息乙")
+        assert rows[0].path == "~/.blood-code/sessions/v2/sess_b"
         assert rows[1].id == "sess_a"
         assert rows[1].mtime_ns >= 0
+        assert rows[1].path == "~/.blood-code/sessions/v2/sess_a"
     }
 }
 
@@ -135,10 +137,14 @@ test "session_rows caps at 20 and previews at 60 chars" {
 }
 
 test "list_sessions prints a table on stdout" {
-    provide { std.sim.SimDisk(), std.sys.SimFs, std.sim.SimClockStore(), std.sim.SimClock, std.sys.Stdio.Null, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home")])?) } {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sim.SimClockStore(), std.sim.SimClock, std.sys.Stdio.Capture, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home")])?) } {
         let _ = cli.record_turn("/home", "sess_x", "/ws", "你好世界", "答复")?
         let code = cli.list_sessions()?
         assert code == 0
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        let header = "${t102_pad_right("ID", 18u64)}  ${t102_pad_right("PATH", 42u64)}  ${t102_pad_right("MTIME (UTC)", 20u64)}  FIRST USER MESSAGE\n"
+        assert out.starts_with(header)
+        assert out.contains("~/.blood-code/sessions/v2/sess_x")
     }
 }
 
@@ -185,4 +191,42 @@ test "t49: sessions_in_workspace filters by cwd, keeps order, empty cwd yields n
         // 无匹配 cwd → 空表
         assert cli.sessions_in_workspace("/home", "/nowhere")?.len() == 0
     }
+}
+fn t102_pad_right(s: str, width: u64) -> str {
+    let out = s.clone()
+    while out.len() < width {
+        out.push(" ")
+    }
+    return out
+}
+
+test "t102: recent_sessions path keeps full path when home is empty; abbreviate_home checks mismatch" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sim.SimClockStore(), std.sim.SimClock } {
+        let _ = cli.record_turn("", "sess_empty", "/ws", "hi", "yo")?
+        let rows = cli.recent_sessions("")?
+        assert rows.len() == 1
+        assert rows[0].path == "/.blood-code/sessions/v2/sess_empty"
+        assert cli.abbreviate_home("/home", "/home/.blood-code/sessions/v2/a") == "~/.blood-code/sessions/v2/a"
+        assert cli.abbreviate_home("", "/home/x") == "/home/x"
+        assert cli.abbreviate_home("/home", "/other/x") == "/other/x"
+    }
+}
+
+test "t102: session_rows puts id, padded path, mtime, preview in order" {
+    let entries = Vec.new<cli.SessionInfo>()
+    let path = "~/.blood-code/sessions/v2/s1"
+    entries.push(cli.SessionInfo { id: "s1", path: path.clone(), mtime_ns: 0, preview: "hello" })
+    let rows = cli.session_rows(entries)
+    assert rows.len() == 1
+    let row = rows[0]
+    let expected_prefix = "${t102_pad_right("s1", 18u64)}  ${t102_pad_right(path, 42u64)}  "
+    assert row.starts_with(expected_prefix)
+    assert row.ends_with("  hello")
+    assert row.len() == 18u64 + 2u64 + 42u64 + 2u64 + 20u64 + 2u64 + 5u64
+    // old SessionInfo construction (path defaults to "") still renders without crashing
+    let old = Vec.new<cli.SessionInfo>()
+    old.push(cli.SessionInfo { id: "old", mtime_ns: 0, preview: "x" })
+    let old_rows = cli.session_rows(old)
+    assert old_rows.len() == 1
+    assert old_rows[0].starts_with("${t102_pad_right("old", 18u64)}  ${t102_pad_right("", 42u64)}  ")
 }
