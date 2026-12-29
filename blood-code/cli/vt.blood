@@ -109,8 +109,9 @@ fn out_cols() -> u64 needs { std.sys.Stdio, std.os.Libc } {
 
 /// T-58: 一条内容 → gutter + ANSI 感知折行后的物理行列表（raw 期 \n → \r\n）。
 /// T-64: user > 0 走 wrap_user（每物理行 rail）。
-fn margined_rows(text: str, raw: bool, cols: u64, th: vt.Theme, user: u64) -> Vec<str> {
-    let rows = if user > 0 { vt.wrap_user(text, user, cols, th) } else { vt.wrap_margined(text, cols, th) }
+/// T-71: table 来自 vt.Line.table（仅预排且不超宽的表格行跳过重折）。
+priv fn margined_rows(text: str, raw: bool, cols: u64, th: vt.Theme, user: u64, table: bool) -> Vec<str> {
+    let rows = if user > 0 { vt.wrap_user(text, user, cols, th) } else { vt.wrap_margined_with(text, cols, th, table) }
     if !raw { return rows }
     let out = Vec.new<str>()
     for r in rows.view_of() {
@@ -124,7 +125,7 @@ fn margined_rows(text: str, raw: bool, cols: u64, th: vt.Theme, user: u64) -> Ve
 pub fn emit_lines(lines: [vt.Line], th: vt.Theme) needs { std.sys.Stdio, std.os.Libc } fails { std.sys.IoError } {
     let cols = out_cols()
     for l in lines {
-        for row in margined_rows(l.text, false, cols, th, l.user).view_of() {
+        for row in margined_rows(l.text, false, cols, th, l.user, l.table).view_of() {
             if l.err {
                 std.sys.Stdio.write_err_bytes(std.bytes.of_str(row).view_of())?
             } else {
@@ -138,7 +139,7 @@ pub fn emit_lines(lines: [vt.Line], th: vt.Theme) needs { std.sys.Stdio, std.os.
 fn emit_lines_raw(lines: [vt.Line], raw: bool, th: vt.Theme) needs { std.sys.Stdio, std.os.Libc } fails { std.sys.IoError } {
     let cols = out_cols()
     for l in lines {
-        for row in margined_rows(l.text, raw, cols, th, l.user).view_of() {
+        for row in margined_rows(l.text, raw, cols, th, l.user, l.table).view_of() {
             if l.err {
                 std.sys.Stdio.write_err_bytes(std.bytes.of_str(row).view_of())?
             } else {
@@ -2169,7 +2170,7 @@ fn spinner_stop(spin: view std.sync.Shared<std.sync.Atomic<bool>>, raw: bool) ne
 priv fn emit_md_lines(lines: Vec<vt.Line>, raw: bool, mut prefixed: bool, th: vt.Theme) needs { std.sys.Stdio, std.os.Libc } fails { std.sys.IoError } {
     if !prefixed && lines.len() > 0 {
         prefixed = true
-        let first = vt.Line { text: "${th.s_md}${lines[0].text}", err: lines[0].err }
+        let first = vt.Line { text: "${th.s_md}${lines[0].text}", err: lines[0].err, table: lines[0].table }
         emit_lines_raw([first], raw, th)?
         if lines.len() > 1 {
             emit_lines_raw(lines.view_of()[1..lines.len()], raw, th)?

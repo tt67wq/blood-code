@@ -1610,3 +1610,29 @@ test "vt t71: ordinary box-prefixed prose wraps at 20 cols" {
         assert std.text.str_width(plain) <= cols - RIGHT
     }
 }
+
+test "vt t71: table flag skips only fitting rows and overwide still wraps" {
+    let cols: u64 = 20
+    let fits = wrap_margined_with("│ 项目 │ 值 │\n", cols, Theme.dark(), true)
+    assert fits.len() == 1
+    assert fits[0] == "  │ 项目 │ 值 │\n"
+    let text = "│ ${std.text.repeat("x", 30)} │\n"
+    let over = wrap_margined_with(text, cols, Theme.dark(), true)
+    assert over.len() > 1
+    for r in over.view_of() {
+        let p0 = strip_esc(r)
+        assert p0.ends_with("\n")
+        let plain = p0[0..p0.len() - 1].clone()
+        assert std.text.str_width(plain) <= cols - RIGHT
+        assert std.text.str_width(plain[GUTTER..plain.len()]) <= cols - GUTTER - RIGHT
+    }
+    let normal = wrap_margined_with(text, cols, Theme.dark(), false)
+    assert normal.len() > 1
+}
+
+test "vt t71: prefill copies preserve table flag for assistant history" {
+    let hist = [HistMsg { role: "assistant", content: "| 项目 | 说明 |\n| --- | --- |\n| A | 值 |\n" }]
+    let rows = prefill_lines_cols(hist, Theme.dark(), 40)
+    assert rows.len() > 0
+    for r in rows.view_of() { assert r.table }
+}

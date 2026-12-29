@@ -407,7 +407,7 @@ fn table_aligns(sep: str) -> Vec<u64> {
 
 /// 去掉 ANSI 转义序列后的可见文本宽度（CJK=2）：CSI/OSC 零宽。
 /// table 的列宽/补齐/折叠都按这个口径，而不是按含转义字节的原始 str_width。
-fn vis_width(s: str) -> u64 {
+pub fn vis_width(s: str) -> u64 {
     let w: u64 = 0
     let n = s.len()
     let i: u64 = 0
@@ -507,9 +507,9 @@ fn wrap_vis(s: str, limit: u64, th: Theme) -> Vec<str> {
     return out
 }
 
-/// 表格列宽：每列先取「单行格」可见宽最大值；总宽超上限时把最宽列
-/// 压到 (上限 - 固定开销) / 列数 的口径，长格在格内折行。
-/// 返回最终列宽（每列 ≥ 1）。
+/// 表格列宽：每列先取「单行格」可见宽最大值；总宽超上限时以
+/// TABLE_MIN_COL 为地板，把剩余预算轮流补给未达自然宽的列（水填平），
+/// 长格在格内折行。返回最终列宽（每列 ≥ 1）。
 fn fit_widths(raw: Vec<Vec<str>>, cols: u64, max_total: u64) -> Vec<u64> {
     let widths = Vec.filled<u64>(cols, 1)
     for row in raw.view_of() {
@@ -586,15 +586,15 @@ fn emit_table(cells: Vec<Vec<str>>, aligns: Vec<u64>, th: Theme, cols_arg: u64, 
         emit_table_list(rendered, th, max_total, mut out)
         return
     }
-    out.push(Line { text: "${table_border(widths, "┌", "┬", "┐")}\n", err: false })
-    out.push(Line { text: "${table_row(rendered[0], widths, aligns, th)}\n", err: false })
-    out.push(Line { text: "${table_border(widths, "├", "┼", "┤")}\n", err: false })
+    out.push(Line { text: "${table_border(widths, "┌", "┬", "┐")}\n", err: false, table: true })
+    out.push(Line { text: "${table_row(rendered[0], widths, aligns, th)}\n", err: false, table: true })
+    out.push(Line { text: "${table_border(widths, "├", "┼", "┤")}\n", err: false, table: true })
     let i = 2
     while i < rendered.len() {
-        out.push(Line { text: "${table_row(rendered[i], widths, aligns, th)}\n", err: false })
+        out.push(Line { text: "${table_row(rendered[i], widths, aligns, th)}\n", err: false, table: true })
         i += 1
     }
-    out.push(Line { text: "${table_border(widths, "└", "┴", "┘")}\n", err: false })
+    out.push(Line { text: "${table_border(widths, "└", "┴", "┘")}\n", err: false, table: true })
 }
 
 /// 表格可用内容宽（与 vt/main.blood 的 usable_cols 同口径：GUTTER=2、RIGHT=2、下限 10）。
@@ -607,6 +607,15 @@ fn usable_cols_local(cols: u64) -> u64 {
 /// `k2: v2, k3: v3` 列表行；每行按可用宽在行内折行。
 fn emit_table_list(rendered: Vec<Vec<str>>, th: Theme, limit: u64, mut out: Vec<Line>) {
     let count = rendered[0].len()
+    if rendered.len() < 3 {
+        // T-71: 只有表头+分隔行时也输出表头，不静默丢表
+        let j = 0
+        while j < count {
+            push_list_line("${rendered[0][j]}: ", limit, th, mut out)
+            j += 1
+        }
+        return
+    }
     let i = 2
     while i < rendered.len() {
         if count > 0 {
@@ -628,11 +637,11 @@ fn emit_table_list(rendered: Vec<Vec<str>>, th: Theme, limit: u64, mut out: Vec<
 
 fn push_list_line(line: str, limit: u64, th: Theme, mut out: Vec<Line>) {
     if limit == 0 {
-        out.push(Line { text: "${line}\n", err: false })
+        out.push(Line { text: "${line}\n", err: false, table: true })
         return
     }
     for part in wrap_vis(line, limit, th).view_of() {
-        out.push(Line { text: "${part}\n", err: false })
+        out.push(Line { text: "${part}\n", err: false, table: true })
     }
 }
 

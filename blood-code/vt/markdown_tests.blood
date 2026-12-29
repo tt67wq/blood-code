@@ -484,3 +484,21 @@ test "markdown: narrow fallback handles empty cells and right center alignment" 
         if !row.is_empty() { assert std.text.str_width(row) <= 16 }
     }
 }
+
+test "markdown: table output lines carry explicit table flag" {
+    let text = "| 项目 | 说明 |\n| --- | --- |\n| A | 值 |\n"
+    let s = MarkdownStream.new_with_cols(move Theme.dark(), 40)
+    assert feed_text(mut s, text) == ""
+    let lines = s.flush()
+    assert lines.len() == 5
+    for l in lines.view_of() { assert l.table }
+    let s20 = MarkdownStream.new_with_cols(move Theme.dark(), 20)
+    assert feed_text(mut s20, text) == ""
+    let lines20 = s20.flush()
+    assert lines20.len() > 0
+    for l in lines20.view_of() { assert l.table }
+    let p = MarkdownStream.new(move Theme.dark())
+    let got = p.feed("# 标题\n- 列表\n")
+    assert got.len() == 2
+    for l in got.view_of() { assert !l.table }
+}
