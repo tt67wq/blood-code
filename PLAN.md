@@ -53,14 +53,13 @@ blood-code/            # 仓库根：PLAN.md fixtures/ Makefile bin/(gitignore)
 
 ## 7. 里程碑台账
 
-M0–M5 + T-16..T-107 全部完成（详情见 git log 与 .agents/tasks/）；当前 676 测试绿，blood 0.0.26。
+M0–M5 + T-16..T-109 全部完成（详情见 git log 与 .agents/tasks/）；当前 678 测试绿，blood 0.0.26。
 已完成项见 §8 留档。
 
 ### 未完成
 
 **高价值**
 - [ ] #19 长代码围栏标题整数下溢（S/低）：围栏头 ≥ MD_WIDTH 时不用无符号减法
-- [ ] #15 粘贴新图片避开会话已有附件（S/低）：next_image_slot 防覆盖旧 images/N.png
 - [ ] #23 断流/长度截断时停止执行本轮工具调用（M/中）：仅 done && !truncated 才执行 tool_calls
 - [ ] #16 拒绝截断/中断的摘要写入会话（S/中）：与 #23 同批（gateway done/truncated）
 
@@ -116,6 +115,7 @@ M0–M5 + T-16..T-107 全部完成（详情见 git log 与 .agents/tasks/）；�
 MITM 代理与 20+ 客户端适配、SQLite/MySQL 会话仓储、四个顶层工具（破坏 codemode 唯一工具）、模型主动 nudge 压缩（先不做）、多代 LSM 全量实现（先块化后按需高层折叠）；MIT 代码若照抄需评估署名条款。
 
 ### 已完成（留档）
+- #15 粘贴新图片避开已有附件（T-108，merge `328bd44`，678 测试绿）：`cli/vt.blood` 新增 `clipboard_image_slot(dir, pending_len) = next_image_slot(dir, pending_len+1)`；`attach_clipboard_image`（`/paste` 与 raw Cmd+V 共用）改用它，不再拿 pending 个数当文件槽位覆盖历史 `images/N.png`；提示行 `📎 #k` 仍为 pending 序号（与 `[image #k]` 占位一致）；`/image` 与路径提升本就走 `copy_image_into`。
 - 会话内 `/resume` 重绘最近对话（T-106，merge `37ec289`，676 测试绿）：`vt.prefill_recent_lines(history, th, cols, max_msgs)`（可见消息判据同 `prefill_lines_cols`，取最后 max_msgs 条，user rail 沿用全文编号，截断前置 dim 提示行 `… N earlier messages not shown (total T)`；`prefill_lines_cols` 改为委托它）；`resume_into` 在 `resumed` 行后接 `RESUME_REDRAW_MAX=20` 重绘（`ctx.cols` 由 `submit_slash_or_text` 顶部 `out_cols()` 刷新）；`/resume <arg>` 与 resume_pick 都生效；空历史只留 resumed 行。
 - `--list` WORKSPACE 列（T-102 路径列 → T-104 改 WORKSPACE，merge `2cfb982`，672 测试绿）：`SessionInfo.workspace`（T-49，session_created 首帧 cwd）；`session_rows` 列序 `ID(18) WORKSPACE(30) MTIME(20) FIRST USER MESSAGE`（workspace 原样 pad、空补 30 格）；`list_sessions` 表头同步；T-102 的 path 字段/`abbreviate_home`/目录路径计算已撤。
 - #47 read_file 行范围（T-97，merge `2eee9e9`，670 测试绿）：`read_file {path, offset?, limit?}`；都不传走 `read_file_whole`（旧行为不变）；`offset`（1 起始）/`limit`（最多行数），`bridge/read_lines.blood` 64 KiB 分块扫描、完整行原样（CRLF/空行/末行无换行/UTF-8）；limit 或 1 MiB 上限截断 → `truncated:true` + `next_offset`；单行 >1 MiB → error 含 `continue at offset N+1`；`offset=0`/`limit=0` → ToolError；`cli/prompt.blood` SYSTEM_PROMPT 示例 + TOOL_DESCRIPTION 说明续读。
