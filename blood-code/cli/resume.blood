@@ -317,6 +317,13 @@ pub fn sessions_in_workspace(home: str, cwd: str) -> Vec<SessionInfo> needs { st
     return out
 }
 
+/// T-143 red stub: resolve the newest valid session for the current cwd.
+pub fn continue_id(home: str, cwd: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let _ = home
+    let _ = cwd
+    return ""
+}
+
 /// Render at most 20 rows (newest first) as a fixed-width stdout table.
 pub fn session_rows(entries: [SessionInfo]) -> Vec<str> {
     let rows = Vec.new<str>()
