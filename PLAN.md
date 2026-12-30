@@ -53,7 +53,7 @@ blood-code/            # 仓库根：PLAN.md fixtures/ Makefile bin/(gitignore)
 
 ## 7. 里程碑台账
 
-M0–M5 + T-16..T-128 全部完成（详情见 git log 与 .agents/tasks/）；当前 751 测试绿，blood 0.0.26。
+M0–M5 + T-16..T-130 全部完成（详情见 git log 与 .agents/tasks/）；当前 754 测试绿，blood 0.0.26。
 已完成项见 §8 留档。
 
 ### 未完成
@@ -99,6 +99,7 @@ M0–M5 + T-16..T-128 全部完成（详情见 git log 与 .agents/tasks/）；�
 - T-126（merge `eace338`，748 测试绿）：压缩链四项（无 window 时 auto_compact_tokens 当预算、fold 阈值 4096→16384、任务锚点进摘要/折叠 prompt、offload 后 tool 帧 covers 对齐）；非 PR 项。
 - T-127（merge `a5c10ac`，749 测试绿）：SYSTEM_PROMPT 写明轮次代价（一轮 = 一次往返 + 整个上下文重发）并给批量示例、先 grep 后分段读、一条 shell 跑多条校验；非 PR 项。
 - T-128（merge `6150bbd`，751 测试绿）：user content 末尾附附件图绝对路径清单 `[attached images: …/images/N.png]`（wire 与落盘帧一致；屏幕 user 行与自动标题仍用原文）；非 PR 项。
+- T-130（merge `3b8dfcc`，754 测试绿）：`lua/host.blood` `stack_str` 非法 UTF-8 改 `std.text.from_utf8_lossy`（U+FFFD），不再把 `text()` 输出静默吞成空串；非 PR 项。
 - 已关（已被 main 取代）：#54（重复 B/T-81）、#52（重复 theme）、#20（重复窄表格）；#54 的 hardlink 防 TOCTOU / compactor 工具 ID 校验留作未来可选加固。
 - 2026-12-29 巡检（T-89，表 `.agents/tasks/T-89/triage.md`）：关闭已在 main 的 8 个；高/中价值候选 23+存疑 2 已录入「未完成」；低价值/不收 9 个不入 PLAN。未 push、未关单。
 
@@ -109,6 +110,7 @@ M0–M5 + T-16..T-128 全部完成（详情见 git log 与 .agents/tasks/）；�
 MITM 代理与 20+ 客户端适配、SQLite/MySQL 会话仓储、四个顶层工具（破坏 codemode 唯一工具）、模型主动 nudge 压缩（先不做）、多代 LSM 全量实现（先块化后按需高层折叠）；MIT 代码若照抄需评估署名条款。
 
 ### 已完成（留档）
+- lua `stack_str` 非法 UTF-8 静默吞输出（T-130，merge `3b8dfcc`，754 测试绿）：T-129 复测挖出——Lua `sub` 按字节切中文切在半个字上时 `text()` 输出含非法 UTF-8，`stack_str` 的 `bytes.to_str() ?? ""` 把整段输出吞成空串，工具结果只回 `(script ran ok; no text() output)`，worker 浪费 6/12 轮。改 `lua/host.blood` 一行 → `std.text.from_utf8_lossy(bytes)`（非法序列按 Unicode §3.9 换 U+FFFD；合法 UTF-8 不变、空串仍空、nil 仍 `""`）。测试 3 条（`lua_tests.blood`）：截断多字节 `雷`+峰首字节 → `雷�`、合法中文不变、孤立续字节各 1 个 U+FFFD。
 - 图片附件路径对模型可见（T-128，merge `6150bbd`，751 测试绿）：`cli/vt.blood` 新增 `with_image_paths_suffix(text, images_abs)`（空图 `clone` 恒等；有图 → `\n\n[attached images: <abs1> <abs2>]`）；`vt_turn` 的 `content_text` 用于落盘 user 帧与 `messages`（wire content = 帧文本），`shown_text`（屏幕行）与 `vt.derive_title(text)`（自动标题）仍用原文。测试：`t128 with_image_paths_suffix` 单测 + `t128 vt_turn: attached image absolute path visible to the model` 端到端（wire contains 绝对路径 / 帧=content / stdout 无后缀 / title 帧无后缀）；既有 t48 两处断言同步。
 - codemode 轮次开销（T-127，merge `a5c10ac`，749 测试绿）：`cli/prompt.blood` `SYSTEM_PROMPT` [3] 把「多步操作合进一个脚本，别拆成多轮调用。」换成四条：① 一轮 = 一次模型往返 + 整个上下文重发一遍（目标 15–25 轮/盘）；② 批量示例（一个脚本里 2×read_file + run_command `for f in a b c; do blood check $f; done` + edit_file + text）；③ 大文件先 `grep_files` 定位再 `read_file` 带 offset/limit 分段读（next_offset 续读）；④ 多条校验一条 shell 串跑。断言：`cli/loop_tests.blood` 新增 t127 测试 + 既有 system prompt 测试加防回退断言。
 - 压缩链四项（T-126，merge `eace338`，748 测试绿）：`budget_for_settings` 在 `context_window==0` 且 `auto_compact_tokens>=compactor.MIN_TOKENS`(50k，提为 pub) 时拿它当预算（256000 → 80% 触发点 204800），否则仍回退 env/DEFAULT_BUDGET；`SUMMARY_BLOCK_MAX_BYTES` 4096→16_384（T-85 断言同步 4096/4097）；新增 `compactor.summarize_prompt_with_anchor`/`fold_prompt_with_anchor`（空 anchor 逐字节等价原函数），`engine.maybe_compact` 在 `keeps_first_user` 为真时把 `messages[1].content` 作锚点注入摘要与折叠 prompt；`session.is_offloaded_form(raw, content)` 对齐 offload 后 tool 结果的 covers 匹配（`engine.matches_message` 的 tool 分支容忍 offload 形式）。
