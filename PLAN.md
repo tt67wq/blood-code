@@ -53,7 +53,7 @@ blood-code/            # 仓库根：PLAN.md fixtures/ Makefile bin/(gitignore)
 
 ## 7. 里程碑台账
 
-M0–M5 + T-16..T-122 全部完成（详情见 git log 与 .agents/tasks/）；当前 715 测试绿，blood 0.0.26。
+M0–M5 + T-16..T-123 全部完成（详情见 git log 与 .agents/tasks/）；当前 719 测试绿，blood 0.0.26。
 已完成项见 §8 留档。
 
 ### 未完成
@@ -107,6 +107,7 @@ M0–M5 + T-16..T-122 全部完成（详情见 git log 与 .agents/tasks/）；�
 MITM 代理与 20+ 客户端适配、SQLite/MySQL 会话仓储、四个顶层工具（破坏 codemode 唯一工具）、模型主动 nudge 压缩（先不做）、多代 LSM 全量实现（先块化后按需高层折叠）；MIT 代码若照抄需评估署名条款。
 
 ### 已完成（留档）
+- 合并 /context 进 /status（T-123，merge `fea1acc`，719 测试绿）：`/status` 输出 7 行（session/model/provider/effort + `context: <used> used / <window> window / <budget> budget tokens (<pct>%)`（实测优先、无实测回退 `compactor.estimate_tokens`）+ `breakdown:` 分项 + `messages:`）；`/status --source [keyword]` 同旧 `/context --source`（其余 payload 忽略走 7 行）；`/context` 留隐藏别名（行为同 `/status`，`/help` 与 Tab 补全不再列，`classify_action` 仍当已知命令）；`context_lines(messages, used, budget, window)` + `status_lines(t, messages, budget, measured)`；help 16 行；README 中英同步。
 - #48 + #4 + #5 + #2 四项（T-122，merge `c7e6996`，715 测试绿）：`bridge.shape_output` 超限才写 `truncated:true`，失败（非 0/信号/Unknown）时头+`\n...\n`+尾段（stderr 非空取 stderr 尾、否则 stdout 尾，≤8192B 两处 UTF-8 边界）总长 ≤1 MiB，成功超限仍只留前缀；`cli.messages_with_history(system, history)` 统一 `ask_resume`/`vt_session`/`resume_into` 三处（克隆 ChatMessage，images/tool_calls 保留）；`compactor.plan` 的 `room` 与候选组 `unit_chars` 计入 `IMAGE_TOKENS*4`（`BYTES_PER_TOKEN`），最后一条带图 user 消息不因超预算被摘要；`session.Log.create` 的 `id`/`workspace` 走 `std.json.encode`（旧日志读取不变）。
 - #6 read_file 末尾完整 UTF-8（T-120，merge `4e4c43c`，701 测试绿）：`bridge/main.blood` `utf8_prefix` 区分「被 1 MiB 上限截断」与「真 EOF」——`end < xs.len()` 时 `std.bytes.utf8_rewind_incomplete(xs, end)` 回退到字符边界；真 EOF 直接整段解码（坏编码仍 `std.Malformed`）；`café`/`中文`/`ok🙂` 结尾无换行、恰好 1 MiB、切在完整字符/字符中间均正确。
 - 压缩触发校准到实测 token + footer compact@ 真实触发点（T-118，merge `7a55c29`，698 测试绿）：`compactor.compact_trigger(budget)=budget*80/100`；`calibrated_tokens(est_now, est_at, measured)` / `estimate_units(budget, est_at, measured)`；`Turn.last_prompt_tokens/last_estimate_tokens`（`run_turn` 在有 usage 时与当次请求粗估一起落值）；`maybe_compact` 未校准走旧 `should_compact`，校准后 `calibrated > compact_trigger(budget)`，plan 的 room 用 `estimate_units` 换回粗估口径；`vt.status_line(used, budget, compact_at, window, th)` 的 `compact@` 显示真实触发点（256k budget → `compact@204k`）。
