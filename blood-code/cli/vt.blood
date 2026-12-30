@@ -1087,10 +1087,10 @@ pub fn context_breakdown(messages: [gateway.ChatMessage]) -> ContextBreakdown {
     return b
 }
 
-/// D: /context 输出行（1 行总览 + 分项）。
-pub fn context_lines(messages: [gateway.ChatMessage], budget: u64, window: u64) -> Vec<str> {
+/// T-123: /status（及隐藏别名 /context）的上下文三行（总览带百分数 + 分项 + 消息数）。
+/// `used` 由调用方给（实测优先，无实测回退粗估）。
+pub fn context_lines(messages: [gateway.ChatMessage], used: u64, budget: u64, window: u64) -> Vec<str> {
     let b = context_breakdown(messages)
-    let used = b.system + b.summary + b.recent + b.tool_results
     let den = if window == 0 { budget } else { window }
     let pct = if den == 0 { 0 } else { (used * 100 + den / 2) / den }
     let out = Vec.new<str>()
@@ -1098,6 +1098,23 @@ pub fn context_lines(messages: [gateway.ChatMessage], budget: u64, window: u64) 
     out.push("context: ${used} used / ${den} window / ${budget} budget tokens (${pct}%)")
     out.push("breakdown: system ${b.system} / summary ${b.summary} (${b.summaries_n}) / recent ${b.recent} / tool ${b.tool_results} (${b.tool_n}) / images ${b.images}")
     out.push("messages: ${b.messages_n}")
+    return out
+}
+
+/// T-123: /status 输出行（4 行头 + context_lines 3 行）。
+/// `measured` 为网关实测 prompt_tokens；0 回退 compactor 粗估。
+pub fn status_lines(t: Turn, messages: [gateway.ChatMessage], budget: u64, measured: u64) -> Vec<str> {
+    let used = if measured > 0 { measured } else { compactor.estimate_tokens(messages) }
+    let window = if t.settings.context_window == 0 { budget } else { t.settings.context_window }
+    let effort = if t.settings.effort.is_empty() { "(unset)" } else { t.settings.effort.clone() }
+    let out = Vec.new<str>()
+    out.push("session: ${t.id}")
+    out.push("model: ${t.settings.model}")
+    out.push("provider: ${t.settings.provider}")
+    out.push("effort: ${effort}")
+    for line in context_lines(messages, used, budget, window).view_of() {
+        out.push(line.clone())
+    }
     return out
 }
 
@@ -1115,31 +1132,19 @@ pub fn dispatch_slash(s: Slash, mut t: Turn, mut messages: Vec<gateway.ChatMessa
                 }
                 return out
             }
-            if s.name == "context" {
+            // T-123: /status 与 /context（隐藏别名）共用一段；--source 优先，否则 7 行状态。
+            if s.name == "status" || s.name == "context" {
                 if after_slash_word(s.payload, "--source") is .Some(keyword) {
                     for line in context_sources(t, messages.view_of(), keyword.trim()).view_of() { out.line(line) }
                     return out
                 }
-                let window = if t.settings.context_window == 0 { budget } else { t.settings.context_window }
-                for line in context_lines(messages.view_of(), budget, window).view_of() {
+                for line in status_lines(t, messages.view_of(), budget, ctx.last_prompt_tokens).view_of() {
                     out.line(line)
                 }
                 return out
             }
             if s.name == "expand" {
                 expand_command(s.payload, mut t, mut messages, mut out)?
-                return out
-            }
-            if s.name == "status" {
-                // T-38: 实测优先（>0），否则回退 chars/4 估算（现行为）。
-                let used = if ctx.last_prompt_tokens > 0 { ctx.last_prompt_tokens } else { compactor.estimate_tokens(messages.view_of()) }
-                let window = if t.settings.context_window == 0 { budget } else { t.settings.context_window }
-                let effort = if t.settings.effort.is_empty() { "(unset)" } else { t.settings.effort.clone() }
-                out.line("session: ${t.id}")
-                out.line("model: ${t.settings.model}")
-                out.line("provider: ${t.settings.provider}")
-                out.line("effort: ${effort}")
-                out.line("context: ${used} used / ${window} window / ${budget} budget tokens")
                 return out
             }
             if s.name == "effort" {
