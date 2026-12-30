@@ -1942,6 +1942,15 @@ fn spy_sink_drop(move tx: std.sync.Sink<std.sys.Command>) {
     tx.release()
 }
 
+/// T-150: str 间谍 channel/sink 同款收尾。
+fn spy_str_ch_release(move ch: std.sync.Channel<str>) {
+    ch.release()
+}
+
+fn spy_str_sink_drop(move tx: std.sync.Sink<str>) {
+    tx.release()
+}
+
 /// T-47: 找不到 rex 的 Process 形态（run 一律 NotFound）。
 layer RexGone: std.sys.Process {
     fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
@@ -3632,6 +3641,133 @@ test "vt t52 raw loop step: /editor prefill fills multiline buffer, next Enter s
         let user = frames[1]
         assert user.item_type == "user"
         assert user.text == "第一行\n第二行"
+    }
+    }
+}
+
+// ---- T-150: Ctrl+G 外部编辑器编辑当前草稿（复用 /editor 同一套实现） ----
+
+/// T-150: 假编辑器层：先读临时文件里的草稿原文送进 channel（验编辑器收到草稿），
+/// 再写入 content、exit 0。
+layer EditorSpy(move tx: std.sync.Sink<std.sys.Command>, move seen: std.sync.Sink<str>, move content: str): std.sys.Process needs { std.sys.Fs } {
+    defer spy_sink_drop(move tx)
+    defer spy_str_sink_drop(move seen)
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        match tx.try_send(cmd.clone()) { .Ok(_) => (), .Err(_) => () }
+        if cmd.args.len() > 0 {
+            let path = cmd.args[cmd.args.len() - 1].clone()
+            let draft = try { std.sys.Fs.read_text(path)? } catch { std.Malformed { .. } => "", _ => ? }
+            match seen.try_send(draft) { .Ok(_) => (), .Err(_) => () }
+            std.sys.Fs.write(path, std.bytes.of_str(content))?
+        }
+        std.sys.Output { status: std.sys.Exit.Code { code: 0 }, stdout: "", stderr: "" }
+    }
+    fn self_path() -> str fails { std.sys.IoError } {
+        fail std.sys.io(std.sys.IoKind.NotFound, "")
+    }
+    fn pid() -> u32 { 1 }
+    fn kill(pid: u64, sig: i32) fails { std.os.Errno } {
+        let _ = pid
+        let _ = sig
+        fail std.os.Errno { code: std.os.ESRCH }
+    }
+    fn ignore_sigpipe() { () }
+    fn exit(code: u8) { let _ = code }
+}
+
+test "vt t150 raw loop step: Ctrl+G sends draft to editor, readback refills input, no submit" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+    let spy_ch = std.sync.Channel.unbounded<std.sys.Command>()
+    let spy_tx = spy_ch.sink()
+    defer spy_ch_release(move spy_ch)
+    let seen_ch = std.sync.Channel.unbounded<str>()
+    let seen_tx = seen_ch.sink()
+    defer spy_str_ch_release(move seen_ch)
+    provide { std.sys.Stdio.Capture, EditorSpy(move spy_tx, move seen_tx, "编辑后第一行\n编辑后第二行\n"), std.sys.Env.Fixed(std.sys.EnvMap.from([("EDITOR", "fakeed")])?) } {
+        let td = std.r#test.TempDir.with_prefix("t150a")?
+        defer td.close()?
+        let dir = td.join("g1")?
+        let t = slash_turn_for(dir, "sid-t150a", "fake-model")?
+        let messages = slash_messages()
+        let ctx = VtContext {}
+        let ed = vt.Editor.new(80, move vt.Theme.dark())
+        // 草稿两行（set_text 注入中文），Ctrl+G（legacy 0x07）→ ExternalEdit，不提交
+        ed.line.input.set_text("草稿甲\n草稿乙")
+        let _ = vt.Editor.feed_bytes(mut ed, b"\x07", 1_000_000)
+        let edits = vt.Editor.take_edits(mut ed)
+        assert edits.len() == 1
+        assert edits[0] == vt.Edit.ExternalEdit
+        assert vt.Editor.text(ed) == "草稿甲\n草稿乙"
+        // raw 循环 .ExternalEdit 分支的生产入口：草稿进临时文件 → 编辑器 → 回填
+        external_edit_step(mut ed, dir, mut ctx)
+        // 编辑器收到的是当前草稿原文
+        let seen = Vec.new<str>()
+        let _ = std.sync.Channel.drain(seen_ch, mut seen)
+        assert seen.len() == 1
+        assert seen[0] == "草稿甲\n草稿乙"
+        // 回填编辑后文本（去尾一个换行），未提交（无 Submit 决策）
+        assert vt.Editor.text(ed) == "编辑后第一行\n编辑后第二行"
+        assert vt.Editor.take_edits(mut ed).len() == 0
+        // argv：program 来自 $EDITOR，路径最后一个；临时文件已删
+        let cmds = Vec.new<std.sys.Command>()
+        let _ = std.sync.Channel.drain(spy_ch, mut cmds)
+        assert cmds.len() == 1
+        assert cmds[0].program == "fakeed"
+        assert !std.sys.Fs.exists(cmds[0].args[cmds[0].args.len() - 1])?
+        // Enter 才提交，文本 = 编辑后原文
+        let _ = vt.Editor.feed_bytes(mut ed, b"\r", 2_000_000)
+        let e2 = vt.Editor.take_edits(mut ed)
+        assert e2.len() == 1
+        assert e2[0] == (vt.Edit.Submit { text: "编辑后第一行\n编辑后第二行" })
+    }
+    }
+}
+
+test "vt t150 raw loop step: Ctrl+G editor non-zero exit keeps input unchanged" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+    provide { std.sys.Stdio.Capture, EditorFail, std.sys.Env.Fixed(std.sys.EnvMap.from([("EDITOR", "fakeed")])?) } {
+        let td = std.r#test.TempDir.with_prefix("t150b")?
+        defer td.close()?
+        let dir = td.join("g2")?
+        let t = slash_turn_for(dir, "sid-t150b", "fake-model")?
+        let messages = slash_messages()
+        let ctx = VtContext {}
+        let ed = vt.Editor.new(80, move vt.Theme.dark())
+        ed.line.input.set_text("保留草稿")
+        let _ = vt.Editor.feed_bytes(mut ed, b"\x07", 1_000_000)
+        let edits = vt.Editor.take_edits(mut ed)
+        assert edits.len() == 1
+        assert edits[0] == vt.Edit.ExternalEdit
+        external_edit_step(mut ed, dir, mut ctx)
+        // 非 0 退出：输入不变、无 prefill
+        assert vt.Editor.text(ed) == "保留草稿"
+        assert ctx.prefill is .None
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        assert out.contains("editor: launch failed or non-zero exit; input unchanged")
+    }
+    }
+}
+
+test "vt t150 raw loop step: Ctrl+G with blank editor result keeps draft (whitespace guard)" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+    let spy_ch = std.sync.Channel.unbounded<std.sys.Command>()
+    let spy_tx = spy_ch.sink()
+    defer spy_ch_release(move spy_ch)
+    provide { std.sys.Stdio.Capture, EditorExec(move spy_tx, "  \n\n"), std.sys.Env.Fixed(std.sys.EnvMap.from([("EDITOR", "fakeed")])?) } {
+        let td = std.r#test.TempDir.with_prefix("t150c")?
+        defer td.close()?
+        let dir = td.join("g3")?
+        let t = slash_turn_for(dir, "sid-t150c", "fake-model")?
+        let messages = slash_messages()
+        let ctx = VtContext {}
+        let ed = vt.Editor.new(80, move vt.Theme.dark())
+        ed.line.input.set_text("原草稿")
+        let _ = vt.Editor.feed_bytes(mut ed, b"\x1b[103;5u", 1_000_000)
+        let edits = vt.Editor.take_edits(mut ed)
+        assert edits.len() == 1
+        assert edits[0] == vt.Edit.ExternalEdit
+        external_edit_step(mut ed, dir, mut ctx)
+        assert vt.Editor.text(ed) == "原草稿"
     }
     }
 }

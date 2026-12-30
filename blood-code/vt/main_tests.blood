@@ -714,6 +714,40 @@ test "vt t51: Ctrl+J (legacy 0x0A / kitty CSI-u) inserts newline, no Submit" {
     assert Editor.text(kitty) == "abc\ndef"
 }
 
+// ---- T-150: Ctrl+G 空闲请求外部编辑器 ----
+
+test "vt t150: Ctrl+G (legacy 0x07 / kitty CSI-u) asks ExternalEdit, keeps draft, no Submit" {
+    let legacy = Editor.new(80, move Theme.dark())
+    let _ = Editor.feed_bytes(mut legacy, b"abc\x07", 1_000_000)
+    let le = Editor.take_edits(mut legacy)
+    assert le.len() == 1
+    assert le[0] == Edit.ExternalEdit
+    // 草稿原样保留（编辑器调用方负责回填），未提交
+    assert Editor.text(legacy) == "abc"
+    let kitty = Editor.new(80, move Theme.dark())
+    let _ = Editor.feed_bytes(mut kitty, b"abc\x1b[103;5u", 1_000_000)
+    let ke = Editor.take_edits(mut kitty)
+    assert ke.len() == 1
+    assert ke[0] == Edit.ExternalEdit
+    assert Editor.text(kitty) == "abc"
+    // 大写 G + CTRL 同样命中
+    let upper = Editor.new(80, move Theme.dark())
+    let _ = Editor.feed_bytes(mut upper, b"x\x1b[71;5u", 1_000_000)
+    let ue = Editor.take_edits(mut upper)
+    assert ue.len() == 1
+    assert ue[0] == Edit.ExternalEdit
+}
+
+test "vt t150: busy Ctrl+G is swallowed, never asks ExternalEdit, never crashes" {
+    let ed = Editor.new(80, move Theme.dark())
+    ed.busy = true
+    let _ = Editor.feed_bytes(mut ed, b"ab\x07cd\x1b[103;5u", 1_000_000)
+    let edits = Editor.take_edits(mut ed)
+    assert edits.len() == 0
+    // busy 键语义照旧：普通字符进草稿，Ctrl+G 本身不进文本
+    assert Editor.text(ed) == "abcd"
+}
+
 test "vt t51: Enter still submits, text keeps newlines; history stores whole block" {
     let ed = Editor.new(80, move Theme.dark())
     let _ = Editor.feed_bytes(mut ed, b"abc\x1b[13;2udef\r", 1_000_000)

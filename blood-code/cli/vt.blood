@@ -1948,6 +1948,7 @@ fn raw_suggest_loop(mut ed: vt.Editor, mut t: Turn, mut messages: Vec<gateway.Ch
                     }
                     std.sys.Stdio.write_out(redraw_prompt(mut ed, ctx.pending_images.view_of()).view_of()) ?? ()
                 },
+                .ExternalEdit => (),
                 .Continue => (),
             }
             if quitting { break }
@@ -2355,6 +2356,7 @@ priv fn raw_edit_loop(mut ed: vt.Editor, on_submit: str -> (), now_ns: u64) -> u
                         if !filled.is_empty() { ed.line.input.set_text(filled) }
                     }
                 },
+                .ExternalEdit => (),
                 .Continue => (),
             }
         }

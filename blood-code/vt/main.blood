@@ -188,6 +188,8 @@ pub enum Edit {
     HistPrev,
     /// T-41: 空闲 Down：历史前进一条（越过最新恢复草稿/空行），调用方重绘
     HistNext,
+    /// T-150: 空闲 Ctrl+G：请求把当前草稿交 $EDITOR 编辑（调用方跑编辑器后回填，不提交）
+    ExternalEdit,
 }
 
 /// 喂一个解码后的终端事件。busy 时 Ctrl+C 置 quit_pending（回合落盘后兑现）。
