@@ -1730,6 +1730,18 @@ test "vt t43 paste: prompt placeholder shows pending image numbers" {
     let two = ["images/1.png", "images/2.png"]
     assert image_placeholder(two) == "[image #1] [image #2] "
 }
+
+test "t128 with_image_paths_suffix" {
+    // 无图恒等（逐字节）
+    let plain = "看图：\n[image #1] "
+    let same = with_image_paths_suffix(plain, [])
+    assert same == plain
+    assert same.len() == plain.len()
+    assert with_image_paths_suffix("", []) == ""
+    // 有图：末尾追加一行绝对路径清单
+    let two = ["/a/1.png", "/a/2.png"]
+    assert with_image_paths_suffix("hi", two) == "hi\n\n[attached images: /a/1.png /a/2.png]"
+}
 // ---- T-46: OSC 7501 program status 接线（红阶段先行）----
 // tty 下 vt_turn 发 working→done/error；退出路径 leave_seq 后发 state=clear；
 // 非 tty（管道/单轮）不发。字节形态由 vt/program_status_tests.blood 锁定。
@@ -2495,7 +2507,7 @@ test "vt t48 submit: text path becomes attachment, wire content carries [image #
                 // turn_with_log 预置一条 "q" user 帧，本回合的帧在其后
                 let user = frames[2]
                 assert user.item_type == "user"
-                assert user.text == "看图：[image #1]"
+                assert user.text == "看图：[image #1]\n\n[attached images: ${dir}/images/1.png]"
                 assert user.images.len() == 1
                 assert user.images[0] == "images/1.png"
             } catch { e => { src.cancel(); fail e } }
@@ -4746,6 +4758,71 @@ test "vt t125 wiring: thinking rail, fold note, blank line, bold label and wrapp
                 assert !out.contains("  \u{1b}[38;5;245mblood-code:")
                 let err = std.sys.Stdio.Capture.stderr_text()?
                 assert err.is_empty()
+            } catch { e => { src.cancel(); fail e } }
+        }
+    }
+    }
+}
+
+// ---- T-128: 附件图路径对模型可见（红阶段先行）----
+// 有图时 wire content 与落盘 user 帧末尾追加绝对路径清单；
+// 屏幕 user 行与自动标题仍用原文，不被污染。
+
+test "t128 vt_turn: attached image absolute path visible to the model" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+    provide { std.sys.Stdio.Capture } {
+        let port: u16 = 39973
+        let td = std.r#test.TempDir.with_prefix("t128w1")?
+        defer td.close()?
+        let src_img = td.join("x.png")?
+        std.sys.Fs.write(src_img, t48_png())?
+        let dir = td.join("s1")?
+        let t0 = turn_with_log(dir, "sid-t128")?
+        let t = Turn { msg: "", settings: settings_for(port), home: t0.home, id: t0.id, dir: t0.dir, log: t0.log }
+        let messages = slash_messages()
+        let ctx = VtContext {}
+        let next = submit_slash_or_text("看图：${src_img}", mut t, mut messages, 128_000, false, mut ctx)?
+        let .Engine { text } = next else {
+            assert false
+            return
+        }
+        assert text == "看图：[image #1]"
+        assert ctx.pending_images.len() == 1
+        let cap_ch = std.sync.Channel.unbounded<str>()
+        let cap_tx = cap_ch.sink()
+        defer t48_sink_drop_str(move cap_tx)
+        defer t48_ch_release_str(move cap_ch)
+        let src = std.tasks.CancelSource.new()
+        defer src.close()
+        scope {
+            let server = fork { t48_capture_gateway(port, sse_reply([delta_chunk("好")], true), cap_tx, src.token())? }
+            try {
+                vt_turn(mut t, mut messages, 128_000, text, mut BusyKeys.cooked(), mut ctx)
+                src.cancel()
+                let served = server.join()?
+                assert served == 1
+                let bodies = Vec.new<str>()
+                let _ = std.sync.Channel.drain(cap_ch, mut bodies)
+                assert bodies.len() == 1
+                // wire 上模型看得到绝对路径
+                assert bodies[0].contains("attached images: ${dir}/images/1.png")
+                // 落盘 user 帧文本 = wire content（带后缀）
+                let frames = session.replay("${dir}/log.jsonl")?
+                let user = frames[2]
+                assert user.item_type == "user"
+                assert user.text == "看图：[image #1]\n\n[attached images: ${dir}/images/1.png]"
+                // 屏幕 user 行仍是原文，不含后缀
+                let out = std.sys.Stdio.Capture.stdout_text()?
+                assert !out.contains("attached images")
+                // 自动标题帧不被污染
+                let has_title = false
+                for f in frames.view_of() {
+                    if f.item_type == "title" {
+                        has_title = true
+                        assert !f.text.contains("attached images")
+                    }
+                }
+                assert has_title
             } catch { e => { src.cancel(); fail e } }
         }
     }
