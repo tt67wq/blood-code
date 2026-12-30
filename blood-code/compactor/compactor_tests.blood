@@ -286,12 +286,18 @@ test "summarize_prompt A: structured template names all five sections and caps l
         tool_result("c1", "修好了"),
     ]
     let p = summarize_prompt(messages[..])
-    // 五个结构化小节，各带一行说明
+    // 六个结构化小节，各带一行说明（T-139 加「任务进展」）
     assert p.contains("## 任务目标")
     assert p.contains("## 已定决策")
     assert p.contains("## 关键事实与路径")
     assert p.contains("## 未完成事项")
     assert p.contains("## 关键错误与修复")
+    assert p.contains("## 任务进展")
+    assert p.contains("六个小节")
+    // T-139: tool 结果消息带 tool_call_id 行，紧跟 [role] 行之后
+    assert p.contains("[tool]\ntool_call_id: c1\n")
+    // assistant（tool_call_id 空）不出现 tool_call_id: 行
+    assert !p.contains("[assistant]\ntool_call_id:")
     // 长度上限（参考摘要中位数 ~185 token，给到约 300 token ≈ 1200 字）
     assert p.contains("1200")
     // 保留精确标识符与路径
@@ -473,7 +479,12 @@ test "t126 summarize_prompt_with_anchor: empty anchor byte-identical, non-empty 
     assert p.contains("## 关键事实与路径")
     assert p.contains("## 未完成事项")
     assert p.contains("## 关键错误与修复")
+    assert p.contains("## 任务进展")
+    assert p.contains("六个小节")
     assert p.contains("1200")
+    // T-139: anchor 版消息材料同样带 tool_call_id 行
+    assert p.contains("[tool]\ntool_call_id: c1\n")
+    assert !p.contains("[assistant]\ntool_call_id:")
 }
 
 test "t126 fold_prompt_with_anchor: empty anchor byte-identical, non-empty anchored before summaries" {
