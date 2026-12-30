@@ -1,0 +1,24 @@
+  Enter 发送 · /help 查看命令 · q 退出
+
+  /help                show available slash commands
+  /clear               start a fresh conversation while keeping managed proces
+  ses
+  /new                 start a fresh session
+  /reset               reset the current session context
+  /resume [number|id]  resume a saved session
+  /status              show runtime configuration, session ID and context usag
+  e or inspect summary sources with --source [keyword]
+  /expand <block id|keyword>  expand original frames from a summary block or k
+  eyword
+  /effort [level]      choose the reasoning effort for the current model
+  /skills              list available skills
+  /copy                write the last reply to a temp .md file and copy its pa
+  th
+  /paste               attach a clipboard image to the next message
+  /image <path>        attach an image by path
+  /compact [说明]        summarize context into a fresh window
+  /rename <title>      rename tab
+  /editor              edit input in $EDITOR
+  /quit                exit the interactive shell
+  ❯   Continue session with: blood-code --resume <SESSION_ID>
+

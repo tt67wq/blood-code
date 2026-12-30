@@ -121,7 +121,7 @@ class ReplayTests(unittest.TestCase):
 
     def test_resize_frame_changes_grid(self):
         data = self._tape([
-            frame(0, tui_lab.KIND_OUT, b"top\r\nmid\r\nbot"),
+            frame(0, tui_lab.KIND_OUT, b"top\r\nx\r\ny\r\nmid\r\nbot"),
             frame(1, tui_lab.KIND_RESIZE, struct.pack("<HH", 10, 2)),
         ], cols=20, rows=5)
         text, _ = tui_lab.replay_tape(data)
@@ -213,11 +213,43 @@ class ScreenResizeTests(unittest.TestCase):
 
     def test_wide_char_cut_at_boundary(self):
         s = tui_lab.LabScreen(6, 2)
-        s.feed("a中b")  # a=1, 中=2, b=1
-        s.resize(2, 2)  # cuts the wide pair: leader alone must not survive
+        s.feed("ab中")  # a=col0 b=col1 中=cols2-3
+        s.resize(3, 2)  # cuts the wide pair: leader alone must not survive
         line = s.lines()[0]
         self.assertEqual(len(line), 2)
         self.assertNotIn("中", line)
+
+
+class EscapeCarryTests(unittest.TestCase):
+    def test_csi_split_across_feeds(self):
+        s = tui_lab.LabScreen(10, 2)
+        s.feed("abc\x1b[3")
+        s.feed("Dx")  # CSI 3D: col 3 -> 0, then x overwrites a
+        self.assertEqual(s.lines()[0], "xbc")
+
+    def test_lone_esc_held_then_completed(self):
+        s = tui_lab.LabScreen(10, 2)
+        s.feed("hi\x1b")
+        s.feed("[K")  # erase to EOL, no visible change but must not print "[K"
+        self.assertEqual(s.lines()[0], "hi")
+
+    def test_osc_split_across_feeds(self):
+        s = tui_lab.LabScreen(10, 2)
+        s.feed("a\x1b]2;tit")
+        s.feed("le\x07b")
+        self.assertEqual(s.lines()[0], "ab")
+
+    def test_osc_st_terminator_split(self):
+        s = tui_lab.LabScreen(10, 2)
+        s.feed("a\x1b]7501;state=clear\x1b")
+        s.feed("\\b")
+        self.assertEqual(s.lines()[0], "ab")
+
+    def test_plain_text_unaffected(self):
+        s = tui_lab.LabScreen(10, 2)
+        s.feed("hello ")
+        s.feed("world")
+        self.assertEqual(s.lines()[0], "hello worl")  # 10 cols wrap
 
 
 class ModelTests(unittest.TestCase):
@@ -233,6 +265,25 @@ class ModelTests(unittest.TestCase):
         model.out(b"\x1b[2")
         model.out(b"J\x1b[Hhi")
         self.assertEqual(model.text().splitlines()[0], "hi")
+
+
+class NormalizeTests(unittest.TestCase):
+    def test_wrapped_session_id_rejoined(self):
+        text = ("  ❯   Continue session with: blood-code --resume 18f6060a1c6\n"
+                "4d\n  e40\n")
+        got = tui_lab.lab_normalize(text)
+        self.assertIn("--resume <SESSION_ID>", got)
+        self.assertNotIn("18f6060a1c6", got)
+        self.assertNotIn("4d", got.replace("<SESSION_ID>", ""))
+
+    def test_plain_words_untouched(self):
+        text = "  abcd ef face\n"
+        self.assertEqual(tui_lab.lab_normalize(text), text)
+
+    def test_whole_id_and_paths(self):
+        text = "/tmp/h /tmp/w 0123456789abcdef\n"
+        got = tui_lab.lab_normalize(text, home="/tmp/h", work="/tmp/w")
+        self.assertEqual(got, "<HOME> <PWD> <SESSION_ID>\n")
 
 
 class QuiescenceTests(unittest.TestCase):
