@@ -5,7 +5,7 @@ namespace cli
 pub struct NoMessage {}
 
 /// T-138: usage line for NoMessage / BadArgs.
-pub const USAGE: str = "usage: blood-code [\"一句话\" | --stdin | --resume <id> [\"一句话\" | --stdin] | --list | --slim <id>] [--model <name>] [--effort <level>] (interactive needs a terminal)"
+pub const USAGE: str = "usage: blood-code [\"一句话\" | --stdin | --continue [\"一句话\"] | --resume <id> [\"一句话\" | --stdin] | --list | --slim <id>] [--model <name>] [--effort <level>] (interactive needs a terminal)"
 
 /// T-138: read stdin to EOF and decode lossily (T-137 口径: invalid UTF-8
 /// bytes become U+FFFD instead of swallowing the whole piped message).
@@ -323,6 +323,19 @@ fn dispatch(args: [str]) -> u8
     if a.mode == "slim" { return slim_session(a.id)? }
     if a.mode == "list" {
         return list_sessions()?
+    }
+    if a.mode == "continue" || a.mode == "continue_resume" {
+        let home = std.sys.Env.var_non_empty("HOME") ?? ""
+        let cwd = std.sys.Env.var("PWD") ?? ""
+        let id = continue_id(home, cwd)?
+        if id.is_empty() {
+            std.sys.Stdio.eprintln("no session to continue in this workspace")
+            return 1
+        }
+        if a.mode == "continue" {
+            return vt_session(id)?
+        }
+        return ask_resume(id, [message])?
     }
     if a.mode == "resume" {
         return ask_resume(a.id, [message])?

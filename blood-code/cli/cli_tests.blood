@@ -852,10 +852,11 @@ test "t143 parse_args: --continue rejects duplicate and flag conflicts" {
 test "t143 continue_id: returns newest valid session in cwd; empty/mismatch/none yield empty" {
     provide { std.sim.SimDisk(), std.sys.SimFs, std.sim.SimClockStore(), std.sim.SimClock } {
         let _ = cli.record_turn("/home", "old_sess", "/ws/a", "旧问题", "答")?
-        std.sim.ClockCtrl.advance(1_000_000_000)
+        std.sys.Fs.set_times("${cli.resume_dir("/home", "old_sess")}/log.jsonl", .Omit, .At { value: std.time.Timestamp { ns: 1_000 } })?
         let _ = cli.record_turn("/home", "new_sess", "/ws/a", "新问题", "答")?
-        std.sim.ClockCtrl.advance(1_000_000_000)
+        std.sys.Fs.set_times("${cli.resume_dir("/home", "new_sess")}/log.jsonl", .Omit, .At { value: std.time.Timestamp { ns: 2_000 } })?
         let _ = cli.record_turn("/home", "other_ws", "/ws/b", "别目录", "答")?
+        std.sys.Fs.set_times("${cli.resume_dir("/home", "other_ws")}/log.jsonl", .Omit, .At { value: std.time.Timestamp { ns: 3_000 } })?
         assert cli.continue_id("/home", "/ws/a")? == "new_sess"
         assert cli.continue_id("/home", "/ws/b")? == "other_ws"
         assert cli.continue_id("/home", "")? == ""
@@ -867,21 +868,24 @@ test "t143 continue_id: returns newest valid session in cwd; empty/mismatch/none
 test "t143 continue_id: skips newest corrupt or missing-newline logs and takes next valid" {
     provide { std.sim.SimDisk(), std.sys.SimFs, std.sim.SimClockStore(), std.sim.SimClock } {
         let _ = cli.record_turn("/home", "oldest", "/ws/a", "最早", "答")?
-        std.sim.ClockCtrl.advance(1_000_000_000)
+        std.sys.Fs.set_times("${cli.resume_dir("/home", "oldest")}/log.jsonl", .Omit, .At { value: std.time.Timestamp { ns: 1_000 } })?
         let _ = cli.record_turn("/home", "middle", "/ws/a", "中间", "答")?
-        std.sim.ClockCtrl.advance(1_000_000_000)
+        std.sys.Fs.set_times("${cli.resume_dir("/home", "middle")}/log.jsonl", .Omit, .At { value: std.time.Timestamp { ns: 2_000 } })?
         let _ = cli.record_turn("/home", "newest_trunc", "/ws/a", "最新", "答")?
+        std.sys.Fs.set_times("${cli.resume_dir("/home", "newest_trunc")}/log.jsonl", .Omit, .At { value: std.time.Timestamp { ns: 3_000 } })?
         // 最新日志去掉末尾换行 → T-140 open_existing BadLine，必须跳过。
         let path = "${cli.resume_dir("/home", "newest_trunc")}/log.jsonl"
         let raw = std.sys.Fs.read_text(path)?
         std.sys.write_text(path, raw[0u64..raw.len() - 1u64].clone())?
-        std.sim.ClockCtrl.advance(1_000_000_000)
+        std.sys.Fs.set_times(path, .Omit, .At { value: std.time.Timestamp { ns: 3_000 } })?
         assert cli.continue_id("/home", "/ws/a")? == "middle"
 
         // 最新日志有坏行（crc/结构不合法）→ 同样跳过取次新。
         let _ = cli.record_turn("/home", "newest_bad", "/ws/a", "坏行", "答")?
+        std.sys.Fs.set_times("${cli.resume_dir("/home", "newest_bad")}/log.jsonl", .Omit, .At { value: std.time.Timestamp { ns: 4_000 } })?
         let bad_path = "${cli.resume_dir("/home", "newest_bad")}/log.jsonl"
         std.sys.write_text(bad_path, "{\"v\":1,\"seq\":1,\"tampered\":true}\n")?
+        std.sys.Fs.set_times(bad_path, .Omit, .At { value: std.time.Timestamp { ns: 4_000 } })?
         assert cli.continue_id("/home", "/ws/a")? == "middle"
     }
 }
