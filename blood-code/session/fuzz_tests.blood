@@ -1,0 +1,339 @@
+namespace session
+
+// T-132: tape-driven fuzz/property tests for the session v2 JSONL log
+// (seal/crc round trip, replay parsing, write-read idempotence, block folds).
+
+// ---- helpers ----
+
+// Random text mixing tape-drawn UTF-8 with quotes, backslashes, newlines,
+// control characters, non-ASCII and payloads that themselves contain "crc".
+priv fn t132_text(mut t: std.Tape, max_units: u64) -> str {
+    let n = t.pick(max_units + 1u64)
+    let s = ""
+    for _ in 0..n {
+        let k = t.pick(10u64)
+        if k == 0u64 {
+            s.push(t.utf8(6))
+        } else if k == 1u64 {
+            s.push("\"")
+        } else if k == 2u64 {
+            s.push("\\")
+        } else if k == 3u64 {
+            s.push("\n")
+        } else if k == 4u64 {
+            let code = t.pick(32u64)
+            if code != 10u64 && code != 13u64 {
+                let one = try { std.text.from_utf8([code.to_u8()])? } catch { std.Malformed { .. } => "?" }
+                s.push(one)
+            }
+        } else if k == 5u64 {
+            s.push("\"crc\":\"deadbeef\"}")
+        } else if k == 6u64 {
+            s.push("中文🌟é")
+        } else if k == 7u64 {
+            s.push("\t")
+        } else if k == 8u64 {
+            s.push("\r")
+        } else {
+            s.push(t.ascii(4))
+        }
+    }
+    return s
+}
+
+// A minimal frame payload that replay must accept, with tape-drawn text.
+priv fn t132_payload(seq: u64, text: str) -> str {
+    return "{\"v\":1,\"seq\":${seq},\"ts\":0,\"kind\":\"item\",\"turn\":1,\"type\":\"user\",\"data\":{\"text\":${std.json.encode(text)}}}"
+}
+
+// replay's verdict as a comparable string (frames summarized field by field).
+priv fn t132_verdict(path: str) -> str needs { std.sys.Fs } {
+    let frames = try { session.replay(path)? } catch {
+        session.BadLine { line } => return "bad:${line}",
+        std.Malformed { .. } => return "malformed",
+        std.sys.IoError { .. } => return "io",
+    }
+    let out = "ok:${frames.len()}"
+    for f in frames.view_of() {
+        out.push("|${f.kind}|${f.seq}|${f.turn}|${f.item_type}|${f.text}|${f.workspace}")
+    }
+    return out
+}
+
+// ---- 1) seal / payload_crc round trip ----
+
+test "t132 seal: random payloads seal to one valid JSON line with 8-hex lowercase crc" (seed: u64, mut t: std.Tape) {
+    let p = t132_text(mut t, 24)
+    let payload = "{\"v\":1,\"seq\":1,\"ts\":0,\"kind\":\"item\",\"turn\":0,\"type\":\"user\",\"data\":{\"text\":${std.json.encode(p)}}"
+    let line = session.seal(payload)
+    assert line.ends_with("}\n")
+    let body = line[0..line.len() - 1u64].clone()
+    assert !body.contains("\n")
+    let cur = std.json.Cursor.new(line)
+    assert cur.field("data")?.field("text")?.as_str()? == p
+    let crc = cur.field("crc")?.as_str()?
+    assert crc.len() == 8
+    assert std.num.parse_u64_radix(crc, 16u8)? == session.payload_crc(payload).to_u64()
+    for i in 0..8u64 {
+        let c = crc.byte(i)
+        assert (c >= 48u8 && c <= 57u8) || (c >= 97u8 && c <= 102u8)
+    }
+}
+
+test "t132 seal: sealed random payloads replay back equivalent content" (seed: u64, mut t: std.Tape) {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/f/seal")?
+        let n = 1u64 + t.pick(5)
+        let texts = Vec.new<str>()
+        let raw = ""
+        for i in 0..n {
+            let p = t132_text(mut t, 20)
+            raw.push(session.seal(t132_payload(i + 1u64, p)))
+            texts.push(p)
+        }
+        std.sys.write_text("/f/seal/log.jsonl", raw)?
+        let frames = session.replay("/f/seal/log.jsonl")?
+        assert frames.len() == n
+        for i in 0..n {
+            assert frames[i].seq == i + 1u64
+            assert frames[i].item_type == "user"
+            assert frames[i].text == texts[i]
+        }
+    }
+}
+
+// ---- 2) replay / open_existing parsing ----
+
+test "t132 replay: random bytes are rejected or ignored, never panic" (seed: u64, mut t: std.Tape) {
+    provide { std.sys.MemFs } {
+        let blob = t.bytes(256)
+        std.sys.Fs.make_dir_all("/f/junk")?
+        std.sys.Fs.write("/f/junk/log.jsonl", blob)?
+        let v = t132_verdict("/f/junk/log.jsonl")
+        assert v.starts_with("ok:") || v.starts_with("bad:") || v == "malformed" || v == "io"
+        let why = try { let _ = session.Log.open_existing("/f/junk")?
+            "opened"
+        } catch {
+            session.BadLine { .. } => "bad",
+            std.Malformed { .. } => "malformed",
+            std.sys.IoError { .. } => "io",
+        }
+        assert why == "opened" || why == "bad" || why == "malformed" || why == "io"
+    }
+}
+
+test "t132 replay: a bit-flipped byte in a valid line is never silently accepted" (seed: u64, mut t: std.Tape) {
+    provide { std.sys.MemFs } {
+        let p = t132_text(mut t, 16)
+        let raw = session.seal(t132_payload(1u64, p))
+        let bs = std.bytes.of_str(raw)
+        let i = t.pick(bs.len())
+        let bit = t.pick(8u64)
+        let flipped = bs[i] ^ (1u8 << bit.to_u8())
+        let _ = bs.replace(i, flipped)?
+        std.sys.Fs.make_dir_all("/f/flip")?
+        std.sys.Fs.write("/f/flip/log.jsonl", bs)?
+        let v = t132_verdict("/f/flip/log.jsonl")
+        if v.starts_with("ok:") {
+            // only an equivalent re-parse may pass: same single user frame
+            assert v == "ok:1|item|1|1|user|${p}|"
+        } else {
+            assert v.starts_with("bad:") || v == "malformed"
+        }
+    }
+}
+
+test "t132 replay: truncation at every cut point never yields a false accept" (seed: u64, mut t: std.Tape) {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/f/cut")?
+        let p = t132_text(mut t, 10)
+        let raw = session.seal(t132_payload(1u64, p))
+        let want = "ok:1|item|1|1|user|${p}|"
+        // every byte cut point, including inside multi-byte UTF-8 scalars
+        let bs = std.bytes.of_str(raw)
+        for cut in 0..raw.len() {
+            std.sys.Fs.write("/f/cut/log.jsonl", bs.slice(0, cut))?
+            let v = t132_verdict("/f/cut/log.jsonl")
+            // a cut leaving only blank content may parse as zero frames
+            if v.starts_with("ok:") { assert v == want || v == "ok:0" }
+        }
+        std.sys.write_text("/f/cut/log.jsonl", raw)?
+        assert t132_verdict("/f/cut/log.jsonl") == want
+    }
+}
+
+test "t132 replay: reordering, blank lines and garbage mixing keep verdicts honest" (seed: u64, mut t: std.Tape) {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/f/mix")?
+        let n = 2u64 + t.pick(3)
+        let lines = Vec.new<str>()
+        let texts = Vec.new<str>()
+        for i in 0..n {
+            let p = t132_text(mut t, 12)
+            lines.push(session.seal(t132_payload(i + 1u64, p)))
+            texts.push(p)
+        }
+        // shuffle: valid sequences in any order must not be rejected
+        for i in 0..n {
+            let j = t.pick(n - i) + i
+            lines.swap(i, j)
+        }
+        let mixed = ""
+        for ln in lines.view_of() {
+            if t.pick(3u64) == 0u64 { mixed.push("\n") }
+            mixed.push(ln)
+        }
+        std.sys.write_text("/f/mix/log.jsonl", mixed)?
+        let frames = session.replay("/f/mix/log.jsonl")?
+        assert frames.len() == n
+        for f in frames.view_of() {
+            assert texts.contains(f.text)
+            assert f.seq >= 1u64 && f.seq <= n
+        }
+        // append one corrupt line: rejection must name its 1-based position
+        mixed.push("{\"v\":1,\"seq\":99,\"tampered\":true}\n")
+        std.sys.write_text("/f/mix/log.jsonl", mixed)?
+        let expect_line = std.text.lines(mixed).len()
+        let why = try { let _ = session.replay("/f/mix/log.jsonl")?
+            0u64
+        } catch {
+            session.BadLine { line } => line,
+            std.Malformed { .. } => 0u64,
+            std.sys.IoError { .. } => 0u64,
+        }
+        assert why == expect_line
+    }
+}
+
+// ---- 3) write-read idempotence ----
+
+test "t132 log: random frames replay and re-emit byte-identical under a fixed clock" (seed: u64, mut t: std.Tape) {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        std.sys.Fs.make_dir_all("/f/rt")?
+        std.sys.Fs.make_dir_all("/f/rt2")?
+        let n = t.pick(8u64)
+        let log = session.Log.create("/f/rt", "rt", "/ws")?
+        for _ in 0..n {
+            let k = t.pick(4u64)
+            let text = t132_text(mut t, 16)
+            let turn = 1u64 + t.pick(3u64)
+            if k == 0u64 {
+                log.append_user(turn, text)?
+            } else if k == 1u64 {
+                log.append_assistant(turn, text)?
+            } else if k == 2u64 {
+                log.append_tool_result(turn, "call_${t.pick(9u64)}", text)?
+            } else {
+                log.append_checkpoint(t.pick(4u64), text)?
+            }
+        }
+        let raw = std.sys.Fs.read_text("/f/rt/log.jsonl")?
+        let frames = session.replay("/f/rt/log.jsonl")?
+        assert frames.len() == n + 1u64
+        let log2 = session.Log.open_existing("/f/rt")?
+        assert session.Log.seq_now(log2) == n + 1u64
+        let cont = session.Log.from_frames("/f/rt", frames.view_of())
+        assert session.Log.seq_now(cont) == n + 1u64
+        // re-serialize from scratch: seq restarts at 1, fixed clock keeps ts
+        let log3 = session.Log.create("/f/rt2", "rt", "/ws")?
+        for f in frames.view_of() {
+            if f.kind == "session_created" {
+                assert f.workspace == "/ws"
+            } else if f.item_type == "user" {
+                log3.append_user(f.turn, f.text)?
+            } else if f.item_type == "assistant" {
+                log3.append_assistant(f.turn, f.text)?
+            } else if f.item_type == "tool_result" {
+                log3.append_tool_result(f.turn, f.tool_call_id, f.text)?
+            } else if f.item_type == "context_checkpoint" {
+                log3.append_checkpoint(f.covers_through_seq, f.summary, session.CheckpointScope { turn: f.turn, reset_through_seq: f.reset_through_seq }, f.blocks.view_of())?
+            } else {
+                assert false
+            }
+        }
+        let raw2 = std.sys.Fs.read_text("/f/rt2/log.jsonl")?
+        assert raw2 == raw
+    }
+}
+
+// ---- 4) blocks folding properties ----
+
+// Valid input model: non-zero ids are unique (assign_block_ids only fills
+// id==0 and deliberately preserves existing ids); zeros ask for assignment.
+priv fn t132_blocks(mut t: std.Tape) -> Vec<session.SummaryBlock> {
+    let n = t.pick(13u64)
+    let blocks = Vec.new<session.SummaryBlock>()
+    let at = 1u64
+    let free_id = 1u64
+    for _ in 0..n {
+        let span = 1u64 + t.pick(4u64)
+        let id = if t.pick(3u64) == 0u64 {
+            0u64
+        } else {
+            let picked = free_id
+            free_id += 1u64 + t.pick(2u64)
+            picked
+        }
+        let chunk = if t.pick(4u64) == 0u64 { std.text.repeat("x", 1u64 + t.pick(6000u64)) } else { t132_text(mut t, 8) }
+        blocks.push(session.SummaryBlock { id: id, from_seq: at, to_seq: at + span - 1u64, level: t.pick(3u64), summary: chunk })
+        at += span
+    }
+    return blocks
+}
+
+priv fn t132_unique_nonzero_ids(blocks: [session.SummaryBlock]) -> bool {
+    let seen = Vec.new<u64>()
+    for b in blocks {
+        if b.id == 0u64 || seen.contains(b.id) { return false }
+        seen.push(b.id)
+    }
+    return true
+}
+
+test "t132 fold: random block sequences fold to at most 4, keeping newest coverage and unique ids" (seed: u64, mut t: std.Tape) {
+    let blocks = t132_blocks(mut t)
+    let n = blocks.len()
+    let last_from = if n > 0u64 { blocks[n - 1u64].from_seq } else { 0u64 }
+    let last_to = if n > 0u64 { blocks[n - 1u64].to_seq } else { 0u64 }
+    let cur = blocks
+    let rounds = 0u64
+    while session.fold_plan(cur.view_of()) > 0u64 {
+        assert rounds < n + 2u64
+        let k = session.fold_plan(cur.view_of())
+        assert k >= 2u64 && k <= cur.len()
+        let next = session.fold_apply(cur.view_of(), k, "folded ${rounds}")
+        assert next.len() == cur.len() - k + 1u64
+        assert next.len() < cur.len()
+        // from/to coverage: no gap, no loss
+        assert next[0].from_seq == cur[0].from_seq
+        assert next[next.len() - 1u64].to_seq == cur[cur.len() - 1u64].to_seq
+        for i in 1..next.len() {
+            assert next[i].from_seq == next[i - 1u64].to_seq + 1u64
+        }
+        // newest block preserved verbatim when it survived the fold
+        if k < cur.len() {
+            let tail = next[next.len() - 1u64]
+            let old = cur[cur.len() - 1u64]
+            assert tail.from_seq == old.from_seq && tail.to_seq == old.to_seq && tail.summary == old.summary
+        }
+        cur = next
+        rounds += 1u64
+    }
+    assert cur.len() <= session.SUMMARY_BLOCKS_MAX
+    if n > 0u64 {
+        assert cur[0].from_seq == 1u64
+        assert cur[cur.len() - 1u64].to_seq == last_to
+        assert cur[cur.len() - 1u64].from_seq == last_from
+    }
+    // latest_blocks assigns unique non-zero ids over a checkpoint frame
+    let frames = [session.Frame { kind: "item", seq: 100, turn: 0, item_type: "context_checkpoint", text: "", covers_through_seq: last_to, summary: "leaf", blocks: cur }]
+    let named = session.latest_blocks(frames[..])
+    assert named.len() == frames[0].blocks.len()
+    assert t132_unique_nonzero_ids(named.view_of())
+    // a further fold keeps ids unique and non-zero as well
+    if named.len() >= 2u64 {
+        let folded = session.fold_apply(named.view_of(), 2u64, "top")
+        assert t132_unique_nonzero_ids(folded.view_of())
+        assert folded[0].id > 0u64
+    }
+}
