@@ -1305,13 +1305,13 @@ pub fn dispatch_slash(s: Slash, mut t: Turn, mut messages: Vec<gateway.ChatMessa
             out.line("new session ${nid}")
             return out
         },
-        .Compact => {
+        .Compact { focus } => {
             let events = Vec.new<vt.Line>()
             let oc = compact_now(t.settings.clone(), mut t, mut messages, budget, { ev => {
                 for l in vt.event_lines(ev_of(ev), ctx.theme).view_of() {
                     events.push(vt.Line { text: l.text.clone(), err: l.err })
                 }
-            } })?
+            } }, focus)?
             for l in events.view_of() {
                 out.lines.push(vt.Line { text: l.text.clone(), err: l.err })
             }
