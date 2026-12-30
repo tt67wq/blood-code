@@ -42,6 +42,23 @@ pub fn check_model(name: str, provider: str, known: [str]) -> str fails { BadArg
     fail BadArgs { why: "--model ${name}: unknown model for provider ${provider}" }
 }
 
+/// T-146: --turn takes a strictly decimal positive integer (no sign/space).
+fn parse_positive_turn(s: str) -> u64 fails { BadArgs } {
+    if s.is_empty() { fail BadArgs { why: "--turn needs a positive integer" } }
+    let v = 0u64
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c < 48u8 || c > 57u8 { fail BadArgs { why: "--turn needs a positive integer: ${s}" } }
+        let d = (c - 48u8).to_u64()
+        if v > (18446744073709551615u64 - d) / 10u64 {
+            fail BadArgs { why: "--turn is too large: ${s}" }
+        }
+        v = v * 10u64 + d
+    }
+    if v == 0u64 { fail BadArgs { why: "--turn needs a positive integer" } }
+    return v
+}
+
 pub fn parse_args(args: [str]) -> Args fails { BadArgs } {
     // T-18/T-90: --effort <level> 与 --model <name> 可出现在任意位置
     // （ask/resume/vt 都接受）；剥掉旗标对后按原形态解析。悬空/重复 BadArgs；
@@ -50,6 +67,8 @@ pub fn parse_args(args: [str]) -> Args fails { BadArgs } {
     let model = ""
     let stdin = false
     let cont = false
+    let fork_id = ""
+    let turn = 0u64
     let rest = Vec.new<str>()
     loop (i: u64 = 0) {
         if i >= args.len() { break }
@@ -63,6 +82,20 @@ pub fn parse_args(args: [str]) -> Args fails { BadArgs } {
             if stdin { fail BadArgs { why: "--stdin given more than once" } }
             stdin = true
             continue(i + 1)
+        }
+        if a == "--fork" {
+            if !fork_id.is_empty() { fail BadArgs { why: "--fork given more than once" } }
+            if i + 1 >= args.len() { fail BadArgs { why: "--fork needs <id>" } }
+            fork_id = args[i + 1].clone()
+            if fork_id.is_empty() { fail BadArgs { why: "--fork needs <id>" } }
+            if !session.valid_id(fork_id) { fail BadArgs { why: "--fork needs a valid session id" } }
+            continue(i + 2)
+        }
+        if a == "--turn" {
+            if turn != 0u64 { fail BadArgs { why: "--turn given more than once" } }
+            if i + 1 >= args.len() { fail BadArgs { why: "--turn needs <n>" } }
+            turn = parse_positive_turn(args[i + 1])?
+            continue(i + 2)
         }
         if a == "--effort" {
             if !effort.is_empty() { fail BadArgs { why: "--effort given more than once" } }
@@ -81,11 +114,20 @@ pub fn parse_args(args: [str]) -> Args fails { BadArgs } {
         rest.push(a.clone())
         continue(i + 1)
     }
-    return parse_mode(rest.view_of(), effort, model, stdin, cont)?
+    return parse_mode(rest.view_of(), effort, model, stdin, cont, fork_id, turn)?
 }
 
-/// The pre-T-18 argv shapes, with extracted effort/model/stdin/continue carried through.
-priv fn parse_mode(args: [str], effort: str, model: str, stdin: bool, cont: bool) -> Args fails { BadArgs } {
+/// The pre-T-18 argv shapes, with extracted effort/model/stdin/continue/fork/turn carried through.
+priv fn parse_mode(args: [str], effort: str, model: str, stdin: bool, cont: bool, fork_id: str, turn: u64) -> Args fails { BadArgs } {
+    // T-146: --fork is a local copy like --slim; --turn only modifies it.
+    if !fork_id.is_empty() {
+        if cont { fail BadArgs { why: "--fork cannot be combined with --continue" } }
+        if stdin { fail BadArgs { why: "--fork cannot be combined with --stdin" } }
+        if !effort.is_empty() || !model.is_empty() { fail BadArgs { why: "--fork cannot be combined with --model/--effort" } }
+        if args.len() > 0u64 { fail BadArgs { why: "--fork cannot be combined with other arguments" } }
+        return Args { mode: "fork", id: fork_id.clone(), turn: turn }
+    }
+    if turn > 0u64 { fail BadArgs { why: "--turn requires --fork" } }
     // T-143: --continue resolves the newest valid session for the current cwd
     // in dispatch; alone it opens interactive VT, with a message it resumes one-shot.
     if cont && stdin {
@@ -398,11 +440,34 @@ pub fn list_sessions() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fa
     return 0
 }
 
-/// T-146 red stub: fork CLI not implemented yet.
+/// T-146: --fork <id> [--turn <n>] copies completed turns into a new session.
+/// Local operation like --slim: no settings/gateway. stdout is only the new id.
 pub fn fork_session(id: str, through_turn: u64 = 0) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
-    let _ = id
-    let _ = through_turn
-    return 1
+    let .Some(home) = std.sys.Env.var_non_empty("HOME") else {
+        std.sys.Stdio.eprintln("cannot fork session: HOME is unset")
+        return 1
+    }
+    let copy = new_id()
+    let _ = try { session.fork(sessions_dir(home), id, copy, through_turn)? } catch {
+        session.CopyError { why } => {
+            std.sys.Stdio.eprintln("cannot fork session: ${why}")
+            return 1
+        },
+        session.BadLine { line } => {
+            std.sys.Stdio.eprintln("cannot fork session: corrupt log at line ${line}")
+            return 1
+        },
+        std.sys.IoError { kind, path } => {
+            std.sys.Stdio.eprintln("cannot fork session: ${kind.message()}: ${path}")
+            return 1
+        },
+        _ => {
+            std.sys.Stdio.eprintln("cannot fork session: malformed session log")
+            return 1
+        },
+    }
+    std.sys.Stdio.write_out("${copy}\n")?
+    return 0
 }
 
 /// --slim is local like --list: no settings or gateway required.

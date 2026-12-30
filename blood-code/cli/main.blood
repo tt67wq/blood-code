@@ -5,7 +5,7 @@ namespace cli
 pub struct NoMessage {}
 
 /// T-138: usage line for NoMessage / BadArgs.
-pub const USAGE: str = "usage: blood-code [\"一句话\" | --stdin | --continue [\"一句话\"] | --resume <id> [\"一句话\" | --stdin] | --list | --slim <id>] [--model <name>] [--effort <level>] (interactive needs a terminal)"
+pub const USAGE: str = "usage: blood-code [\"一句话\" | --stdin | --continue [\"一句话\"] | --resume <id> [\"一句话\" | --stdin] | --list | --slim <id> | --fork <id> [--turn <n>]] [--model <name>] [--effort <level>] (interactive needs a terminal)"
 
 /// T-138: read stdin to EOF and decode lossily (T-137 口径: invalid UTF-8
 /// bytes become U+FFFD instead of swallowing the whole piped message).
@@ -321,6 +321,7 @@ fn dispatch(args: [str]) -> u8
         return vt_session(a.id)?
     }
     if a.mode == "slim" { return slim_session(a.id)? }
+    if a.mode == "fork" { return fork_session(a.id, a.turn)? }
     if a.mode == "list" {
         return list_sessions()?
     }
