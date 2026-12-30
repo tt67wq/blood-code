@@ -1,0 +1,216 @@
+namespace gateway
+
+// T-135: tape-driven fuzz/property tests for SSE chunk folding
+// (ChunkAcc split equivalence, random chunk JSON, tool_call arguments).
+
+// ---- helpers ----
+
+// Random text mixing CJK/emoji, control chars, quotes/backslashes, long runs.
+priv fn t135_text(mut t: std.Tape, max_units: u64) -> str {
+    let n = t.pick(max_units + 1u64)
+    let s = ""
+    for _ in 0..n {
+        let k = t.pick(8u64)
+        if k == 0u64 {
+            s.push(t.utf8(6))
+        } else if k == 1u64 {
+            s.push("中文🌟é")
+        } else if k == 2u64 {
+            s.push("\n\t\r")
+        } else if k == 3u64 {
+            s.push("\"\\")
+        } else if k == 4u64 {
+            s.push("\u{0}\u{1}")
+        } else if k == 5u64 {
+            s.push(std.text.repeat("长", 1u64 + t.pick(2000u64)))
+        } else if k == 6u64 {
+            s.push(t.ascii(16))
+        } else {
+            s.push("[DONE]{}\",:")
+        }
+    }
+    return s
+}
+
+// Split s at random char boundaries (may cut inside JSON escape sequences;
+// never inside a UTF-8 scalar). Empty s yields zero pieces.
+priv fn t135_split(mut t: std.Tape, s: str) -> Vec<str> {
+    let out = Vec.new<str>()
+    let at = 0u64
+    while at < s.len() {
+        let next = std.num.min(s.len(), at + 1u64 + t.pick(24u64))
+        while next < s.len() && !s.is_char_boundary(next) {
+            next += 1u64
+        }
+        out.push(s[at..next].clone())
+        at = next
+    }
+    return out
+}
+
+priv fn t135_content_chunk(piece: str) -> str {
+    return "{\"choices\":[{\"index\":0,\"delta\":{\"content\":${std.json.encode(piece)}}}]}"
+}
+
+priv fn t135_valid_utf8(s: str) -> bool {
+    let b = std.bytes.of_str(s)
+    return try { std.bytes.validate_utf8(b.view_of())?
+        true
+    } catch { std.Malformed { .. } => false }
+}
+
+// ---- 1) SSE split equivalence ----
+
+test "t135 sse: randomly split text folds back exactly through every face" (seed: u64, mut t: std.Tape) {
+    let full = t135_text(mut t, 30)
+    let pieces = t135_split(mut t, full)
+    let acc = acc_new()
+    let acc2 = acc_new()
+    let joined = ""
+    let streamed = ""
+    for piece in pieces.view_of() {
+        // noise between pieces must not change anything
+        let noise = t.pick(5u64)
+        let noise_data = if noise == 0u64 {
+            "[DONE]"
+        } else if noise == 1u64 {
+            "{\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\"}}]}"
+        } else if noise == 2u64 {
+            "{\"choices\":[{\"index\":0,\"delta\":{\"content\":\"\"}}]}"
+        } else if noise == 3u64 {
+            "{\"choices\":[],\"usage\":{\"prompt_tokens\":42}}"
+        } else {
+            "not json keepalive"
+        }
+        assert acc_apply(mut acc, noise_data) == ""
+        assert delta_text(noise_data) == ""
+        let (nd, nk) = acc_apply_stream(mut acc2, noise_data)
+        assert nd == "" && nk == ""
+        // the real piece through all three faces
+        let chunk = t135_content_chunk(piece)
+        let d = acc_apply(mut acc, chunk)
+        assert d == piece
+        assert delta_text(chunk) == piece
+        let (sd, sk) = acc_apply_stream(mut acc2, chunk)
+        assert sd == piece && sk == ""
+        joined.push(d)
+        streamed.push(sd)
+    }
+    assert acc.text == full
+    assert acc2.text == full
+    assert joined == full
+    assert streamed == full
+    assert t135_valid_utf8(acc.text)
+}
+
+// ---- 2) random chunk JSON fuzz ----
+
+// One random JSON leaf (always valid JSON).
+priv fn t135_leaf(mut t: std.Tape) -> str {
+    let k = t.pick(8u64)
+    if k == 0u64 { return std.json.encode(t135_text(mut t, 4)) }
+    if k == 1u64 { return "${t.pick(100000u64)}" }
+    if k == 2u64 { return "true" }
+    if k == 3u64 { return "false" }
+    if k == 4u64 { return "null" }
+    if k == 5u64 { return "[1,\"a\",null]" }
+    if k == 6u64 { return "{\"k\":\"v\"}" }
+    return "[]"
+}
+
+// Random chunk-shaped input: valid scaffolds with random-typed fields,
+// missing fields, wrong types, garbage bytes, long strings, empty input.
+priv fn t135_chunk(mut t: std.Tape) -> str {
+    let k = t.pick(12u64)
+    let leaf = t135_leaf(mut t)
+    if k == 0u64 { return "{\"choices\":[{\"delta\":{\"content\":${leaf}}}]}" }
+    if k == 1u64 { return "{\"choices\":[{\"delta\":${leaf}}]}" }
+    if k == 2u64 { return "{\"choices\":${leaf}}" }
+    if k == 3u64 { return "{\"choices\":[{}]}" }
+    if k == 4u64 { return "{\"choices\":[]}" }
+    if k == 5u64 { return "{\"delta\":{\"content\":${leaf}}}" }
+    if k == 6u64 { return "{\"choices\":[{\"delta\":{\"content\":${leaf},\"reasoning\":${t135_leaf(mut t)},\"reasoning_content\":${t135_leaf(mut t)}}}]}" }
+    if k == 7u64 { return "{\"choices\":[{\"delta\":{\"content\":\"${std.text.repeat("x", 1u64 + t.pick(50000u64))}\"}}]}" }
+    if k == 8u64 { return leaf }
+    if k == 9u64 { return "" }
+    if k == 10u64 { return std.text.from_utf8_lossy(t.bytes(48).view_of()) }
+    return "{\"choices\":[{\"delta\":{\"content\":\"\\u4e2d\\ud83c\"}}],\"usage\":{\"prompt_tokens\":${t.pick(9u64)}}}"
+}
+
+test "t135 chunk json: random chunks never panic and all faces agree" (seed: u64, mut t: std.Tape) {
+    let acc = acc_new()
+    let acc2 = acc_new()
+    for _ in 0..8u64 {
+        let data = t135_chunk(mut t)
+        let d1 = acc_apply(mut acc, data)
+        let d2 = delta_text(data)
+        let (d3, k3) = acc_apply_stream(mut acc2, data)
+        assert d1 == d2
+        assert d1 == d3
+        assert t135_valid_utf8(d1)
+        assert t135_valid_utf8(k3)
+        assert t135_valid_utf8(acc.text)
+        assert t135_valid_utf8(acc.thinking)
+        assert acc.text == acc2.text
+    }
+    // wrong-typed content is always "" per contract
+    for bad in ["null", "42", "true", "[]", "{\"a\":1}"] {
+        let data = "{\"choices\":[{\"delta\":{\"content\":${bad}}}]}"
+        let acc3 = acc_new()
+        assert acc_apply(mut acc3, data) == ""
+        assert delta_text(data) == ""
+        assert acc3.text == ""
+    }
+}
+
+// ---- 3) tool_call arguments fragment reassembly ----
+
+priv fn t135_call_open(index: u64, id: str, name: str, frag: str) -> str {
+    return "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":${index},\"id\":${std.json.encode(id)},\"type\":\"function\",\"function\":{\"name\":${std.json.encode(name)},\"arguments\":${std.json.encode(frag)}}}]}}]}"
+}
+
+priv fn t135_call_frag(index: u64, frag: str) -> str {
+    return "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":${index},\"function\":{\"arguments\":${std.json.encode(frag)}}}]}}]}"
+}
+
+test "t135 tool_calls: fragmented arguments reassemble byte-exact, whole == split" (seed: u64, mut t: std.Tape) {
+    let script0 = t135_text(mut t, 20)
+    let script1 = t135_text(mut t, 20)
+    let args0 = "{\"script\":${std.json.encode(script0)}}"
+    let args1 = "{\"script\":${std.json.encode(script1)}}"
+    let frags0 = t135_split(mut t, args0)
+    let frags1 = t135_split(mut t, args1)
+    let acc = acc_new()
+    // openers establish first-seen order 0 then 1, each with its first frag
+    let first0 = if frags0.len() > 0u64 { frags0[0].clone() } else { "" }
+    let first1 = if frags1.len() > 0u64 { frags1[0].clone() } else { "" }
+    assert acc_apply(mut acc, t135_call_open(0, "call_a", "codemode", first0)) == ""
+    assert acc_apply(mut acc, t135_call_open(1, "call_b", "codemode", first1)) == ""
+    // interleave the remaining fragments in random order
+    let i0 = if frags0.len() > 0u64 { 1u64 } else { 0u64 }
+    let i1 = if frags1.len() > 0u64 { 1u64 } else { 0u64 }
+    while i0 < frags0.len() || i1 < frags1.len() {
+        let pick0 = i0 < frags0.len() && (i1 >= frags1.len() || t.pick(2u64) == 0u64)
+        if pick0 {
+            assert acc_apply(mut acc, t135_call_frag(0, frags0[i0])) == ""
+            i0 += 1u64
+        } else {
+            assert acc_apply(mut acc, t135_call_frag(1, frags1[i1])) == ""
+            i1 += 1u64
+        }
+    }
+    let calls = acc_calls(acc)
+    assert calls.len() == 2
+    assert calls[0].id == "call_a" && calls[0].name == "codemode"
+    assert calls[1].id == "call_b" && calls[1].name == "codemode"
+    assert calls[0].arguments == args0
+    assert calls[1].arguments == args1
+    // whole-feed control: identical result
+    let whole = acc_new()
+    let _ = acc_apply(mut whole, t135_call_open(0, "call_a", "codemode", args0))
+    let _ = acc_apply(mut whole, t135_call_open(1, "call_b", "codemode", args1))
+    let wc = acc_calls(whole)
+    assert wc.len() == 2
+    assert wc[0].arguments == calls[0].arguments
+    assert wc[1].arguments == calls[1].arguments
+}

@@ -1,0 +1,132 @@
+namespace cli
+
+// T-135: tape-driven fuzz/property tests for script_of / tool_calls_array
+// and the end-to-end SSE fragments -> arguments -> script path.
+
+// ---- helpers ----
+
+priv fn t135_text(mut t: std.Tape, max_units: u64) -> str {
+    let n = t.pick(max_units + 1u64)
+    let s = ""
+    for _ in 0..n {
+        let k = t.pick(7u64)
+        if k == 0u64 {
+            s.push(t.utf8(6))
+        } else if k == 1u64 {
+            s.push("中文🌟")
+        } else if k == 2u64 {
+            s.push("\"\\\n\t")
+        } else if k == 3u64 {
+            s.push("tools.call('echo', {})")
+        } else if k == 4u64 {
+            s.push("text(${t.pick(1000u64)})")
+        } else if k == 5u64 {
+            s.push(std.text.repeat("x", 1u64 + t.pick(500u64)))
+        } else {
+            s.push(t.ascii(12))
+        }
+    }
+    return s
+}
+
+// Split at random char boundaries (may cut JSON escapes mid-sequence).
+priv fn t135_split(mut t: std.Tape, s: str) -> Vec<str> {
+    let out = Vec.new<str>()
+    let at = 0u64
+    while at < s.len() {
+        let next = std.num.min(s.len(), at + 1u64 + t.pick(20u64))
+        while next < s.len() && !s.is_char_boundary(next) {
+            next += 1u64
+        }
+        out.push(s[at..next].clone())
+        at = next
+    }
+    return out
+}
+
+// ---- 4) script_of random JSON fuzz ----
+
+test "t135 script_of: random JSON either fails BadScript or returns the script field" (seed: u64, mut t: std.Tape) {
+    let k = t.pick(10u64)
+    let payload = t135_text(mut t, 16)
+    let input = if k == 0u64 {
+        "{\"script\":${std.json.encode(payload)}}"
+    } else if k == 1u64 {
+        "{\"script\":${std.json.encode(payload)},\"extra\":42}"
+    } else if k == 2u64 {
+        "{\"script\":42}"
+    } else if k == 3u64 {
+        "{\"script\":null}"
+    } else if k == 4u64 {
+        "{\"script\":[\"${payload}\"]}"
+    } else if k == 5u64 {
+        "{\"other\":${std.json.encode(payload)}}"
+    } else if k == 6u64 {
+        "{}"
+    } else if k == 7u64 {
+        std.text.from_utf8_lossy(t.bytes(64).view_of())
+    } else if k == 8u64 {
+        "[1,2,3]"
+    } else {
+        ""
+    }
+    let expect_script = k <= 1u64
+    let got = try { cli.script_of(input)? } catch {
+        cli.BadScript { why } => {
+            assert !why.is_empty()
+            assert !expect_script
+            ""
+        },
+    }
+    if expect_script {
+        assert got == payload
+    }
+}
+
+// ---- 4b) tool_calls_array round trip ----
+
+test "t135 tool_calls_array: random calls round-trip through JSON back to scripts" (seed: u64, mut t: std.Tape) {
+    let n = t.pick(5u64)
+    let calls = Vec.new<gateway.ToolCall>()
+    let scripts = Vec.new<str>()
+    for i in 0..n {
+        let script = t135_text(mut t, 12)
+        let args = "{\"script\":${std.json.encode(script)}}"
+        calls.push(gateway.ToolCall { id: "call_${i}", name: t.ascii(8), arguments: args })
+        scripts.push(script)
+    }
+    let arr = cli.tool_calls_array(calls.view_of())
+    let v = std.json.decode<std.json.Value>(arr)?
+    assert v.len() == n
+    for i in 0..n {
+        let tc = v.at(i)?
+        assert (tc.get("id")?.as_str() ?? "") == "call_${i}"
+        assert (tc.get("type")?.as_str() ?? "") == "function"
+        let f = tc.get("function")?
+        assert (f.get("name")?.as_str() ?? "") == calls[i].name
+        let args = f.get("arguments")?.as_str() ?? ""
+        assert args == calls[i].arguments
+        assert cli.script_of(args)? == scripts[i]
+    }
+}
+
+// ---- 3b) end-to-end: SSE fragments -> acc_calls -> script_of ----
+
+test "t135 e2e: fragmented tool_call arguments decode to the original script" (seed: u64, mut t: std.Tape) {
+    let script = t135_text(mut t, 24)
+    let args = "{\"script\":${std.json.encode(script)}}"
+    let frags = t135_split(mut t, args)
+    let acc = gateway.acc_new()
+    let first = if frags.len() > 0u64 { frags[0].clone() } else { "" }
+    let opener = "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_x\",\"type\":\"function\",\"function\":{\"name\":\"codemode\",\"arguments\":${std.json.encode(first)}}}]}}]}"
+    assert gateway.acc_apply(mut acc, opener) == ""
+    for i in 1..frags.len() {
+        let chunk = "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":${std.json.encode(frags[i])}}}]}}]}"
+        assert gateway.acc_apply(mut acc, chunk) == ""
+    }
+    let calls = gateway.acc_calls(acc)
+    assert calls.len() == 1
+    assert calls[0].id == "call_x"
+    assert calls[0].arguments == args
+    assert cli.script_of(calls[0].arguments)? == script
+}
