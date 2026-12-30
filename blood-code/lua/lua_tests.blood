@@ -228,3 +228,51 @@ test "t23: -1 watch fd keeps the exact old behavior" {
         assert r.text_output == "old"
     }
 }
+
+// ---- T-124 (#22): text() 1 MiB 上限按完整 UTF-8 截断，H.size 精确计分隔换行 ----
+
+test "text t124: oversized multibyte line truncates at a full char and reports false" {
+    provide { LuaC, std.Unsafe, std.mem.Arena } {
+        let r = run("assert(not text(string.rep('中', 349526)))", Bridge { call: fake_bridge })
+        assert r.ok
+        let marker = "\n[output truncated at 1MiB]"
+        assert r.text_output.len() == 1_048_575 + marker.len()
+        assert r.text_output.ends_with("中${marker}")
+    }
+}
+
+test "text t124: exact 1MiB line fits; every later write returns false" {
+    provide { LuaC, std.Unsafe, std.mem.Arena } {
+        let r = run(r#"
+local line = string.rep('a', 1048576)
+assert(text(line))
+assert(not text(line))
+assert(not print(''))
+"#, Bridge { call: fake_bridge })
+        assert r.ok
+        let marker = "\n[output truncated at 1MiB]"
+        assert r.text_output.len() == 1_048_576 + marker.len()
+        assert r.text_output.ends_with("a${marker}")
+    }
+}
+
+test "text t124: empty first line reserves the separator newline" {
+    provide { LuaC, std.Unsafe, std.mem.Arena } {
+        let r = run("assert(text('')) assert(not print(string.rep('中', 349526)))", Bridge { call: fake_bridge })
+        assert r.ok
+        let marker = "\n[output truncated at 1MiB]"
+        assert r.text_output.len() == 1_048_576 + marker.len()
+        assert r.text_output.starts_with("\n中")
+        assert r.text_output.ends_with("中${marker}")
+    }
+}
+
+test "text t124: only the separator left still allows an empty final line" {
+    provide { LuaC, std.Unsafe, std.mem.Arena } {
+        let r = run("assert(text(string.rep('a', 1048575))) assert(print(''))", Bridge { call: fake_bridge })
+        assert r.ok
+        assert !r.text_output.contains("truncated")
+        assert r.text_output.len() == 1_048_576
+        assert r.text_output.ends_with("a\n")
+    }
+}

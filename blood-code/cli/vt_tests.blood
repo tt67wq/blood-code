@@ -4681,3 +4681,26 @@ test "vt t106 prefill_recent_lines: equivalent when short, hint + numbering when
     assert r2[1].user == 1u64
     assert r2[1].text.contains("新问题")
 }
+
+// ---- T-124 (#29): 附件 data URL 按文件头声明 MIME（存储名统一 .png 不影响）----
+
+test "vt t124 image mime: replayed attachments declare per-file MIME in data URLs" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sim.SimClockStore(), std.sim.SimClock } {
+        std.sys.Fs.make_dir_all("/s/images")?
+        std.sys.Fs.write("/s/images/1.png", std.bytes.of_str("GIF89a.."))?
+        std.sys.Fs.write("/s/images/2.png", [255, 216, 255, 224, 0, 16, 74, 70, 73, 70])?
+        std.sys.Fs.write("/s/images/3.png", std.bytes.of_str("RIFF....WEBPVP8 "))?
+        std.sys.Fs.write("/s/images/4.png", t48_png())?
+        std.sys.Fs.write("/s/images/5.png", std.bytes.of_str("unknown!"))?
+        let log = session.Log.create("/s", "s", "/ws")?
+        log.append_user_images(1, "看图", ["images/1.png", "images/2.png", "images/3.png", "images/4.png", "images/5.png"])?
+        let frames = session.replay("/s/log.jsonl")?
+        let hist = history_from("/s", frames.view_of())
+        let body = gateway.request_body("m", hist.view_of())?
+        assert body.contains("data:image/gif;base64,R0lGODlhLi4=")
+        assert body.contains("data:image/jpeg;base64,/9j/4AAQSkZJRg==")
+        assert body.contains("data:image/webp;base64,UklGRi4uLi5XRUJQVlA4IA==")
+        assert body.contains("data:image/png;base64,iVBORw0KGgo=")
+        assert body.contains("data:image/png;base64,dW5rbm93biE=")
+    }
+}

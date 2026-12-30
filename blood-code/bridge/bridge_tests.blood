@@ -563,3 +563,67 @@ test "shape_output: failure with empty stderr keeps the stdout tail" {
     assert shown.contains("x\n...\nx")
     assert field_bool(v, "truncated")?
 }
+
+// ---- T-124 (#17): 可取消命令边等边排空管道，大流量不再假超时 ----
+
+test "run_command t124: large piped output drains while waiting, no false timeout" {
+    provide { std.sys.Host, http.tls.Live, http.LiteralLookup, std.tasks.PoolTasks } {
+        let src = std.tasks.CancelSource.new()
+        defer src.close()
+        let args = r#"{"command":"printf '%524288s' out; printf '%524287s中' err >&2; exit 0","timeout_ms":3000}"#
+        let v = result_json(dispatch_cancel("run_command", args, .Some(src.token())))?
+        assert field_u64(v, "exit_code")? == 0
+        let shown = field_str(v, "output")?
+        assert shown.len() == MAX_BYTES - 1
+        assert shown.contains("out")
+        assert shown.ends_with("err")
+        // 失败样本不受影响：非零退出 + 短 stderr 原样带回
+        let f = result_json(dispatch_cancel("run_command", r#"{"command":"printf diagnostic >&2; exit 7"}"#, .Some(src.token())))?
+        assert field_u64(f, "exit_code")? == 7
+        assert field_str(f, "output")? == "diagnostic"
+    }
+}
+
+// ---- T-124 (#28): 写入前拒绝替换末端软链接（含 dangling）；软链父目录放行 ----
+
+test "write_file and edit_file refuse final symlinks, including dangling links" {
+    provide { std.sys.Host, http.tls.Live, http.LiteralLookup, std.tasks.PoolTasks } {
+        let td = std.r#test.TempDir.with_prefix("t124d1")?
+        defer td.close()?
+        let src = td.join("src")?
+        std.sys.Fs.write(src, std.bytes.of_str("old"))?
+        let ref_src = td.join("ref-src")?
+        std.sys.Fs.symlink("src", ref_src)?
+        let ref_missing = td.join("ref-missing")?
+        std.sys.Fs.symlink("missing", ref_missing)?
+        for link in [ref_src.clone(), ref_missing.clone()] {
+            let e = result_json(bridge.dispatch("edit_file", "{\"path\":${std.json.encode(link)},\"old\":\"old\",\"new\":\"new\"}"))?
+            assert field_str(e, "error")?.contains("symlink")
+            let w = result_json(bridge.dispatch("write_file", "{\"path\":${std.json.encode(link)},\"content\":\"new\"}"))?
+            assert field_str(w, "error")?.contains("symlink")
+        }
+        // 链接本身与目标都原封不动
+        assert std.sys.Fs.read_link(ref_src)? == "src"
+        assert std.sys.Fs.read_link(ref_missing)? == "missing"
+        assert std.sys.Fs.read_text(src)? == "old"
+        assert !std.sys.Fs.exists(td.join("missing")?)?
+    }
+}
+
+test "write_file and edit_file allow a symlink parent" {
+    provide { std.sys.Host, http.tls.Live, http.LiteralLookup, std.tasks.PoolTasks } {
+        let td = std.r#test.TempDir.with_prefix("t124d2")?
+        defer td.close()?
+        let dir = td.join("dir")?
+        std.sys.Fs.make_dir_all(dir)?
+        let alias = td.join("alias")?
+        std.sys.Fs.symlink("dir", alias)?
+        let p = "${alias}/file"
+        let w = result_json(bridge.dispatch("write_file", "{\"path\":${std.json.encode(p)},\"content\":\"old\"}"))?
+        assert field_bool(w, "ok")? == true
+        assert field_u64(w, "bytes")? == 3
+        let e = result_json(bridge.dispatch("edit_file", "{\"path\":${std.json.encode(p)},\"old\":\"old\",\"new\":\"new\"}"))?
+        assert field_bool(e, "ok")? == true
+        assert std.sys.Fs.read_text("${dir}/file")? == "new"
+    }
+}
