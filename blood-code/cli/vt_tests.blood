@@ -561,10 +561,61 @@ test "vt d slash: /context reports system, summary, recent, tool and images brea
             let next = submit_slash_or_text("/context", mut t, mut messages, 128_000, false, mut VtContext {})?
             assert next is .Handled
             let out = std.sys.Stdio.Capture.stdout_text()?
-            // system 0 + summary 15 + recent (10 + 5 + 1 + 1000 image) + tool 20 = 1051
-            assert out.contains("context: 1051 used / 128000 window / 128000 budget tokens")
+            // breakdown 粗估合计 1051；context 行用 /status 口径 compactor.estimate_tokens(210 chars/4 + 1000) = 1052
+            assert out.contains("context: 1052 used / 128000 window / 128000 budget tokens")
             assert out.contains("breakdown: system 0 / summary 15 (1) / recent 1016 / tool 20 (1) / images 1000")
             assert out.contains("messages: 6")
+        }
+    }
+}
+
+test "t123 vt: /status merges context breakdown, messages and percent" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+        provide { std.sys.Stdio.Capture } {
+            let td = std.r#test.TempDir.with_prefix("t123s")?
+            defer td.close()?
+            let dir = td.join("s1")?
+            let t0 = slash_turn_for(dir, "sid-t123", "dewu/t123-model")?
+            let settings = config.Settings { provider: "magpie", base_url: "http://127.0.0.1:1/v1", model: "dewu/t123-model", efforts: slash_efforts(), effort: "high", context_window: 128_000 }
+            let t = Turn { msg: "", settings: settings, home: t0.home, id: t0.id, dir: t0.dir, log: t0.log }
+            let messages = slash_messages()
+            messages.push(gateway.ChatMessage { role: "user", content: std.text.repeat("a", 40) })
+            messages.push(gateway.ChatMessage { role: "user", content: "[conversation summary]\n${std.text.repeat("b", 40)}" })
+            messages.push(gateway.ChatMessage { role: "assistant", content: std.text.repeat("c", 20) })
+            messages.push(gateway.ChatMessage { role: "tool", content: std.text.repeat("d", 80), tool_call_id: "c1" })
+            messages.push(gateway.ChatMessage { role: "user", content: "look", images: ["/tmp/x.png"] })
+            let next = submit_slash_or_text("/status", mut t, mut messages, 128_000, false, mut VtContext {})?
+            assert next is .Handled
+            let out = std.sys.Stdio.Capture.stdout_text()?
+            assert out.contains("session: sid-t123")
+            assert out.contains("model: dewu/t123-model")
+            assert out.contains("provider: magpie")
+            assert out.contains("effort: high")
+            // /status 口径 estimate_tokens(210 chars/4 + 1000 image) = 1052，pct 仍为 1%
+            assert out.contains("context: 1052 used / 128000 window / 128000 budget tokens (1%)")
+            assert out.contains("breakdown: system 0 / summary 15 (1) / recent 1016 / tool 20 (1) / images 1000")
+            assert out.contains("messages: 6")
+        }
+    }
+}
+
+test "t123 vt: /status measured prompt_tokens drives used and percent" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+        provide { std.sys.Stdio.Capture } {
+            let td = std.r#test.TempDir.with_prefix("t123m")?
+            defer td.close()?
+            let dir = td.join("s1")?
+            let t0 = slash_turn_for(dir, "sid-t123m", "fake-model")?
+            let settings = config.Settings { provider: "magpie", base_url: "http://127.0.0.1:1/v1", model: "fake-model", context_window: 200 }
+            let t = Turn { msg: "", settings: settings, home: t0.home, id: t0.id, dir: t0.dir, log: t0.log }
+            let messages = slash_messages()
+            messages.push(gateway.ChatMessage { role: "user", content: "hi" })
+            let next = submit_slash_or_text("/status", mut t, mut messages, 100, false, mut VtContext { last_prompt_tokens: 50 })?
+            assert next is .Handled
+            let out = std.sys.Stdio.Capture.stdout_text()?
+            assert out.contains("context: 50 used / 200 window / 100 budget tokens (25%)")
+            assert out.contains("breakdown: system 0 / summary 0 (0) / recent 0 / tool 0 (0) / images 0")
+            assert out.contains("messages: 2")
         }
     }
 }

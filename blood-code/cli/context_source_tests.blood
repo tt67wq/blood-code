@@ -32,12 +32,34 @@ test "context source: explicit flag reads the active checkpoint locally and rese
 
         // A fixed 18-byte CRC suffix on this truncated line would start inside 中.
         std.sys.write_text(path, "${before}a中xxxxxxxxxxxxxxxx\n")?
-        for command in ["/context", "/context --sources", "/context --source=two"] {
+        for command in ["/context", "/context --sources", "/context --source=two", "/status", "/status --sources", "/status --source=two"] {
             let normal = dispatch_slash(slash_req(command), mut t, mut messages, 200, mut ctx)?
-            assert normal.lines.len() == 3 && normal.lines[0].text.starts_with("context: ")
+            assert normal.lines.len() == 7 && normal.lines[0].text.starts_with("session: ")
         }
         let broken = dispatch_slash(slash_req("/context --source"), mut t, mut messages, 200, mut ctx)?
         assert broken.lines.len() == 1 && broken.lines[0].text.contains("bad log line 6")
+    }
+}
+
+test "context source: /status --source works and matches the hidden /context alias" {
+    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, http.LiteralLookup, std.tasks.PoolTasks } {
+        let t = slash_turn_for("/s", "s", "fake")?
+        t.log.append_user(1, "pin")?
+        t.log.append_assistant(1, "earlier")?
+        t.log.append_user(2, "two words")?
+        t.log.append_checkpoint(4, "current")?
+        let path = "/s/log.jsonl"
+        let messages = slash_messages()
+        for m in history(path)?.view_of() { messages.push(m.clone()) }
+        let ctx = VtContext { last_prompt_tokens: 90, last_reply: "unchanged" }
+        let via_status = dispatch_slash(slash_req("/status --source\ttwo words"), mut t, mut messages, 200, mut ctx)?
+        assert via_status.lines.len() == 2
+        assert via_status.lines[0].text == "checkpoint seq 5 / covered seq 1..4\n"
+        assert via_status.lines[1].text == "seq 4 user: two words\n"
+        let via_alias = dispatch_slash(slash_req("/context --source two words"), mut t, mut messages, 200, mut ctx)?
+        assert via_alias.lines.len() == 2
+        assert via_alias.lines[0].text == via_status.lines[0].text
+        assert via_alias.lines[1].text == via_status.lines[1].text
     }
 }
 
