@@ -68,6 +68,8 @@ M0–M5 + T-16..T-124 全部完成（详情见 git log 与 .agents/tasks/）；�
 - [ ] #38 `--continue` 继续当前目录最近有效会话（M/中，依赖 #24/#35）
 - [ ] #11 摘要材料保留 tool_call_id 与任务进展（S/低）
 - [ ] #49 `--stdin` 管道作为单轮消息（S/低）
+- [ ] 视觉：user 行 rail `▌` 与 ` you #N ` 徽标之间加一个空格（`vt/main.blood` `user_line`：`▌${reset} ${chip}` → `▌${reset}  ${chip}`；`wrap_user` 与 `vt/main_tests`、`cli/vt_tests` 精确断言同步）（S/低；与 T-125 同文件，T-125 合并后做）
+- [ ] 压缩预算：`context_window==0` 时 settings 的 `auto_compact_tokens`（≥50k 显式值，如 256000）被 `budget_for_settings` 忽略、直接回落 `DEFAULT_BUDGET=128000`；至少应拿它当触发点。另 `dewu/qwen4-max` 在 `providers.magpie.model_metadata` 无 `context_window`（网关 `/v1/models` 报 1M），导致默认预算偏小、压缩过频（M/低；bc3 T-125 首跑因 128k 预算 2h 压缩 52 次、0 次写文件）
 
 **存疑（部分已在 main，未关闭，待确认）**
 - [ ] #36 `--fork <id> [--turn <n>]` 复制已完成轮次为新会话（中/M）：仅 SessionCopy 已随 #14 入 main
