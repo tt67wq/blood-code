@@ -40,73 +40,15 @@
     "reason": "P1 待收口：vt 输出收到 VtOut 前的存量直接写"
   },
   {
-    "file": "blood-code/cli/vt.blood",
-    "function": "cooked_loop",
-    "reason": "P1 待收口：vt 输出收到 VtOut 前的存量直接写"
+    "file": "blood-code/cli/vt_out.blood",
+    "function": "VtOut.write_bytes",
+    "primitive": "write_out",
+    "reason": "T-155 单一输出口：live 模式的唯一 stdout 直写点"
   },
   {
-    "file": "blood-code/cli/vt.blood",
-    "function": "emit_lines",
-    "reason": "P1 待收口：vt 输出收到 VtOut 前的存量直接写"
-  },
-  {
-    "file": "blood-code/cli/vt.blood",
-    "function": "emit_lines_raw",
-    "reason": "P1 待收口：vt 输出收到 VtOut 前的存量直接写"
-  },
-  {
-    "file": "blood-code/cli/vt.blood",
-    "function": "external_edit_step",
-    "reason": "P1 待收口：vt 输出收到 VtOut 前的存量直接写"
-  },
-  {
-    "file": "blood-code/cli/vt.blood",
-    "function": "probe_osc11_theme",
-    "reason": "P1 待收口：vt 输出收到 VtOut 前的存量直接写"
-  },
-  {
-    "file": "blood-code/cli/vt.blood",
-    "function": "raw_edit_loop",
-    "reason": "P1 待收口：vt 输出收到 VtOut 前的存量直接写"
-  },
-  {
-    "file": "blood-code/cli/vt.blood",
-    "function": "raw_loop",
-    "reason": "P1 待收口：vt 输出收到 VtOut 前的存量直接写"
-  },
-  {
-    "file": "blood-code/cli/vt.blood",
-    "function": "raw_suggest_loop",
-    "reason": "P1 待收口：vt 输出收到 VtOut 前的存量直接写"
-  },
-  {
-    "file": "blood-code/cli/vt.blood",
-    "function": "status_write",
-    "reason": "P1 待收口：vt 输出收到 VtOut 前的存量直接写"
-  },
-  {
-    "file": "blood-code/cli/vt.blood",
-    "function": "submit_slash_or_text",
-    "reason": "P1 待收口：vt 输出收到 VtOut 前的存量直接写"
-  },
-  {
-    "file": "blood-code/cli/vt.blood",
-    "function": "title_clear",
-    "reason": "P1 待收口：vt 输出收到 VtOut 前的存量直接写"
-  },
-  {
-    "file": "blood-code/cli/vt.blood",
-    "function": "title_write",
-    "reason": "P1 待收口：vt 输出收到 VtOut 前的存量直接写"
-  },
-  {
-    "file": "blood-code/cli/vt.blood",
-    "function": "vt_run_cooked",
-    "reason": "P1 待收口：vt 输出收到 VtOut 前的存量直接写"
-  },
-  {
-    "file": "blood-code/cli/vt.blood",
-    "function": "vt_run_raw",
-    "reason": "P1 待收口：vt 输出收到 VtOut 前的存量直接写"
+    "file": "blood-code/cli/vt_out.blood",
+    "function": "VtOut.write_err_bytes",
+    "primitive": "write_err_bytes",
+    "reason": "T-155 单一输出口：live 模式的唯一 stderr 直写点"
   }
 ]
