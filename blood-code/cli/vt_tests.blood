@@ -2760,6 +2760,46 @@ test "vt t49 slash: /resume lists current-path sessions numbered, excludes curre
     }
 }
 
+// ---- T-142: /resume 候选列表标题优先（与 session_rows 同规则） ----
+
+test "vt t142 slash: /resume list shows saved title instead of first question" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+        provide { std.sys.Stdio.Capture } {
+            let td = std.r#test.TempDir.with_prefix("t142")?
+            defer td.close()?
+            let home = td.join("home")?
+            let titled_dir = t49_make_session(home, "t142-titled", "/work/dir", "标题会话首问", "答")?
+            let mut_log = session.Log.open_existing(titled_dir)?
+            mut_log.append_title("已保存标题乙")?
+            let _plain_dir = t49_make_session(home, "t142-plain", "/work/dir", "无标题首问", "答")?
+            let cur_dir = t49_make_session(home, "t142-cur", "/work/dir", "当前问题", "答")?
+            let cur_log = session.Log.open_existing(cur_dir)?
+            let settings = config.Settings { provider: "magpie", base_url: "http://127.0.0.1:1/v1", model: "fake-model" }
+            let t = Turn { msg: "", settings: settings, home: home.clone(), id: "t142-cur", dir: cur_dir, log: cur_log }
+            let messages = slash_messages()
+            let ctx = VtContext {}
+            provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("PWD", "/work/dir"), ("HOME", home.clone())])?) } {
+                let out = dispatch_slash(slash_req("/resume"), mut t, mut messages, 128_000, mut ctx)?
+                let txt = slash_text(out)
+                // 有标题：显示标题，首问不出现在列表
+                assert txt.contains("已保存标题乙")
+                assert !txt.contains("标题会话首问")
+                // 无标题：仍显示首问
+                assert txt.contains("无标题首问")
+                // 行格式其余不动：编号 + id + mtime 列
+                assert txt.contains("t142-titled")
+                assert txt.contains("t142-plain")
+                assert txt.contains("enter a number or id to resume (blank to cancel)")
+                let .Some(pick) = ctx.resume_pick else {
+                    assert false
+                    return
+                }
+                assert pick.len() == 2
+            }
+        }
+    }
+}
+
 test "vt t49 slash: /resume with no sessions in this path prints one hint line" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
         provide { std.sys.Stdio.Capture } {
