@@ -620,3 +620,117 @@ test "prepare_resume restores images and tool round for multipart request" {
         assert body.contains("\"tool_call_id\":\"call_1\"")
     }
 }
+
+// ---- T-138: #49 --stdin 管道作为单轮消息 ----
+
+test "t138 parse_args: --stdin alone is ask with empty message and accepts --model/--effort anywhere" {
+    let a = cli.parse_args(["--stdin"])?
+    assert a.mode == "ask"
+    assert a.message == ""
+    assert a.stdin
+    assert a.effort == "" && a.model == ""
+    let b = cli.parse_args(["--model", "B", "--stdin"])?
+    assert b.mode == "ask" && b.message == "" && b.stdin && b.model == "B"
+    let c = cli.parse_args(["--stdin", "--effort", "high"])?
+    assert c.mode == "ask" && c.message == "" && c.stdin && c.effort == "high"
+    let d = cli.parse_args(["--effort", "high", "--stdin", "--model", "B"])?
+    assert d.mode == "ask" && d.message == "" && d.stdin && d.effort == "high" && d.model == "B"
+    let plain = cli.parse_args(["hello"])?
+    assert !plain.stdin
+}
+
+test "t138 parse_args: --stdin --resume <id> is resume with empty message" {
+    let a = cli.parse_args(["--stdin", "--resume", "abc"])?
+    assert a.mode == "resume" && a.id == "abc" && a.message == "" && a.stdin
+    let b = cli.parse_args(["--resume", "abc", "--stdin", "--model", "B"])?
+    assert b.mode == "resume" && b.id == "abc" && b.message == "" && b.stdin && b.model == "B"
+}
+
+test "t138 parse_args: --stdin rejects duplicates, positional conflict, list/slim, resume+message" {
+    let dup = try { let _ = cli.parse_args(["--stdin", "--stdin"])?
+        ""
+    } catch { cli.BadArgs { why } => why }
+    assert dup == "--stdin given more than once"
+    let with_msg = try { let _ = cli.parse_args(["--stdin", "hello"])?
+        false
+    } catch { cli.BadArgs { .. } => true }
+    assert with_msg
+    let with_msg_after = try { let _ = cli.parse_args(["hello", "--stdin"])?
+        false
+    } catch { cli.BadArgs { .. } => true }
+    assert with_msg_after
+    let with_list = try { let _ = cli.parse_args(["--stdin", "--list"])?
+        false
+    } catch { cli.BadArgs { .. } => true }
+    assert with_list
+    let with_slim = try { let _ = cli.parse_args(["--stdin", "--slim", "abc"])?
+        false
+    } catch { cli.BadArgs { .. } => true }
+    assert with_slim
+    let resume_msg = try { let _ = cli.parse_args(["--stdin", "--resume", "abc", "hello"])?
+        false
+    } catch { cli.BadArgs { .. } => true }
+    assert resume_msg
+    let resume_missing = try { let _ = cli.parse_args(["--stdin", "--resume"])?
+        false
+    } catch { cli.BadArgs { .. } => true }
+    assert resume_missing
+}
+
+test "t138 stdin_message: normal piped text reads to EOF and consumes stdin" {
+    provide { std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.feed_text("管道里的问题\n第二行")
+        let got = cli.stdin_message()?
+        assert got == "管道里的问题\n第二行"
+        assert std.sys.Stdio.Capture.stdin_left() == 0
+    }
+}
+
+test "t138 stdin_message: empty or whitespace-only stdin fails NoMessage" {
+    provide { std.sys.Stdio.Capture } {
+        let hit = try { let _ = cli.stdin_message()?
+            false
+        } catch {
+            cli.NoMessage {} => true,
+            std.sys.IoError { .. } => false,
+        }
+        assert hit
+        assert std.sys.Stdio.Capture.stdin_left() == 0
+    }
+    provide { std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.feed_text(" \t\n\r\n")
+        let hit = try { let _ = cli.stdin_message()?
+            false
+        } catch {
+            cli.NoMessage {} => true,
+            std.sys.IoError { .. } => false,
+        }
+        assert hit
+        assert std.sys.Stdio.Capture.stdin_left() == 0
+    }
+}
+
+test "t138 stdin_message: invalid UTF-8 bytes decode lossily without swallowing the message" {
+    provide { std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.feed(b"\xe4\xb8\xad\xff tail\n")
+        let got = cli.stdin_message()?
+        assert got == "中\u{FFFD} tail\n"
+        assert std.sys.Stdio.Capture.stdin_left() == 0
+    }
+}
+
+test "t138 read_stdin_text: raw helper returns empty on empty stdin and lossy text otherwise" {
+    provide { std.sys.Stdio.Capture } {
+        assert cli.read_stdin_text()? == ""
+    }
+    provide { std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.feed(b"\xe4\xb8\xad\xff tail\n")
+        let got = cli.read_stdin_text()?
+        assert got == "中\u{FFFD} tail\n"
+        assert std.sys.Stdio.Capture.stdin_left() == 0
+    }
+}
+
+test "t138 usage documents --stdin for ask and resume" {
+    assert cli.USAGE.contains("[\"一句话\" | --stdin | --resume <id> [\"一句话\" | --stdin] | --list | --slim <id>]")
+}

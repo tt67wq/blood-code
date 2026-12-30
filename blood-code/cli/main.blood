@@ -4,6 +4,28 @@ namespace cli
 @derive(Copy)
 pub struct NoMessage {}
 
+/// T-138: usage line for NoMessage / BadArgs.
+pub const USAGE: str = "usage: blood-code [\"一句话\" | --stdin | --resume <id> [\"一句话\" | --stdin] | --list | --slim <id>] [--model <name>] [--effort <level>] (interactive needs a terminal)"
+
+/// T-138: read stdin to EOF and decode lossily (T-137 口径: invalid UTF-8
+/// bytes become U+FFFD instead of swallowing the whole piped message).
+pub fn read_stdin_text() -> str needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let buf = std.bytes.Bytes.new()
+    loop {
+        let n = std.sys.Stdio.read_in(mut buf)?
+        if n == 0u64 { break }
+    }
+    return std.text.from_utf8_lossy(buf.view_of())
+}
+
+/// T-138: --stdin as the one-shot message; blank stdin fails NoMessage like
+/// an empty positional message. The raw decoded text is preserved.
+pub fn stdin_message() -> str needs { std.sys.Stdio } fails { NoMessage, std.sys.IoError } {
+    let msg = read_stdin_text()?
+    if msg.trim().is_empty() { fail NoMessage {} }
+    return msg
+}
+
 /// Extract the one-shot user message from argv; missing/blank fails NoMessage.
 pub fn user_message(args: [str]) -> str fails { NoMessage } {
     if args.len() == 0u64 { fail NoMessage {} }
@@ -294,6 +316,7 @@ fn dispatch(args: [str]) -> u8
             let _ = check_effort(a.effort, settings.efforts)?
         }
     }
+    let message = if a.stdin { stdin_message()? } else { a.message.clone() }
     if a.mode == "vt" {
         return vt_session(a.id)?
     }
@@ -302,16 +325,16 @@ fn dispatch(args: [str]) -> u8
         return list_sessions()?
     }
     if a.mode == "resume" {
-        return ask_resume(a.id, [a.message])?
+        return ask_resume(a.id, [message])?
     }
-    return ask([a.message])?
+    return ask([message])?
 }
 
 pub fn main() -> u8 {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.os.Libc, std.os.ExitCleanup, std.tasks.PoolTasks, std.sys.ProcSys } {
         try { dispatch(std.os.args())? } catch {
             NoMessage {} => {
-                std.sys.Stdio.eprintln("usage: blood-code [\"一句话\" | --resume <id> [\"一句话\"] | --list | --slim <id>] [--model <name>] [--effort <level>] (interactive needs a terminal)")
+                std.sys.Stdio.eprintln(USAGE)
                 2
             },
             BadArgs { why } => {
