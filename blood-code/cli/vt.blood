@@ -975,6 +975,37 @@ pub fn strip_super_v(bs: [u8]) -> std.bytes.Bytes {
 
 /// T-49: 待选命中：纯数字当 1 基序号（越界 → None），否则 id 精确匹配。
 /// 解析失败（非数字/溢出）按 id 处理；序号与 id 由此区分。
+/// T-147: ASCII 字节小写化后做子串匹配（非 ASCII 字节原样，中文按原样子串）。
+fn resume_find_hit(hay: str, needle_lower: str) -> bool {
+    let h = std.bytes.Bytes.new()
+    for b in std.bytes.of_str(hay).view_of() {
+        h.push_byte(img_ascii_lower(b))
+    }
+    return (h.to_str() ?? "").contains(needle_lower)
+}
+
+/// T-147: /resume --find <词> 余词（payload trim 后）：前缀命中 → .Some(词 trim)，否则 .None。
+fn resume_find_word(arg: str) -> Option<str> {
+    if !arg.starts_with("--find") { return .None }
+    let rest = arg[6u64..arg.len()].clone()
+    if !rest.is_empty() && rest.byte(0) != ' ' && rest.byte(0) != '\t' { return .None }
+    return .Some(rest.trim())
+}
+
+/// /resume 候选列表行 + 待选 id 列表（T-49 格式；T-142 标题优先）。
+fn resume_list_rows(cands: [SessionInfo], mut out: SlashOutcome, mut ctx: VtContext) {
+    let pick = Vec.new<str>()
+    for i in 0..cands.len() {
+        let e = cands[i]
+        // T-142: 已保存标题优先，无标题回落首问（与 session_rows 同规则）
+        let display = if e.title.is_empty() { e.preview } else { e.title }
+        out.line("  ${i + 1}  ${pad_right(e.id, 18u64)}  ${pad_right(mtime_text(e.mtime_ns), 20u64)}  ${display}")
+        pick.push(e.id.clone())
+    }
+    out.line("enter a number or id to resume (blank to cancel)")
+    ctx.resume_pick = .Some(pick)
+}
+
 fn pick_hit(arg: str, ids: [str]) -> Option<str> {
     let k = try { std.num.parse_u64(arg)? } catch {
         std.Malformed { .. } => 0u64,
@@ -1193,6 +1224,36 @@ pub fn dispatch_slash(s: Slash, mut t: Turn, mut messages: Vec<gateway.ChatMessa
                 }
                 let n = std.num.min(cands.len(), 20u64)
                 let arg = s.payload.trim()
+                // T-147: /resume --find <词>：按标题/首问筛当前目录会话（ASCII 大小写不敏感）
+                match resume_find_word(arg) {
+                    .Some(word) => {
+                        if word.is_empty() {
+                            ctx.resume_pick = .None
+                            out.line("usage: /resume --find <word>")
+                            return out
+                        }
+                        let needle = std.bytes.Bytes.new()
+                        for b in std.bytes.of_str(word).view_of() {
+                            needle.push_byte(img_ascii_lower(b))
+                        }
+                        let needle_lower = needle.to_str() ?? ""
+                        let hits = Vec.new<SessionInfo>()
+                        for e in cands.view_of() {
+                            if hits.len() >= 20u64 { break }
+                            if resume_find_hit(e.title, needle_lower) || resume_find_hit(e.preview, needle_lower) {
+                                hits.push(e.clone())
+                            }
+                        }
+                        if hits.len() == 0 {
+                            ctx.resume_pick = .None
+                            out.line("no session matching: ${word}")
+                            return out
+                        }
+                        resume_list_rows(hits.view_of(), mut out, mut ctx)
+                        return out
+                    },
+                    .None => (),
+                }
                 if !arg.is_empty() {
                     let ids = Vec.new<str>()
                     for i in 0..n { ids.push(cands[i].id.clone()) }
@@ -1208,16 +1269,7 @@ pub fn dispatch_slash(s: Slash, mut t: Turn, mut messages: Vec<gateway.ChatMessa
                     out.line("no sessions in this path")
                     return out
                 }
-                let pick = Vec.new<str>()
-                for i in 0..n {
-                    let e = cands[i]
-                    // T-142: 已保存标题优先，无标题回落首问（与 session_rows 同规则）
-                    let display = if e.title.is_empty() { e.preview } else { e.title }
-                    out.line("  ${i + 1}  ${pad_right(e.id, 18u64)}  ${pad_right(mtime_text(e.mtime_ns), 20u64)}  ${display}")
-                    pick.push(e.id.clone())
-                }
-                out.line("enter a number or id to resume (blank to cancel)")
-                ctx.resume_pick = .Some(pick)
+                resume_list_rows(cands[..n], mut out, mut ctx)
                 return out
             }
             if s.name == "skills" {
