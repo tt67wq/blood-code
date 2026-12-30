@@ -51,7 +51,7 @@ blood-code/            # 仓库根：PLAN.md fixtures/ Makefile bin/(gitignore)
 
 ## 7. 里程碑台账
 
-M0–M5 + T-16..T-152 全部完成（详情见 git log 与 .agents/tasks/）；当前 843 测试绿，blood 0.0.26。
+M0–M5 + T-16..T-152、T-154 完成（T-153 进行中；详情见 git log 与 .agents/tasks/）；当前 843 测试绿，blood 0.0.26。
 已完成项见 §8 留档。
 
 ### 未完成
@@ -62,7 +62,6 @@ M0–M5 + T-16..T-152 全部完成（详情见 git log 与 .agents/tasks/）；�
 
 **vt.blood 结构优化（T-153..T-159，方案见下）**
 - [ ] T-153 tui_lab：真 PTY 场景 + tape 录制/回放 + 不变量（scripts/, fixtures/tui_lab/, Makefile；M/低）
-- [ ] T-154 audit_writes.py：终端直接写审计 + make audit（scripts/, Makefile；S/低）
 - [ ] T-155 VtOut 单一输出口（cli/vt_out.blood + cli/vt.blood；M/低）
 - [ ] T-156 输入循环合一：纯 step + 一个 driver（cli/vt.blood, cli/vt_tests.blood；M/中）
 - [ ] T-157 dispatch_slash 表驱动（cli/vt.blood；S/低）
@@ -123,6 +122,7 @@ tape 回放：`BLOOD_CODE_RECORD=<path>` 录二进制 tape（头 magic + 帧 `(d
 
 - T-138 `a58ba4a`（808）：#49 `--stdin` 单轮消息（`Args.stdin`；与位置消息/`--list`/`--slim` 冲突 BadArgs，可与 `--resume <id>` 组合；stdin `from_utf8_lossy`，空白→NoMessage；usage 抽 `USAGE`）+8 测试。
 - T-140 `6f6d857`（816）：#24 `Log.open_existing` 单读字节，非空且末字节非 `\n` → `BadLine{line=完整行数+1}`（`replay` 只读路径不变）+4 测试。
+- T-154 `469c65c`（843）：P0 验证基座② —— `scripts/audit_writes.py` 终端直接写审计（8 种 Stdio 写 primitive，跳过 `*_tests.blood`/`spike_*`，`.blood` 缓存目录不误扫）；`scripts/audit_writes_allowlist.json` 22 条 file+function 锁住当前 69 处写点；`scripts/test_audit_writes.py` 20 条。
 - T-152 `041d2e9`（843）：flaky 根治（vt 侧）—— `vt_test_port(tag)` 同款 pid 槽 + 探绑；`vt_tests.blood` 39 处硬编码端口清零（并发 2×3 轮 181/181 绿）。
 - T-150 `e1ba91d`（843）：#41 Ctrl+G 外部编辑器 —— `ExternalEdit` 键位（legacy 0x07/kitty g+CTRL，busy 吞掉）；`editor_core` 抽出与 `/editor` 共用；真 tty 退 raw→编辑器→重进 raw 回填不提交；+5 测试。
 - T-151 `93e316e`（838）：flaky 根治（engine 侧）—— `test_port(tag)` 按 pid 取端口槽 + 探绑顺延；`engine_tests.blood` 56 处硬编码端口清零（并发 2×3 轮 61/61 绿）；`vt_tests.blood` 39 处待 T-150 后处理。
