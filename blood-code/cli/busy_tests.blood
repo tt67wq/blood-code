@@ -312,3 +312,13 @@ test "vt busy draft: temporary raw still strips a trailing ESC in the interrupt 
         assert keys.ahead.to_str()? == "保留"
     }
 }
+
+// ---- T-137: 静默失败审计修复回归 ----
+
+test "t137: busy paste keeps valid prefix of invalid utf8 (lossy)" {
+    let ed = vt.Editor.new(80, vt.Theme.plain())
+    let keys = BusyKeys.editing(ed)
+    let .Some(draft) = std.mem.replace(mut keys.draft, .None) else { assert false; return }
+    assert !busy_feed(mut draft, b"\x1b[200~\xe4\xb8\xad\xff\x1b[201~", 1)
+    assert vt.Editor.text(draft) == "中\u{FFFD}"
+}

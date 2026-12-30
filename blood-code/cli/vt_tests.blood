@@ -4828,3 +4828,30 @@ test "t128 vt_turn: attached image absolute path visible to the model" {
     }
     }
 }
+
+// ---- T-137: 静默失败审计修复回归（?? "" 吞非法 UTF-8 → lossy）----
+
+test "t137: take_line lossy-decodes invalid bytes instead of dropping the line" {
+    let pending = std.bytes.Bytes.new()
+    pending.push_str("你好")
+    pending.push_byte(255)
+    pending.push_str("世界\nrest")
+    let line = take_line(mut pending)
+    let .Some(l) = line else { assert false; return }
+    assert l == "你好\u{FFFD}世界"
+}
+
+// ---- T-137: 静默失败审计修复回归（?? "" 吞非法 UTF-8 → lossy）----
+
+test "t137: cooked EOF residual line with invalid byte still submits lossy text" {
+    provide { std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.set_tty(true)
+        std.sys.Stdio.Capture.feed(b"\xe4\xb8\xad\xff")
+        let got = Vec.new<str>()
+        let quit = cooked_loop({ text => got.push(text.clone()) }, vt.Theme.dark())?
+        assert quit == 0
+        assert got.len() == 1
+        assert got[0] == "中\u{FFFD}"
+    }
+}
+

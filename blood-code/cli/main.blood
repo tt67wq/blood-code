@@ -150,6 +150,7 @@ fn system_prompt() -> str needs { std.sys.Env, std.sys.Process, std.sys.Clock, s
     let cwd = std.sys.Env.var("PWD") ?? ""
     let ctx = turn_context(cwd, os_name(), today_utc(), git_branch())
     let home = std.sys.Env.var_non_empty("HOME") ?? ""
+    // T-137 安全: skills 目录是可选增强，任何失败按「无 skills」降级，不影响回合
     let skills = try { skills_prompt_section(home, cwd)? } catch { _ => "" }
     return "${SYSTEM_PROMPT}${ctx}${skills}"
 }

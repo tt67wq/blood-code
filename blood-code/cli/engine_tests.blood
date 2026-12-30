@@ -3059,3 +3059,11 @@ test "engine t118: last measured prompt_tokens and estimate land on Turn" {
         }
     }
 }
+
+// ---- T-137: 静默失败审计修复回归 ----
+
+test "t137: overflow_400 keyword survives invalid utf8 elsewhere (lossy)" {
+    // 错误体前面带非法 UTF-8 字节，关键词仍应被识别（lossy 解码）
+    let body = [255u8, 254u8, 99u8, 111u8, 110u8, 116u8, 101u8, 120u8, 116u8]
+    assert overflow_400(body)
+}

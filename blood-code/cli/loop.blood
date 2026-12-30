@@ -16,6 +16,7 @@ pub fn script_of(arguments: str) -> str fails { BadScript } {
     let v = try { std.json.decode<std.json.Value>(arguments)? } catch {
         std.json.Bad { .. } => fail BadScript { why: "tool_call arguments are not valid JSON" },
     }
+    // T-137 安全: catch-all 立即转显式 BadScript（带原因），不吞错
     let s = try { v.get("script")? } catch { _ => fail BadScript { why: "tool_call arguments missing field: script" } }
     let .Some(script) = s.as_str() else {
         fail BadScript { why: "tool_call script must be a string" }

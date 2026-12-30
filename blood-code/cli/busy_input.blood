@@ -78,7 +78,8 @@ fn busy_feed(mut ed: vt.Editor, bytes: [u8], now: u64, queue: Option<view std.sy
                 let _ = vt.LineState.feed(mut ed.line, ev, true)
             }
         } else if ev is .Paste { span } {
-            let _ = ed.line.input.paste(std.bytes.Bytes.view_span(pending, span).to_str() ?? "")
+            // T-137 修复: 粘贴 lossy 解码，非法字节不吞掉整段粘贴
+            let _ = ed.line.input.paste(std.text.from_utf8_lossy(std.bytes.Bytes.view_span(pending, span)))
         }
     })
     ed.stream = scan.stream

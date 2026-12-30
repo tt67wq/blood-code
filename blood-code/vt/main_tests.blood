@@ -2045,3 +2045,12 @@ test "vt t125: assistant rendering lines carry Assistant role through prefill/st
     let w = event_lines(Ev.Warning { text: "w" }, th)
     assert w[0].role == .Plain
 }
+
+// ---- T-137: 静默失败审计修复回归 ----
+
+test "vt t137: editor paste keeps valid prefix of invalid utf8 (lossy)" {
+    let ed = Editor.new(80, Theme.plain())
+    // bracketed paste 内含非法字节：可见前缀必须保留（T-130 同口径）
+    let _ = Editor.feed_bytes(mut ed, b"\x1b[200~\xe4\xb8\xad\xff\x1b[201~", 1)
+    assert Editor.text(ed) == "中\u{FFFD}"
+}

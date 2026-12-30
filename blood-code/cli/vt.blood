@@ -250,7 +250,8 @@ pub fn cooked_loop(on_submit: str -> (), th: vt.Theme) -> u8 needs { std.sys.Std
             if n == 0 {
                 // EOF：把残行当最后一行处理，然后退出
                 if pending.len() > 0 {
-                    let raw = pending.to_str() ?? ""
+                    // T-137 修复: EOF 残行 lossy 解码，非法字节不吞掉整行提交
+                    let raw = std.text.from_utf8_lossy(pending.view_of())
                     if vt.classify_line(raw) is .Submit { text } { on_submit(text) }
                 }
                 return 0
@@ -261,7 +262,8 @@ pub fn cooked_loop(on_submit: str -> (), th: vt.Theme) -> u8 needs { std.sys.Std
 
 /// 从缓冲取出一整行（\n 结尾，剥 \r\n）；没有完整行返回 None。
 fn take_line(mut pending: std.bytes.Bytes) -> Option<str> {
-    let s = pending.to_str() ?? ""
+    // T-137 修复: lossy 解码——一个非法字节不再让整行（含合法正文）消失
+    let s = std.text.from_utf8_lossy(pending.view_of())
     let at = try { s.find("\n")? } catch { NotFound {} => return .None }
     let line = s[0..at].clone()
     pending.consume(at + 1)
@@ -378,6 +380,7 @@ fn skill_names(home: str) -> Vec<str>
     needs { std.sys.Fs, std.sys.Env }
 {
     let cwd = std.sys.Env.var("PWD") ?? ""
+    // T-137 安全: Tab 补全尽力而为，发现失败按「无候选」降级，不打断输入
     let found = try { discover_skills(home, cwd)? } catch { _ => Vec.new<Skill>() }
     let names = Vec.new<str>()
     for sk in found.view_of() { names.push(sk.name.clone()) }
@@ -589,6 +592,8 @@ fn img_decode(raw: str) -> str {
         out.push_byte(body.byte(i))
         i += 1
     }
+    // T-137 安全: 转义搬运只删 ASCII 反斜杠、其余字节原序保留，合法 UTF-8
+    // 输入必产生合法输出，?? "" 不可达
     return out.to_str() ?? ""
 }
 
@@ -2007,7 +2012,8 @@ fn vt_run_cooked(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u6
             let n = std.sys.Stdio.read_in(mut pending)?
             if n == 0 {
                 if pending.len() > 0 {
-                    let tail = pending.to_str() ?? ""
+                    // T-137 修复: EOF 残行 lossy 解码（cooked 主循环同口径）
+                    let tail = std.text.from_utf8_lossy(pending.view_of())
                     if vt.classify_line(tail) is .Submit { text } {
                         hist.line.record_history(text)
                         match submit_slash_or_text(text, mut t, mut messages, budget, false, mut ctx)? {

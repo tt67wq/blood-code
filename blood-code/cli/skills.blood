@@ -99,6 +99,7 @@ pub fn discover_skills(home: str, cwd: str) -> Vec<Skill>
             if e.kind != std.sys.FileKind.Dir { continue }
             let dir = "${root}/${e.name}"
             let md_path = "${dir}/SKILL.md"
+            // T-137 安全: 单个 SKILL.md 缺失/不可读/非法 UTF-8 只跳过该条目，其余照常发现
             let content = try { std.sys.Fs.read_text(md_path)? } catch { _ => continue }
             let meta = parse_skill_frontmatter(content)
             let name = if meta.name.is_empty() { e.name.clone() } else { meta.name }

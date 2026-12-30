@@ -325,15 +325,21 @@ fn replay_lines(lines: [str]) -> Vec<Frame> fails { BadLine } {
         if line.len() == 0 { continue }
         let payload = try { check_line(line)? } catch { BadLine {} => fail BadLine { line: line_no } }
         let cur = std.json.Cursor.new(payload)
+        // T-137 安全: 必需字段坏形→显式 BadLine（带行号），整行拒收不静默
         let kind = try { cur.field("kind")?.as_str()? } catch { _ => fail BadLine { line: line_no } }
+        // T-137 安全: 同上，seq 坏形→BadLine
         let seq = try { cur.field("seq")?.as_u64()? } catch { _ => fail BadLine { line: line_no } }
+        // T-137 安全: 同上，turn 坏形→BadLine
         let turn_opt = try { cur.get_field("turn")? } catch { _ => fail BadLine { line: line_no } }
         let turn = match turn_opt {
+            // T-137 安全: 同上，turn 值坏形→BadLine
             .Some(c) => try { c.as_u64()? } catch { _ => fail BadLine { line: line_no } },
             .None => 0u64,
         }
+        // T-137 安全: 同上，type 坏形→BadLine
         let type_opt = try { cur.get_field("type")? } catch { _ => fail BadLine { line: line_no } }
         let item_type = match type_opt {
+            // T-137 安全: 同上，type 值坏形→BadLine
             .Some(c) => try { c.as_str()? } catch { _ => fail BadLine { line: line_no } },
             .None => "",
         }
@@ -343,6 +349,7 @@ fn replay_lines(lines: [str]) -> Vec<Frame> fails { BadLine } {
                 .Some(t) => t.as_str()?,
                 .None => "",
             }
+        // T-137 安全: 可选 data.text 缺失/坏形→""（t83/t132 锁定向前兼容：旧日志可回放）
         } catch { _ => "" }
         let tool_calls_json = try {
             let d = cur.field("data")?
@@ -350,19 +357,24 @@ fn replay_lines(lines: [str]) -> Vec<Frame> fails { BadLine } {
                 .Some(t) => std.text.from_utf8_slice(t.raw()?)?,
                 .None => "",
             }
+        // T-137 安全: 可选 tool_calls 缺失/坏形→""（向前兼容锁定）
         } catch { _ => "" }
+        // T-137 安全: 可选 tool_call_id 缺失/坏形→""（向前兼容锁定）
         let tool_call_id = try { cur.field("data")?.field("tool_call_id")?.as_str()? } catch { _ => "" }
         let content = if item_type == "tool_result" {
+            // T-137 安全: 可选 content 缺失/坏形→""（向前兼容锁定）
             try { cur.field("data")?.field("content")?.as_str()? } catch { _ => "" }
         } else { "" }
         let frame_text = if item_type == "tool_result" { content } else { text_val }
         let covers = if item_type == "context_checkpoint" {
+            // T-137 安全: 可选 covers 缺失/坏形→0（t83 锁定：0=显式缺失语义）
             try { cur.field("data")?.field("covers_through_seq")?.as_u64()? } catch { _ => 0u64 }
         } else { 0u64 }
         let reset = if item_type == "context_checkpoint" {
             try { cur.field("data")?.field("reset_through_seq")?.as_u64()? } catch { std.json.Bad { .. } => 0u64 }
         } else { 0u64 }
         let summary = if item_type == "context_checkpoint" {
+            // T-137 安全: 可选 summary 缺失/坏形→""（向前兼容锁定）
             try { cur.field("data")?.field("summary")?.as_str()? } catch { _ => "" }
         } else { "" }
         let blocks = Vec.new<SummaryBlock>()
@@ -436,6 +448,7 @@ fn check_line(line: str) -> str fails { BadLine } {
     if !std.text.ends_with(suffix, "\"}") { fail BadLine { line: 0u64 } }
     let payload = line[0u64..payload_len].clone()
     let hex = suffix[8u64..16u64]
+    // T-137 安全: crc hex 坏形→显式 BadLine，绝不静默接受
     let stored = try { std.num.parse_u64_radix(hex, 16u8)? } catch { _ => fail BadLine { line: 0u64 } }
     if payload_crc(payload).to_u64() != stored { fail BadLine { line: 0u64 } }
     let sealed = payload.clone()
