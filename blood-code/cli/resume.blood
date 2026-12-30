@@ -10,6 +10,8 @@ pub struct Args {
     pub mode: str,
     pub id: str = "",
     pub message: str = "",
+    /// T-138: --stdin reads the one-shot message from standard input (dispatch).
+    pub stdin: bool = false,
     /// T-18: the raw --effort level ("" = flag absent); validated against settings.efforts.
     pub effort: str = "",
     /// T-90: raw --model name ("" = flag absent); validated against settings.known_models.
