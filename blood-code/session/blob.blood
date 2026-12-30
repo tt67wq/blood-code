@@ -64,6 +64,13 @@ pub fn format_offloaded_tool_result(content: str, path: str) -> str {
     return "${preview}\n\n[... tool result offloaded: ${content.len()} bytes; full content at ${path}]"
 }
 
+/// T-126: content 是否恰为 raw 的 offload 短形式（预览 + 总字节数 + 任意 blob 路径）。
+pub fn is_offloaded_form(raw: str, content: str) -> bool {
+    if raw.len() <= TOOL_OFFLOAD_THRESHOLD_BYTES { return false }
+    let head = "${utf8_prefix_bytes(raw, TOOL_OFFLOAD_PREVIEW_BYTES)}\n\n[... tool result offloaded: ${raw.len()} bytes; full content at "
+    return content.starts_with(head) && content.len() > head.len() && content.ends_with("]")
+}
+
 /// Offload `content` when its UTF-8 length exceeds the threshold. At/below the
 /// threshold returns the original content clone; storage failures also fall
 /// back to the original clone so the turn never fails on blob IO.

@@ -170,13 +170,18 @@ priv fn env_budget(v: Option<str>) -> Option<u64> {
 
 /// T-37 预算解析：BLOOD_CODE_COMPACT_BUDGET 有效 → 覆盖；否则 settings 的
 /// context_window / auto_compact_percent / auto_compact_tokens 走
-/// compactor.compact_at_tokens（fx 口径）；窗口未知 → 既有 env/default 路径。
+/// compactor.compact_at_tokens（fx 口径）；窗口未知但 settings 明写了有效
+/// tokens 上限（>= MIN_TOKENS）时拿它当预算；其余 → 既有 env/default 路径。
+/// 触发点仍由 compact_trigger（80%）算（256000 → 204800）。
 pub fn budget_for_settings(v: Option<str>, settings: config.Settings) -> u64 {
     if env_budget(v) is .Some(n) { return n }
     if settings.context_window != 0 {
         return compactor.compact_at_tokens(settings.context_window, settings.auto_compact_percent, settings.auto_compact_tokens)
     }
-    // 窗口未知：退回现行为（env 此处必为缺失/junk → DEFAULT_BUDGET）。
+    if settings.auto_compact_tokens >= compactor.MIN_TOKENS {
+        return settings.auto_compact_tokens
+    }
+    // 窗口未知且无有效 tokens：退回现行为（env 此处必为缺失/junk → DEFAULT_BUDGET）。
     return budget_from_env(v)
 }
 

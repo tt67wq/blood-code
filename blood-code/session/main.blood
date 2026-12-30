@@ -196,7 +196,7 @@ pub fn latest_blocks(frames: [Frame]) -> Vec<SummaryBlock> {
 }
 
 pub const SUMMARY_BLOCKS_MAX: u64 = 4
-pub const SUMMARY_BLOCK_MAX_BYTES: u64 = 4096
+pub const SUMMARY_BLOCK_MAX_BYTES: u64 = 16_384
 
 /// T-85: oldest k blocks to fold into one higher-level block (0 = none).
 pub fn fold_plan(blocks: [SummaryBlock]) -> u64 {
