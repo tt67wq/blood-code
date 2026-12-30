@@ -503,3 +503,29 @@ test "t126 fold_prompt_with_anchor: empty anchor byte-identical, non-empty ancho
     assert p.contains("[summary 1]")
     assert p.contains("[summary 2]")
 }
+
+// ---- T-144: /compact <说明> 本次保留重点 ----
+
+test "t144 summarize_prompt_with_anchor: non-empty focus block added, empty focus byte-identical" {
+    let messages = [msg("user", "帮我修个 bug"), tool_result("c1", "修好了")]
+    let plain = summarize_prompt(messages[..])
+    let focus = "保留 路径X 与决策Y"
+    // focus == "" 与旧 2 参调用逐字节相同（锚点空/非空两态都锁）
+    assert summarize_prompt_with_anchor(messages[..], "", "") == plain
+    let anchor = "任务：修复 T-144"
+    assert summarize_prompt_with_anchor(messages[..], anchor, "") == summarize_prompt_with_anchor(messages[..], anchor)
+    // 非空 focus：加「本次保留重点」段，含焦点原文，位于材料之前
+    let label = "本次保留重点（用户指定，摘要必须优先保留）："
+    let p0 = summarize_prompt_with_anchor(messages[..], "", focus)
+    assert p0.contains("${label}\n${focus}\n\n")
+    assert p0.find(label)? < p0.find("[user]")?
+    assert p0 != plain
+    // 锚点 + focus 同在：固定顺序 锚点块 → 焦点块 → 材料
+    let pa = summarize_prompt_with_anchor(messages[..], anchor, focus)
+    assert pa.contains("任务锚点") && pa.contains(anchor)
+    assert pa.contains("${label}\n${focus}\n\n")
+    assert pa.find(anchor)? < pa.find(label)?
+    assert pa.find(label)? < pa.find("[user]")?
+    // 六个小节模板仍在
+    assert pa.contains("## 任务进展") && pa.contains("六个小节")
+}
