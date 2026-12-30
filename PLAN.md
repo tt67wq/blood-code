@@ -51,7 +51,7 @@ blood-code/            # 仓库根：PLAN.md fixtures/ Makefile bin/(gitignore)
 
 ## 7. 里程碑台账
 
-M0–M5 + T-16..T-152 全部完成（详情见 git log 与 .agents/tasks/）；当前 838 测试绿，blood 0.0.26。
+M0–M5 + T-16..T-152 全部完成（详情见 git log 与 .agents/tasks/）；当前 843 测试绿，blood 0.0.26。
 已完成项见 §8 留档。
 
 ### 未完成
@@ -60,7 +60,36 @@ M0–M5 + T-16..T-152 全部完成（详情见 git log 与 .agents/tasks/）；�
 
 **中价值（质量基建）**
 
+**vt.blood 结构优化（T-153..T-159，方案见下）**
+- [ ] T-153 tui_lab：真 PTY 场景 + tape 录制/回放 + 不变量（scripts/, fixtures/tui_lab/, Makefile；M/低）
+- [ ] T-154 audit_writes.py：终端直接写审计 + make audit（scripts/, Makefile；S/低）
+- [ ] T-155 VtOut 单一输出口（cli/vt_out.blood + cli/vt.blood；M/低）
+- [ ] T-156 输入循环合一：纯 step + 一个 driver（cli/vt.blood, cli/vt_tests.blood；M/中）
+- [ ] T-157 dispatch_slash 表驱动（cli/vt.blood；S/低）
+- [ ] T-158 拆文件 + VtContext 分块（cli/vt*.blood, cli/package.blood；M/中）
+- [ ] T-159 差异绘制 + 空闲零写（vt/, cli/vt.blood；M/中）
+
 **存疑（部分已在 main，未关闭，待确认）**
+
+### vt.blood 优化方案（2026-12-30）
+
+诊断：`cli/vt.blood` 2508 行 / 96 函数 / 369 分支关键字；`VtContext` 24 字段（全文件 93 行引用）；直接 `Stdio.write_out` 29 处；输入循环 4 套（raw_loop / raw_edit_loop / raw_suggest_loop / cooked_loop）；大函数 dispatch_slash 274 行、raw_suggest_loop 238、vt_turn 116、raw_edit_loop 89、submit_slash_or_text 87、resume_into 78。复杂在「输出散、循环多、slash 巨型 match」，不在几何（vt/main.blood 不动）。
+
+六步（每步先有验证兜底）：
+- P0 验证基座：`scripts/tui_lab.py` 真 PTY 场景 + 静止等待 + 不变量 + tape 回放；`scripts/audit_writes.py` 直接写审计（白名单）。
+- P1 VtOut 单一输出口：新建 `cli/vt_out.blood`，29 处 write_out → 0，测试可注入 sink。
+- P2 输入循环合一：`step(state, event) -> [Cmd]` 纯函数 + 一个 driver，raw/cooked 共用；`submit_slash_or_text` 两个调用点合一。
+- P3 slash 表驱动：`dispatch_slash` 274 → ≤60 行，每命令一个 handler。
+- P4 拆文件 + 拆 VtContext：vt_session / vt_slash / vt_render / vt_editor_x / vt_resume；vt.blood ≤ 400 行。
+- P5 差异绘制：`redraw_prompt` 只发变化行；trace 字节数当指标；空闲 0 字节。
+
+验证方案借 fx（`/Users/admin/Project/Zig/fx`）：分层（纯函数测试 → tmux/pty Render Lab → FX_RECORD tape 回放 → 原生只作人证）；`waitForStableGrid`/quiescence 静止等待；analyzer 不变量；`audit-direct-writes.ts` 写点白名单；frame fixed-point + terminal diff。我们已有 843 测试 + `vt/fuzz_tests.blood` + `scripts/tui_golden.py`（3 静态场景）；缺静止等待、tape 回放、写点审计、缩放/流式场景、假网关驱真终端。
+
+tape 回放：`BLOOD_CODE_RECORD=<path>` 录二进制 tape（头 magic + 帧 `(delta_ms, kind, payload)`；kind = stdout/stdin/resize/sigint/marker）；replay 把 stdout 帧喂给 VT 网格解析器（复用 tui_golden.py 的），resize 帧调 resize，逐帧/最终屏与 golden 比。用途 = 复现 bug、重构护栏、离线出 golden；不测输入逻辑、不是人类录屏、不是性能测试。
+
+验收（每任务）：`blood check`；`BLOOD_NO_VERDICT_CACHE=1 blood test` ≥843 全绿；`blood lint` 实际警告 ≤76；`make build`；原 3 个 tui golden 逐字节不变。T-153/T-154 可并行；T-155→T-159 都动 vt.blood 必须串行。
+
+不做：vt/main.blood 的几何（wrap/LineState/block_render）、markdown、theme。
 
 ## 8. 速查与活页
 
