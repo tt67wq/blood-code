@@ -13,14 +13,14 @@ pub fn interactive_ok() -> bool needs { std.sys.Stdio } {
 /// T-46: OSC 7501 报告直写 stdout（不进 vt.Line——不入 history/回放，
 /// 非支持终端只会忽略）。只在 stdout 是终端时发；写失败静默（提示性协议，
 /// 不该打断回合）。
-fn status_write(text: str) needs { std.sys.Stdio } {
+fn status_write(text: str, mut out: VtOut) needs { std.sys.Stdio } {
     if !std.sys.Stdio.is_tty(1) { return }
-    std.sys.Stdio.write_out(std.bytes.of_str(text).view_of()) ?? ()
+    out.write_str_ignore(text)
 }
 
 /// T-46: 退出清空（移除终端上所有程序的记录）。
-fn status_clear() needs { std.sys.Stdio } {
-    status_write(vt.clear_seq())
+fn status_clear(mut out: VtOut) needs { std.sys.Stdio } {
+    status_write(vt.clear_seq(), mut out)
 }
 
 // ---- T-47: rex 命名（tab/window label 不跟 OSC 2 自动同步，必须调 rex）----
@@ -48,15 +48,15 @@ fn rex_rename(title: str) -> bool needs { std.sys.Env, std.sys.Process } {
 
 /// T-47: OSC 2 终端标题直写 stdout（与 T-46 status_write 同样 tty gating；
 /// 内容经 vt.title_seq 清洗，控制字符进不了序列）。
-fn title_write(title: str) needs { std.sys.Stdio } {
+fn title_write(title: str, mut out: VtOut) needs { std.sys.Stdio } {
     if !std.sys.Stdio.is_tty(1) { return }
-    std.sys.Stdio.write_out(std.bytes.of_str(vt.title_seq(title)).view_of()) ?? ()
+    out.write_str_ignore(vt.title_seq(title))
 }
 
 /// T-47: 退出清空终端标题。
-fn title_clear() needs { std.sys.Stdio } {
+fn title_clear(mut out: VtOut) needs { std.sys.Stdio } {
     if !std.sys.Stdio.is_tty(1) { return }
-    std.sys.Stdio.write_out(std.bytes.of_str(vt.title_clear_seq()).view_of()) ?? ()
+    out.write_str_ignore(vt.title_clear_seq())
 }
 
 /// T-47: 设标题单点（自动推导与 /rename 共用）：冻结在 ctx.title；
@@ -65,7 +65,7 @@ fn title_clear() needs { std.sys.Stdio } {
 fn set_session_title(title: str, mut ctx: VtContext) needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
     ctx.title = title.clone()
     if ctx.rex_tab { let _ = rex_rename(title) }
-    title_write(title)
+    title_write(title, mut ctx.out)
 }
 
 /// TurnEvent → vt.Ev 镜像（vt 不依赖 cli，方向单向）。
@@ -117,14 +117,15 @@ priv fn margined_rows(text: str, raw: bool, cols: u64, th: vt.Theme, user: u64, 
 
 /// vt.Line 列落到标准流：Warning → stderr，其余 stdout（只追加）。
 /// T-58: 内容统一左 gutter 2 列 + 右留白 2 列（ANSI 感知软件折行）。
-pub fn emit_lines(lines: [vt.Line], th: vt.Theme) needs { std.sys.Stdio, std.os.Libc } fails { std.sys.IoError } {
+/// T-155: 单一输出口 VtOut（ctx.out 注入；live 默认逐字节直写 Stdio）。
+fn emit_lines_to(lines: [vt.Line], th: vt.Theme, mut out: VtOut) needs { std.sys.Stdio, std.os.Libc } fails { std.sys.IoError } {
     let cols = out_cols()
     for l in lines {
         for row in margined_rows(l.text, false, cols, th, l.user, l.table, l.role).view_of() {
             if l.err {
-                std.sys.Stdio.write_err_bytes(std.bytes.of_str(row).view_of())?
+                out.write_err_bytes(std.bytes.of_str(row).view_of())?
             } else {
-                std.sys.Stdio.write_out(std.bytes.of_str(row).view_of())?
+                out.write_str(row)?
             }
         }
     }
@@ -132,13 +133,19 @@ pub fn emit_lines(lines: [vt.Line], th: vt.Theme) needs { std.sys.Stdio, std.os.
 
 /// raw 期输出：OPOST 关，\n 不回车，统一转 \r\n（ cooked 期原样）。
 fn emit_lines_raw(lines: [vt.Line], raw: bool, th: vt.Theme) needs { std.sys.Stdio, std.os.Libc } fails { std.sys.IoError } {
+    let live = VtOut.live()
+    emit_lines_raw_to(lines, raw, th, mut live)?
+}
+
+/// T-155: emit_lines_raw 的 VtOut 面。
+fn emit_lines_raw_to(lines: [vt.Line], raw: bool, th: vt.Theme, mut out: VtOut) needs { std.sys.Stdio, std.os.Libc } fails { std.sys.IoError } {
     let cols = out_cols()
     for l in lines {
         for row in margined_rows(l.text, raw, cols, th, l.user, l.table, l.role).view_of() {
             if l.err {
-                std.sys.Stdio.write_err_bytes(std.bytes.of_str(row).view_of())?
+                out.write_err_bytes(std.bytes.of_str(row).view_of())?
             } else {
-                std.sys.Stdio.write_out(std.bytes.of_str(row).view_of())?
+                out.write_str(row)?
             }
         }
     }
@@ -223,15 +230,23 @@ pub struct VtContext {
     pub user_count: u64 = 0,
     /// T-106: 提交时刷新的终端列数（out_cols()；0 = 未知/非 tty，仅 /resume 重绘用）。
     pub cols: u64 = 0,
+    /// T-155: 会话输出口（默认 live 直写 Stdio；测试置 VtOut.capture() 捕获）。
+    pub out: VtOut = VtOut.live(),
 }
 
 /// cooked 行读交互循环（Stdio 服务面，Capture 可测）：
 /// "> " 提示符 → read_in 攒行 → classify → 提交回调 / q 退出 / EOF 退出。
 /// 行编辑/回显/Ctrl+C(SIGINT)/Ctrl+D(EOF) 全由终端 cooked 模式承担。
 pub fn cooked_loop(on_submit: str -> (), th: vt.Theme) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let live = VtOut.live()
+    cooked_loop_to(on_submit, th, mut live)?
+}
+
+/// T-155: cooked_loop 的 VtOut 面。
+fn cooked_loop_to(on_submit: str -> (), th: vt.Theme, mut out: VtOut) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
     let pending = std.bytes.Bytes.new()
     loop {
-        std.sys.Stdio.write_out(std.bytes.of_str("  ${th.prompt}").view_of())?
+        out.write_str("  ${th.prompt}")?
         loop {
             let line = take_line(mut pending)
             match line {
@@ -1465,27 +1480,27 @@ fn editor_core(dir: str, initial: str, mut ctx: VtContext) -> Vec<str> needs { s
 fn external_edit_step(mut ed: vt.Editor, dir: str, mut ctx: VtContext) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.os.Libc } {
     let live_tty = std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(1)
     if live_tty {
-        std.sys.Stdio.write_out(vt.leave_seq().view_of()) ?? ()
+        ctx.out.write_bytes_ignore(vt.leave_seq().view_of())
         let _ = std.os.term_exit_finish_for(1, 1)
     }
     let lines = editor_core(dir, vt.Editor.text(ed), mut ctx)
     if live_tty {
         let _ = std.os.term_exit_enter_raw(0, 1)
-        std.sys.Stdio.write_out(vt.enter_seq().view_of()) ?? ()
+        ctx.out.write_bytes_ignore(vt.enter_seq().view_of())
     }
-    emit_lines_raw_lines(lines.view_of(), ctx.theme) ?? ()
+    emit_lines_raw_lines(lines.view_of(), ctx.theme, mut ctx.out) ?? ()
     apply_prefill(mut ed, mut ctx)
-    std.sys.Stdio.write_out(redraw_prompt(mut ed, ctx.pending_images.view_of()).view_of()) ?? ()
+    ctx.out.write_bytes_ignore(redraw_prompt(mut ed, ctx.pending_images.view_of()).view_of())
 }
 
 /// external_edit_step 的提示行落屏（raw CRLF）。IoError 上抛由调用方 ?? () 兜住
 /// （编辑器已退出、prefill 已就位，提示失败不影响编辑结果，绝不 fail 会话）。
-fn emit_lines_raw_lines(lines: [str], th: vt.Theme) needs { std.sys.Stdio, std.os.Libc } fails { std.sys.IoError } {
+fn emit_lines_raw_lines(lines: [str], th: vt.Theme, mut out: VtOut) needs { std.sys.Stdio, std.os.Libc } fails { std.sys.IoError } {
     let ls = Vec.new<vt.Line>()
     for l in lines {
         ls.push(vt.Line { text: "${l}\n", err: true })
     }
-    emit_lines_raw(ls.view_of(), true, th)?
+    emit_lines_raw_to(ls.view_of(), true, th, mut out)?
 }
 
 fn editor_readback(raw: str) -> Option<str> {
@@ -1545,7 +1560,7 @@ pub fn submit_slash_or_text(text: str, mut t: Turn, mut messages: Vec<gateway.Ch
             if pick_hit(want, ids.view_of()) is .Some(id) {
                 let out = SlashOutcome.new()
                 resume_into(id, mut t, mut messages, mut ctx, mut out)?
-                emit_lines_raw(out.lines.view_of(), raw, ctx.theme)?
+                emit_lines_raw_to(out.lines.view_of(), raw, ctx.theme, mut ctx.out)?
                 return .Handled
             }
         }
@@ -1582,27 +1597,27 @@ pub fn submit_slash_or_text(text: str, mut t: Turn, mut messages: Vec<gateway.Ch
             let is_editor = classify_action(s) == Action.Editor
             let live_tty = raw && is_editor && std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(1)
             if live_tty {
-                std.sys.Stdio.write_out(vt.leave_seq().view_of())?
+                ctx.out.write_bytes(vt.leave_seq().view_of())?
                 let _ = std.os.term_exit_finish_for(1, 1)
             }
             let outcome = try { dispatch_slash(s, mut t, mut messages, budget, mut ctx)? } catch {
                 e => {
                     if live_tty {
                         let _ = std.os.term_exit_enter_raw(0, 1)
-                        std.sys.Stdio.write_out(vt.enter_seq().view_of()) ?? ()
+                        ctx.out.write_bytes_ignore(vt.enter_seq().view_of())
                     }
                     fail e
                 },
             }
             if live_tty {
                 let _ = std.os.term_exit_enter_raw(0, 1)
-                std.sys.Stdio.write_out(vt.enter_seq().view_of())?
+                ctx.out.write_bytes(vt.enter_seq().view_of())?
             }
             let out = outcome
             if out.clear {
-                std.sys.Stdio.write_out(b"\x1b[2J\x1b[H")?
+                ctx.out.write_bytes(b"\x1b[2J\x1b[H")?
             }
-            emit_lines_raw(out.lines.view_of(), raw, ctx.theme)?
+            emit_lines_raw_to(out.lines.view_of(), raw, ctx.theme, mut ctx.out)?
             if out.quit { return .Quit }
             return .Handled
         },
@@ -1635,7 +1650,7 @@ fn vt_run(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, them
         let code = vt_run_raw(mut t, mut messages, budget, mut ctx)?
         let _ = std.os.term_exit_finish_for(1, 1)
         // T-40: 退出提示要在终端回到 cooked 之后打（raw 下 \n 不回车）
-        emit_lines([vt.Line { text: exit_notice(t.id), err: false }], ctx.theme)?
+        emit_lines_to([vt.Line { text: exit_notice(t.id), err: false }], ctx.theme, mut ctx.out)?
         return code
     }
     return vt_run_cooked(mut t, mut messages, budget, mut ctx)?
@@ -1664,7 +1679,7 @@ fn probe_osc11_theme(mut ctx: VtContext) -> std.bytes.Bytes
     if (std.sys.Env.var("NO_COLOR") ?? "") != "" { return leftover }
     let explicit = std.sys.Env.var("BLOOD_CODE_THEME") ?? ""
     if vt.is_pin_theme(explicit) { return leftover }
-    std.sys.Stdio.write_out(std.bytes.of_str(theme_probe_queries()).view_of()) ?? ()
+    ctx.out.write_str_ignore(theme_probe_queries())
     let acc = std.bytes.Bytes.new()
     let scratch: [u8; 256] = [0; 256]
     let deadline = std.perf.now_ns() + 150_000_000
@@ -1773,11 +1788,11 @@ fn t63_submit(text: str, mut t: Turn, mut messages: Vec<gateway.ChatMessage>, bu
 {
     return try { submit_slash_or_text(text, mut t, mut messages, budget, true, mut ctx)? } catch {
         std.sys.IoError { .. } => {
-            emit_lines_raw([vt.Line { text: "warning: submit failed (io); back to prompt\n", err: true }], true, ctx.theme) ?? ()
+            emit_lines_raw_to([vt.Line { text: "warning: submit failed (io); back to prompt\n", err: true }], true, ctx.theme, mut ctx.out) ?? ()
             .Handled
         },
         std.Malformed { .. } => {
-            emit_lines_raw([vt.Line { text: "warning: submit failed (malformed); back to prompt\n", err: true }], true, ctx.theme) ?? ()
+            emit_lines_raw_to([vt.Line { text: "warning: submit failed (malformed); back to prompt\n", err: true }], true, ctx.theme, mut ctx.out) ?? ()
             .Handled
         },
     }
@@ -1856,7 +1871,7 @@ fn raw_suggest_loop(mut ed: vt.Editor, mut t: Turn, mut messages: Vec<gateway.Ch
                 }
                 if arrived && editor_empty && !expired && got is .Some(sug) {
                     vt.Editor.install_suggestion(mut ed, sug)
-                    std.sys.Stdio.write_out(redraw_prompt(mut ed, ctx.pending_images.view_of()).view_of()) ?? ()
+                    ctx.out.write_bytes_ignore(redraw_prompt(mut ed, ctx.pending_images.view_of()).view_of())
                 }
             }
         }
@@ -1869,7 +1884,7 @@ fn raw_suggest_loop(mut ed: vt.Editor, mut t: Turn, mut messages: Vec<gateway.Ch
         // T-43: Cmd+V（kitty CSI-u super+v，实测编码 \x1b[118;9u）→ 取剪贴板图。
         // 序列本体剥掉不喂编辑器（否则 'v' 会漏进输入行）；其余字节原样。
         if has_super_v(chunk.view_of()) {
-            emit_lines_raw([vt.Line { text: "${attach_clipboard_image(mut t, mut ctx)}\n", err: false }], true, ctx.theme) ?? ()
+            emit_lines_raw_to([vt.Line { text: "${attach_clipboard_image(mut t, mut ctx)}\n", err: false }], true, ctx.theme, mut ctx.out) ?? ()
             let kept = strip_super_v(chunk.view_of())
             chunk.clear()
             chunk.push_bytes(kept.view_of())
@@ -1906,7 +1921,7 @@ fn raw_suggest_loop(mut ed: vt.Editor, mut t: Turn, mut messages: Vec<gateway.Ch
                                 flight_live = false
                             }
                             // T-51: 提交先清整个提示符块（多行时含续行）再打 "you:" 行
-                            std.sys.Stdio.write_out(vt.Editor.submit_clear(mut ed, text).view_of()) ?? ()
+                            ctx.out.write_bytes_ignore(vt.Editor.submit_clear(mut ed, text).view_of())
                             // T-27b: slash 行本地执行（绝不进引擎）；普通文本走原回合路径。
                             match t63_submit(tx, mut t, mut messages, budget, mut ctx) {
                                 .Engine { text: input } => {
@@ -1930,17 +1945,17 @@ fn raw_suggest_loop(mut ed: vt.Editor, mut t: Turn, mut messages: Vec<gateway.Ch
                                             flight_live = true
                                         }
                                     }
-                                    std.sys.Stdio.write_out(redraw_prompt(mut ed, ctx.pending_images.view_of()).view_of()) ?? ()
+                                    ctx.out.write_bytes_ignore(redraw_prompt(mut ed, ctx.pending_images.view_of()).view_of())
                                 },
                                 .Handled => {
                                     // T-52: /editor 编辑结果填回输入栏（可再编辑，Enter 才提交）
                                     apply_prefill(mut ed, mut ctx)
-                                    std.sys.Stdio.write_out(redraw_prompt(mut ed, ctx.pending_images.view_of()).view_of()) ?? ()
+                                    ctx.out.write_bytes_ignore(redraw_prompt(mut ed, ctx.pending_images.view_of()).view_of())
                                 },
                                 .Quit => quitting = true,
                             }
                         },
-                        .Ignore => std.sys.Stdio.write_out(redraw_prompt(mut ed, ctx.pending_images.view_of()).view_of()) ?? (),
+                        .Ignore => ctx.out.write_bytes_ignore(redraw_prompt(mut ed, ctx.pending_images.view_of()).view_of()),
                         .Quit => quitting = true,
                         .Eof => quitting = true,
                     }
@@ -1949,11 +1964,11 @@ fn raw_suggest_loop(mut ed: vt.Editor, mut t: Turn, mut messages: Vec<gateway.Ch
                 .Clear => {
                     complete_idx = 0
                     complete_origin.clear()
-                    std.sys.Stdio.write_out(redraw_prompt(mut ed, ctx.pending_images.view_of()).view_of()) ?? ()
+                    ctx.out.write_bytes_ignore(redraw_prompt(mut ed, ctx.pending_images.view_of()).view_of())
                 },
                 // T-41: Up/Down 历史回填已在 LineState.feed 内改好输入行，这里只重绘
-                .HistPrev => std.sys.Stdio.write_out(redraw_prompt(mut ed, ctx.pending_images.view_of()).view_of()) ?? (),
-                .HistNext => std.sys.Stdio.write_out(redraw_prompt(mut ed, ctx.pending_images.view_of()).view_of()) ?? (),
+                .HistPrev => ctx.out.write_bytes_ignore(redraw_prompt(mut ed, ctx.pending_images.view_of()).view_of()),
+                .HistNext => ctx.out.write_bytes_ignore(redraw_prompt(mut ed, ctx.pending_images.view_of()).view_of()),
                 .Complete => {
                     // T-63: ghost 可见时 Tab 接受建议（填入不提交），优先于 slash 补全
                     let accepted = vt.Editor.accept_suggestion(mut ed)
@@ -1961,7 +1976,7 @@ fn raw_suggest_loop(mut ed: vt.Editor, mut t: Turn, mut messages: Vec<gateway.Ch
                         ed.line.input.set_text(sug)
                         complete_idx = 0
                         complete_origin.clear()
-                        std.sys.Stdio.write_out(redraw_prompt(mut ed, ctx.pending_images.view_of()).view_of()) ?? ()
+                        ctx.out.write_bytes_ignore(redraw_prompt(mut ed, ctx.pending_images.view_of()).view_of())
                         continue
                     }
                     let cur = vt.Editor.text(ed)
@@ -1987,7 +2002,7 @@ fn raw_suggest_loop(mut ed: vt.Editor, mut t: Turn, mut messages: Vec<gateway.Ch
                             }
                         }
                     }
-                    std.sys.Stdio.write_out(redraw_prompt(mut ed, ctx.pending_images.view_of()).view_of()) ?? ()
+                    ctx.out.write_bytes_ignore(redraw_prompt(mut ed, ctx.pending_images.view_of()).view_of())
                 },
                 .ExternalEdit => {
                     // T-150: Ctrl+G 空闲 → 外部编辑器编辑当前草稿（不提交）
@@ -2005,7 +2020,7 @@ fn raw_suggest_loop(mut ed: vt.Editor, mut t: Turn, mut messages: Vec<gateway.Ch
             if vt.classify_line(tail) is .Submit { text } {
                 // T-41: EOF 残行没走 Enter（feed 不入库），提交点补记
                 ed.line.record_history(text)
-                std.sys.Stdio.write_out(vt.Editor.submit_clear(mut ed, text).view_of()) ?? ()
+                ctx.out.write_bytes_ignore(vt.Editor.submit_clear(mut ed, text).view_of())
                 match t63_submit(text, mut t, mut messages, budget, mut ctx) {
                     .Engine { text: input } => { let _ = run_turn_held(mut t, mut messages, budget, input, mut ctx) },
                     .Handled => (),
@@ -2015,7 +2030,7 @@ fn raw_suggest_loop(mut ed: vt.Editor, mut t: Turn, mut messages: Vec<gateway.Ch
             break
         }
         if chunk.len() > 0 || edits.len() > 0 || vt.Editor.wait_ns(ed, 0) != 0 {
-            std.sys.Stdio.write_out(redraw_prompt(mut ed, ctx.pending_images.view_of()).view_of()) ?? ()
+            ctx.out.write_bytes_ignore(redraw_prompt(mut ed, ctx.pending_images.view_of()).view_of())
         }
     }
     // T-63: 退出收尾：ghost 清掉、cancel 在飞请求；scope 退出自动 join
@@ -2041,13 +2056,13 @@ fn vt_run_raw(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, 
     fails { std.sys.IoError, std.Malformed }
 {
     let ed = vt.Editor.new(term_cols(), ctx.theme.clone())
-    std.sys.Stdio.write_out(vt.enter_seq().view_of())?
+    ctx.out.write_bytes(vt.enter_seq().view_of())?
     // T-60: 首绘前 OSC 11 探测（显式/NO_COLOR 跳过）；窗口内键入喂回编辑器
     let probe_keys = probe_osc11_theme(mut ctx)
     ed.theme = ctx.theme.clone()
     // T-79: probe 决定主题后再输出首绘 banner + prefill（raw 期 CRLF）
-    emit_lines_raw(vt.startup_lines(t.id, hist_of(t.history.view_of()).view_of(), ctx.theme, out_cols()), true, ctx.theme)?
-    std.sys.Stdio.write_out(redraw_prompt(mut ed, ctx.pending_images.view_of()).view_of())?
+    emit_lines_raw_to(vt.startup_lines(t.id, hist_of(t.history.view_of()).view_of(), ctx.theme, out_cols()), true, ctx.theme, mut ctx.out)?
+    ctx.out.write_bytes(redraw_prompt(mut ed, ctx.pending_images.view_of()).view_of())?
     if probe_keys.len() > 0 {
         let _ = vt.Editor.feed_bytes(mut ed, probe_keys.view_of(), std.perf.now_ns())
     }
@@ -2059,11 +2074,11 @@ fn vt_run_raw(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, 
     let complete_origin = std.bytes.Bytes.new()
     // T-63: 建议接线在 raw_suggest_loop（线性收尾见其 errdefer）
     let _ = raw_suggest_loop(mut ed, mut t, mut messages, budget, mut ctx, mut chunk, mut quitting, mut complete_idx, mut complete_origin)
-    std.sys.Stdio.write_out(vt.leave_seq().view_of())?
+    ctx.out.write_bytes(vt.leave_seq().view_of())?
     // T-46: 退出清空所有程序记录（leave_seq 之后）
-    status_clear()
+    status_clear(mut ctx.out)
     // T-47: 退出清空终端标题（leave_seq 之后）
-    title_clear()
+    title_clear(mut ctx.out)
     return 0
 }
 
@@ -2074,7 +2089,7 @@ fn vt_run_cooked(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u6
 {
     let pending = std.bytes.Bytes.new()
     // T-79: cooked 不探测，首绘 banner + prefill 用启动选择主题（与旧 vt_session 输出等价）
-    emit_lines(vt.startup_lines(t.id, hist_of(t.history.view_of()).view_of(), ctx.theme, out_cols()), ctx.theme)?
+    emit_lines_to(vt.startup_lines(t.id, hist_of(t.history.view_of()).view_of(), ctx.theme, out_cols()), ctx.theme, mut ctx.out)?
     // T-41: 历史状态挂在 Editor.line（与 raw 同一份 LineState 存储/去重逻辑）。
     // cooked 是终端 canonical 行编辑：Up 先到终端自身行缓冲/历史，进程收不到
     // 按键事件（零 termios 改动契约），故 cooked 只记历史、不做 Up/Down 浏览；
@@ -2083,7 +2098,7 @@ fn vt_run_cooked(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u6
     let quitting = false
     loop {
         if quitting { break }
-        std.sys.Stdio.write_out(std.bytes.of_str("  ${ctx.theme.prompt}${image_placeholder(ctx.pending_images.view_of())}").view_of())?
+        ctx.out.write_str("  ${ctx.theme.prompt}${image_placeholder(ctx.pending_images.view_of())}")?
         loop {
             let line = take_line(mut pending)
             match line {
@@ -2130,11 +2145,11 @@ fn vt_run_cooked(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u6
         }
     }
     // T-46: 退出清空所有程序记录
-    status_clear()
+    status_clear(mut ctx.out)
     // T-47: 退出清空终端标题
-    title_clear()
+    title_clear(mut ctx.out)
     // T-40: cooked 路径退出也打印 resume 提示（vt_run 的 raw 路径另打）
-    emit_lines([vt.Line { text: exit_notice(t.id), err: false }], ctx.theme)?
+    emit_lines_to([vt.Line { text: exit_notice(t.id), err: false }], ctx.theme, mut ctx.out)?
     return 0
 }
 
@@ -2174,17 +2189,23 @@ fn run_turn_raw(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64
 /// Markdown 渲染行落屏：本回合第一条渲染行前加 S_MD（一次性）。
 /// T-125: 答案开始前先补一个空行（Plain，不折行不加竖条）。
 priv fn emit_md_lines(lines: Vec<vt.Line>, raw: bool, mut prefixed: bool, th: vt.Theme) needs { std.sys.Stdio, std.os.Libc } fails { std.sys.IoError } {
+    let live = VtOut.live()
+    emit_md_lines_to(lines, raw, mut prefixed, th, mut live)?
+}
+
+/// T-155: emit_md_lines 的 VtOut 面。
+priv fn emit_md_lines_to(lines: Vec<vt.Line>, raw: bool, mut prefixed: bool, th: vt.Theme, mut out: VtOut) needs { std.sys.Stdio, std.os.Libc } fails { std.sys.IoError } {
     if !prefixed && lines.len() > 0 {
         prefixed = true
-        emit_lines_raw([vt.Line { text: "\n", err: false }], raw, th)?
+        emit_lines_raw_to([vt.Line { text: "\n", err: false }], raw, th, mut out)?
         let first = vt.Line { text: "${th.s_md}${lines[0].text}", err: lines[0].err, table: lines[0].table, role: lines[0].role }
-        emit_lines_raw([first], raw, th)?
+        emit_lines_raw_to([first], raw, th, mut out)?
         if lines.len() > 1 {
-            emit_lines_raw(lines.view_of()[1..lines.len()], raw, th)?
+            emit_lines_raw_to(lines.view_of()[1..lines.len()], raw, th, mut out)?
         }
         return
     }
-    emit_lines_raw(lines.view_of(), raw, th)?
+    emit_lines_raw_to(lines.view_of(), raw, th, mut out)?
 }
 
 /// 一次提交：user 行普通打印进 scrollback → 帧落盘 → 引擎回合（Delta 经
@@ -2210,12 +2231,12 @@ fn vt_turn(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, tex
     let seq = ctx.user_count
     let show = try {
         // T-57: 回合留白——you 行前先出一个空行（每回合，含首回合）
-        emit_lines_raw([vt.Line { text: "\n", err: false }, vt.Line { text: vt.user_line(shown_text, seq, ctx.theme), err: false, user: seq }], raw, ctx.theme)?
+        emit_lines_raw_to([vt.Line { text: "\n", err: false }, vt.Line { text: vt.user_line(shown_text, seq, ctx.theme), err: false, user: seq }], raw, ctx.theme, mut ctx.out)?
         t.log.append_user_images(t.turn, content_text, imgs_rel.view_of())?
         true
     } catch { std.sys.IoError { .. } => false }
     if !show {
-        emit_lines_raw([vt.Line { text: "warning: session log write failed; turn aborted\n", err: true }], raw, ctx.theme) ?? ()
+        emit_lines_raw_to([vt.Line { text: "warning: session log write failed; turn aborted\n", err: true }], raw, ctx.theme, mut ctx.out) ?? ()
         for name in imgs_rel.view_of() {
             ctx.pending_images.push(name.clone())
         }
@@ -2235,7 +2256,7 @@ fn vt_turn(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, tex
         }
     }
     // T-46: 回合开始（user 消息已提交）→ working
-    if vt.Reporter.note_working(mut ctx.status) is .Some(rep) { status_write(rep) }
+    if vt.Reporter.note_working(mut ctx.status) is .Some(rep) { status_write(rep, mut ctx.out) }
     let settings = t.settings.clone()
     // T-22: a per-turn cancel source lets busy Ctrl+C/Ctrl+D abort the model
     // stream mid-flight (fx requestTurnCancel parity), not just defer to turn end.
@@ -2271,7 +2292,7 @@ fn vt_turn(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, tex
         .Some(out) => {
             // T-63: 正常完成（非中断/非失败）才亮建议门槛
             busy.completed = !out.cancelled && !busy.quit_pending
-            emit_lines_raw([vt.Line { text: "\n", err: false }], raw, ctx.theme) ?? ()
+            emit_lines_raw_to([vt.Line { text: "\n", err: false }], raw, ctx.theme, mut ctx.out) ?? ()
             messages.clear()
             for m in out.messages.view_of() {
                 messages.push(gateway.ChatMessage { role: m.role.clone(), content: m.content.clone(), tool_calls_json: m.tool_calls_json.clone(), tool_call_id: m.tool_call_id.clone(), images: m.images.clone() })
@@ -2283,10 +2304,10 @@ fn vt_turn(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, tex
             // T-39: 记住最近一条 assistant 最终回复原文（/copy 用，本进程内存活）
             ctx.last_reply = out.final_text.clone()
             let used = if out.prompt_tokens > 0 { out.prompt_tokens } else { compactor.estimate_tokens(messages.view_of()) }
-            emit_lines_raw([vt.Line { text: "${vt.status_line(used, budget, compactor.compact_trigger(budget), t.settings.context_window, ctx.theme)}\n", err: false }], raw, ctx.theme) ?? ()
+            emit_lines_raw_to([vt.Line { text: "${vt.status_line(used, budget, compactor.compact_trigger(budget), t.settings.context_window, ctx.theme)}\n", err: false }], raw, ctx.theme, mut ctx.out) ?? ()
         },
         .None => {
-            emit_lines_raw([vt.Line { text: "warning: turn failed (gateway or session log); partial frames stay on disk\n", err: true }], raw, ctx.theme) ?? ()
+            emit_lines_raw_to([vt.Line { text: "warning: turn failed (gateway or session log); partial frames stay on disk\n", err: true }], raw, ctx.theme, mut ctx.out) ?? ()
             // 已落盘的指导也是工作消息；不能把最后一条当作失败的原始提问撤销。
             if busy.input.items.is_empty() || (busy.input.applied == 0 && messages.len() > 0 && messages[messages.len() - 1].role == "user") {
                 let _ = messages.try_pop()
@@ -2295,7 +2316,7 @@ fn vt_turn(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, tex
     }
     // T-46: 回合收尾——中断（Ctrl+C/Ctrl+D/ESC）→ idle；成功 → done；失败 → error
     let outcome = if busy.quit_pending { "idle" } else if run is .Some(_) { "done" } else { "error" }
-    if vt.Reporter.note_finished(mut ctx.status, outcome) is .Some(rep) { status_write(rep) }
+    if vt.Reporter.note_finished(mut ctx.status, outcome) is .Some(rep) { status_write(rep, mut ctx.out) }
 }
 
 
@@ -2325,10 +2346,16 @@ fn term_cols() -> u16 needs { std.os.Libc } {
 /// 让消歧截止自然到期，喂尽即退出）；
 /// 0 = 真终端 term_poll+read 阻塞等键（ESC 25ms 消歧截止收窄 poll）。
 priv fn raw_loop(on_submit: str -> (), now_ns: u64, th: vt.Theme) -> u8 needs { std.sys.Stdio, std.os.Libc } fails { std.sys.IoError } {
+    let live = VtOut.live()
+    raw_loop_to(on_submit, now_ns, th, mut live)?
+}
+
+/// T-155: raw_loop 的 VtOut 面。
+priv fn raw_loop_to(on_submit: str -> (), now_ns: u64, th: vt.Theme, mut out: VtOut) -> u8 needs { std.sys.Stdio, std.os.Libc } fails { std.sys.IoError } {
     let ed = vt.Editor.new(term_cols(), th.clone())
-    std.sys.Stdio.write_out(vt.enter_seq().view_of())?
-    let code = raw_edit_loop(mut ed, on_submit, now_ns)?
-    std.sys.Stdio.write_out(vt.leave_seq().view_of())?
+    out.write_bytes(vt.enter_seq().view_of())?
+    let code = raw_edit_loop(mut ed, on_submit, now_ns, mut out)?
+    out.write_bytes(vt.leave_seq().view_of())?
     return code
 }
 
@@ -2338,8 +2365,8 @@ priv fn raw_loop(on_submit: str -> (), now_ns: u64, th: vt.Theme) -> u8 needs { 
 /// 保持两份不合并。共享行为须两处同步（T-51 submit_clear_seq 已一致）；
 /// 差异（有意）：本面无 Turn/home/ctx——不跑 slash 分派、/editor prefill、
 /// 图片占位与回合引擎，提交只回调 on_submit；补全只补命令名。
-priv fn raw_edit_loop(mut ed: vt.Editor, on_submit: str -> (), now_ns: u64) -> u8 needs { std.sys.Stdio, std.os.Libc } fails { std.sys.IoError } {
-    std.sys.Stdio.write_out(redraw_prompt(mut ed, []).view_of())?
+priv fn raw_edit_loop(mut ed: vt.Editor, on_submit: str -> (), now_ns: u64, mut out: VtOut) -> u8 needs { std.sys.Stdio, std.os.Libc } fails { std.sys.IoError } {
+    out.write_bytes(redraw_prompt(mut ed, []).view_of())?
     let injected = now_ns != 0
     let clock = now_ns
     let scratch: [u8; 1024] = [0; 1024]
@@ -2380,7 +2407,7 @@ priv fn raw_edit_loop(mut ed: vt.Editor, on_submit: str -> (), now_ns: u64) -> u
                     match vt.classify_line(text) {
                         .Submit { text: t } => {
                             // T-51: 提交先清整个提示符块（"you:" 行由回合面打印）
-                            std.sys.Stdio.write_out(vt.Editor.submit_clear(mut ed, t).view_of())?
+                            out.write_bytes(vt.Editor.submit_clear(mut ed, t).view_of())?
                             on_submit(t)
                         },
                         .Ignore => (),
@@ -2413,7 +2440,7 @@ priv fn raw_edit_loop(mut ed: vt.Editor, on_submit: str -> (), now_ns: u64) -> u
             if vt.classify_line(tail) is .Submit { text } {
                 // T-41: EOF 残行没走 Enter（feed 不入库），提交点补记
                 ed.line.record_history(text)
-                std.sys.Stdio.write_out(vt.Editor.submit_clear(mut ed, text).view_of())?
+                out.write_bytes(vt.Editor.submit_clear(mut ed, text).view_of())?
                 on_submit(text)
             }
             return 0
@@ -2421,9 +2448,10 @@ priv fn raw_edit_loop(mut ed: vt.Editor, on_submit: str -> (), now_ns: u64) -> u
         // 每次喂入后都重绘本行（含提交后空编辑器 → "\r> "，提示符不断档）；
         // 有字节/有决策/有消歧到期才写，纯空转不刷屏
         if chunk.len() > 0 || edits.len() > 0 || vt.Editor.wait_ns(ed, 0) != 0 {
-            std.sys.Stdio.write_out(redraw_prompt(mut ed, []).view_of())?
+            out.write_bytes(redraw_prompt(mut ed, []).view_of())?
         }
     }
+    return 0
 }
 
 /// 非阻塞读一批；一次 tick 最多取 1024 字节，连续粘贴也要留机会处理输出。

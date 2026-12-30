@@ -1,0 +1,104 @@
+namespace cli
+
+// ---- T-155: VtOut —— vt.blood 唯一允许写终端的口 ----
+// scripts/audit_writes.py 是锁：vt.blood 不再出现 Stdio.write_* 直写点，
+// 新写点必须走 VtOut（或经其它文件既有白名单）。
+//
+// 用法：
+//   let out = VtOut.live()      // 默认：逐字节写 std.sys.Stdio（真终端/管道不变）
+//   let out = VtOut.capture()   // 测试：不碰 Stdio，写进内部 buffer
+//   out.write_bytes(bytes)?     // stdout 字节写（fail IoError，对应旧 `?` 写点）
+//   out.write_str(s)?           // stdout 字符串写（UTF-8 字节，同上）
+//   out.write_err_bytes(bytes)? // stderr 字节写（fail IoError）
+//   out.write_bytes_ignore(b)   // 吞错变体（对应旧 `?? ()` 写点，永不 fail）
+//   out.write_str_ignore(s)
+//   vt_out_capture()                          // 测试构造 capture（priv）
+//   vt_out_stdout_text(o)? / vt_out_stderr_text(o)?   // capture 文本（priv）
+//   vt_out_stdout_bytes(o) / vt_out_stderr_bytes(o)   // capture 字节（priv）
+//
+// live 的 *_ignore 与旧直写 `?? ()` 语义一致：任何 IoError 静默吞掉。
+// capture 永不 fail；tty gating（is_tty）留在 vt.blood 调用侧，行为不变。
+//
+// vt.blood 接线：VtContext.out（默认 VtOut.live()）贯穿会话写点；
+// emit_lines/emit_lines_raw/cooked_loop/raw_loop 保留旧签名（live 直写，
+// busy_view.blood 等外部调用方零改动），对应 *_to 变体接受注入的 VtOut。
+
+/// 输出目的地：live 直写 Stdio；capture 进内部 buffer（测试注入）。
+@derive(Copy)
+enum VtSink {
+    Live,
+    Capture,
+}
+
+pub struct VtOut {
+    sink: VtSink = .Live,
+    out_buf: std.bytes.Bytes = std.bytes.Bytes.new(),
+    err_buf: std.bytes.Bytes = std.bytes.Bytes.new(),
+}
+
+/// 默认实例：逐字节写 std.sys.Stdio（与旧直写完全一致）。
+pub fn VtOut.live() -> VtOut {
+    return VtOut {}
+}
+
+/// stdout 字节写。live 失败 propagate（旧 `?` 写点）；capture 永不 fail。
+pub fn VtOut.write_bytes(mut o: VtOut, bytes: [u8]) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if o.sink is .Capture {
+        o.out_buf.push_bytes(bytes)
+        return
+    }
+    std.sys.Stdio.write_out(bytes)?
+}
+
+/// stdout 字符串写（UTF-8 字节）。
+pub fn VtOut.write_str(mut o: VtOut, s: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    o.write_bytes(std.bytes.of_str(s).view_of())?
+}
+
+/// stderr 字节写。
+pub fn VtOut.write_err_bytes(mut o: VtOut, bytes: [u8]) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if o.sink is .Capture {
+        o.err_buf.push_bytes(bytes)
+        return
+    }
+    std.sys.Stdio.write_err_bytes(bytes)?
+}
+
+/// 吞错 stdout 字节写（旧 `?? ()` 写点语义）。
+pub fn VtOut.write_bytes_ignore(mut o: VtOut, bytes: [u8]) needs { std.sys.Stdio } {
+    o.write_bytes(bytes) ?? ()
+}
+
+/// 吞错 stdout 字符串写（旧 `?? ()` 写点语义）。
+pub fn VtOut.write_str_ignore(mut o: VtOut, s: str) needs { std.sys.Stdio } {
+    o.write_str(s) ?? ()
+}
+
+
+// ---- 测试专用面（priv 自由函数；同命名空间 *_tests 可调，不导出）----
+// 点分方法无法 priv（Blood 只解析 pub 方法），故测试走这些包装。
+
+/// 测试：构造捕获实例（不碰 Stdio）。
+priv fn vt_out_capture() -> VtOut {
+    return VtOut { sink: .Capture }
+}
+
+/// 测试：capture 的 stdout 原始字节。
+priv fn vt_out_stdout_bytes(o: view VtOut) -> Vec<u8> {
+    return o.out_buf.view_of().to_vec()
+}
+
+/// 测试：capture 的 stderr 原始字节。
+priv fn vt_out_stderr_bytes(o: view VtOut) -> Vec<u8> {
+    return o.err_buf.view_of().to_vec()
+}
+
+/// 测试：capture 的 stdout UTF-8 文本。
+priv fn vt_out_stdout_text(o: view VtOut) -> str fails { std.Malformed } {
+    return o.out_buf.to_str()?
+}
+
+/// 测试：capture 的 stderr UTF-8 文本。
+priv fn vt_out_stderr_text(o: view VtOut) -> str fails { std.Malformed } {
+    return o.err_buf.to_str()?
+}
