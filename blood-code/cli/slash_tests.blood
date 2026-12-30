@@ -78,7 +78,7 @@ test "slash classify_action help returns the help lines" {
         return
     }
     let want = cli.help_lines()
-    assert want.len() == 17
+    assert want.len() == 16
     assert lines.len() == want.len()
     for i in 0..lines.len() {
         assert lines[i] == want[i]
@@ -119,15 +119,14 @@ test "slash classify_action unknown command yields one guidance line" {
 
 test "slash help_lines lists fx commands in fx order with padded columns" {
     let lines = cli.help_lines()
-    let cmds = ["/help", "/clear", "/new", "/reset", "/resume [number|id]", "/status", "/context", "/expand <block id|keyword>", "/effort [level]", "/skills", "/copy", "/paste", "/image <path>", "/compact", "/rename <title>", "/editor", "/quit"]
+    let cmds = ["/help", "/clear", "/new", "/reset", "/resume [number|id]", "/status", "/expand <block id|keyword>", "/effort [level]", "/skills", "/copy", "/paste", "/image <path>", "/compact", "/rename <title>", "/editor", "/quit"]
     let descs = [
         "show available slash commands",
         "start a fresh conversation while keeping managed processes",
         "start a fresh session",
         "reset the current session context",
         "resume a saved session",
-        "show runtime configuration and the session ID",
-        "show context usage or inspect summary sources with --source [keyword]",
+        "show runtime configuration, session ID and context usage or inspect summary sources with --source [keyword]",
         "expand original frames from a summary block or keyword",
         "choose the reasoning effort for the current model",
         "list available skills",
@@ -148,6 +147,35 @@ test "slash help_lines lists fx commands in fx order with padded columns" {
         assert line.len() == desc_at + descs[i].len()
         assert line[desc_at..].clone() == descs[i]
     }
+}
+
+test "t123 slash: /context is a hidden alias (absent from help and completion, still classified)" {
+    let help = cli.help_lines()
+    assert help.len() == 16
+    let has_context = false
+    let status_has_context = false
+    for line in help.view_of() {
+        if line.starts_with("/context") { has_context = true }
+        if line.starts_with("/status") && line.contains("context usage") && line.contains("--source [keyword]") {
+            status_has_context = true
+        }
+    }
+    assert !has_context
+    assert status_has_context
+    let has_cmd = false
+    for (cmd, _) in cli.completable_commands().view_of() {
+        if cmd == "context" { has_cmd = true }
+    }
+    assert !has_cmd
+    assert cli.complete_count("/con") == 0
+    assert cli.complete_count("/st") == 1
+    assert cli.complete_command("/st", 0) == "/status"
+    let action = cli.classify_action(cli.Slash { name: "context", payload: "--source x" })
+    let .Output { lines } = action else {
+        assert false
+        return
+    }
+    assert lines.len() == 0
 }
 
 test "slash resolve_effort validates levels against the mapping" {
@@ -192,9 +220,9 @@ test "slash complete_command completes a unique prefix with trailing space for a
 test "slash complete_command cycles matches and reports count" {
     // 空命令名（裸 "/"）不处于补全区
     assert cli.complete_count("/") == 0
-    // "/c" 命中 clear/compact/context/copy 四个，index 轮换
+    // "/c" 命中 clear/compact/copy 三个（/context 是隐藏别名），index 轮换
     let n = cli.complete_count("/c")
-    assert n == 4
+    assert n == 3
     let seen = Vec.new<str>()
     for i in 0..n {
         let c = cli.complete_command("/c", i)
@@ -203,7 +231,6 @@ test "slash complete_command cycles matches and reports count" {
     }
     assert seen.contains("/clear")
     assert seen.contains("/compact")
-    assert seen.contains("/context")
     assert seen.contains("/copy")
     // 轮换一圈回到起点
     assert cli.complete_command("/c", 0) == seen[0]
@@ -220,7 +247,7 @@ test "slash complete_command cycles matches and reports count" {
     assert seen_e.contains("/editor")
     assert seen_e.contains("/exit")
     assert seen_e.contains("/expand ")
-    assert seen.len() == 4
+    assert seen.len() == 3
 }
 
 test "slash complete_command leaves non-commands and no-match untouched" {
@@ -490,7 +517,7 @@ test "slash t52: editor is completable without trailing space" {
     assert cli.complete_command("/ed", 0) == "/editor"
 }
 
-test "slash t87: expand classifies to Output, appears after context, completes with args" {
+test "slash t87: expand classifies to Output, appears after status, completes with args" {
     let action = cli.classify_action(cli.Slash { name: "expand", payload: "b1" })
     let .Output { lines } = action else {
         assert false
@@ -498,13 +525,13 @@ test "slash t87: expand classifies to Output, appears after context, completes w
     }
     assert lines.len() == 0
     let help = cli.help_lines()
-    assert help.len() == 17
-    let context_at = 999u64
+    assert help.len() == 16
+    let status_at = 999u64
     for i in 0..help.len() {
-        if help[i].starts_with("/context") { context_at = i }
+        if help[i].starts_with("/status") { status_at = i }
     }
-    assert context_at == 6u64
-    assert help[context_at + 1].starts_with("/expand <block id|keyword>")
+    assert status_at == 5u64
+    assert help[status_at + 1].starts_with("/expand <block id|keyword>")
     let found = false
     for (cmd, has_args) in cli.completable_commands().view_of() {
         if cmd == "expand" {
