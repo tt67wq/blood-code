@@ -51,7 +51,7 @@ blood-code/            # 仓库根：PLAN.md fixtures/ Makefile bin/(gitignore)
 
 ## 7. 里程碑台账
 
-M0–M5 + T-16..T-135 全部完成（详情见 git log 与 .agents/tasks/）；当前 795 测试绿，blood 0.0.26。
+M0–M5 + T-16..T-136 全部完成（详情见 git log 与 .agents/tasks/）；当前 795 测试绿，blood 0.0.26。
 已完成项见 §8 留档。
 
 ### 未完成
@@ -67,7 +67,6 @@ M0–M5 + T-16..T-135 全部完成（详情见 git log 与 .agents/tasks/）；�
 - [ ] #38 `--continue` 继续当前目录最近有效会话（M/中，依赖 #24/#35）
 - [ ] #11 摘要材料保留 tool_call_id 与任务进展（S/低）
 - [ ] #49 `--stdin` 管道作为单轮消息（S/低）
-- [ ] 视觉：user 行 rail `▌` 与 ` you #N ` 徽标之间加一个空格（`vt/main.blood` `user_line`：`▌${reset} ${chip}` → `▌${reset}  ${chip}`；`wrap_user` 与 `vt/main_tests`、`cli/vt_tests` 精确断言同步）（S/低）
 
 **中价值（质量基建）**
 - [ ] `make probe` 复测盘脚本化：固定任务+图 → 轮数 / tools.call / 耗时 / 压缩次数，存 `.agents/probes/`（S/低）
@@ -108,6 +107,7 @@ M0–M5 + T-16..T-135 全部完成（详情见 git log 与 .agents/tasks/）；�
 
 ### 已完成（留档）
 
+- T-136 `df23d90`（795）：user 行 rail 与 ` you #N ` 徽标间改两空格（`user_line`）；`vt/fuzz_tests.blood` t131 checker 对极窄列（usable<11 徽标折行）改字符守恒 + 宽度上界，cols=0 仍逐字节。
 - T-134 `dbbcf84`（795）：compactor 纯函数性质测试（`compactor/fuzz_tests.blood` 7 条 tape 测试，tests-only）：触发点/估算/plan 不变量/锚点 prompt 剥离后逐字节等价。
 - T-135 `5e34d41`（788）：SSE 分片 + tool_call JSON fuzz（`gateway/fuzz_tests.blood` + `cli/fuzz_tests.blood` 6 条 tape 测试，tests-only）：三面分片等价、随机 chunk JSON、arguments 分片重组、`script_of` 随机 JSON、`tool_calls_array` 往返。
 - T-133 `9b49976`（782）：Lua 沙箱 fuzz（`lua/fuzz_tests.blood` 10 条 tape 测试，tests-only）：随机脚本字节、text 1MiB 多字节边界、tools.call 桥垃圾/超大回复、watch 中断。
