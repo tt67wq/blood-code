@@ -51,17 +51,15 @@ blood-code/            # 仓库根：PLAN.md fixtures/ Makefile bin/(gitignore)
 
 ## 7. 里程碑台账
 
-M0–M5 + T-16..T-132 全部完成（详情见 git log 与 .agents/tasks/）；当前 762 测试绿，blood 0.0.26。
+M0–M5 + T-16..T-132 全部完成（详情见 git log 与 .agents/tasks/）；当前 772 测试绿，blood 0.0.26。
 已完成项见 §8 留档。
 
 ### 未完成
 
 **高价值（质量与 fuzz）**
 - [ ] 静默失败审计：全仓 ~60 处 `?? ""` + ~20 处 `catch { _ =>` 逐处标注「为什么安全」或改显式错误（T-130 就是 `?? ""` 吞掉整段输出）（M/低）
-- [ ] 渲染层 fuzz（`vt` wrap / markdown / `clip_vis`）：随机 Unicode（CJK/emoji ZWJ/combining/控制字符/ANSI/超长行/非法 UTF-8）→ 不变量：输出合法 UTF-8、每行显示宽 ≤ cols、无未闭合 ESC、wrap 幂等（M/M）
 - [ ] Lua 沙箱 fuzz：随机脚本 / 字节串 / `string.sub` 切字节 / 超大输出 / 死循环 → RunResult 总返回、`text_output` 合法 UTF-8 且 ≤ 上限、死循环 `interrupted`（M/M）
 - [ ] SSE 分片 + tool_call JSON fuzz：随机分块边界 == 整块解析；`script_of` 随机 JSON → `BadScript` 或正确 script（S/M）
-- [ ] `LineState` 编辑器状态机测试（`verify.Model`）：随机按键 / ESC / resize → 光标 0..char_len、buffer 合法 UTF-8、undo/redo 往返、不 panic（M/M）
 - [ ] compactor fold 性质测试：随机消息序列 → `covers_through_seq` 单调、块 ≤ 16KiB、空 anchor 字节等价（S/M）
 
 **中价值（产品）**
@@ -102,7 +100,7 @@ M0–M5 + T-16..T-132 全部完成（详情见 git log 与 .agents/tasks/）；�
 
 ### PR 台账（tt67wq/blood-code，2026-12-30）
 
-- 已合入 main（`672`→`762` 测试绿）：T-123→T-130 见下留档；PR #17/#22/#29/#28/#48/#4/#5/#2 等单未关；未 push。
+- 已合入 main（`672`→`772` 测试绿）：T-123→T-130 见下留档；PR #17/#22/#29/#28/#48/#4/#5/#2 等单未关；未 push。
 - 已闭（已被 main 取代）：#54（重复 B/T-81）、#52（重复 theme）、#20（重复窄表格）；#54 的 hardlink 防 TOCTOU / compactor 工具 ID 校验留作可选加固。
 - 2026-12-29 巡检（T-89，表 `.agents/tasks/T-89/triage.md`）：关闭已在 main 的 8 个；高/中价值 23 + 存疑 2 录入「未完成」；低价值 9 个不入 PLAN。
 
@@ -112,6 +110,7 @@ M0–M5 + T-16..T-132 全部完成（详情见 git log 与 .agents/tasks/）；�
 
 ### 已完成（留档）
 
+- T-131 `1f81ac7`（772）：vt 渲染 fuzz + LineState 性质测试（`vt/fuzz_tests.blood` 10 条 tape 测试）；**修真 bug**：ESC 后接非 ASCII 时 `i+2` 切片落进 UTF-8 中间 → 只吞 ESC（`wrap_with_pad`/`clip_vis`/`wrap_user`/`vis_width`/`wrap_vis` 五处）。
 - T-132 `719d0f3`（762）：session v2 JSONL fuzz —— `session/fuzz_tests.blood` 8 条 tape 性质测试（tests-only）：seal/crc 往返、随机字节/翻 bit/逐字节截断/重排混垃圾、写读字节幂等（MemFs+Fixed 钟）、blocks 折叠 ≤4 覆盖连续 id 唯一。
 - T-130 `3b8dfcc`（754）：`lua/host.blood` `stack_str` 非法 UTF-8 改 `std.text.from_utf8_lossy`（U+FFFD），不再静默吞 `text()` 输出（T-129 复测挖出）。
 - T-128 `6150bbd`（751）：user content 尾附 `[attached images: <abs…>]`（wire = 落盘帧；屏幕行与自动标题仍原文）。
