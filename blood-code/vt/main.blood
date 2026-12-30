@@ -1070,9 +1070,15 @@ fn wrap_with_pad(line: str, cols: u64, th: Theme, table: bool, pad: str, blank: 
                 i = end
                 continue
             }
-            // 其他 ESC 序列（双字节）零宽保留
-            cur.push(body[i..i + 2])
-            i += 2
+            // 其他 ESC 序列（双字节）零宽保留；ESC 后接非 ASCII 时只吞 ESC，
+            // 后续多字节字符按普通字符处理（i+2 会落在 UTF-8 字符中间）
+            if body.byte(i + 1) < 128 {
+                cur.push(body[i..i + 2])
+                i += 2
+                continue
+            }
+            cur.push(body[i..i + 1])
+            i += 1
             continue
         }
         // 普通字符：按显示宽决定是否先折行
@@ -1148,9 +1154,14 @@ fn clip_vis(s: str, max_cols: u64) -> str {
                 i = end
                 continue
             }
-            // 其他 ESC 双字节序列零宽保留
-            out.push(s[i..i + 2])
-            i += 2
+            // 其他 ESC 双字节序列零宽保留；ESC 后接非 ASCII 时只吞 ESC
+            if s.byte(i + 1) < 128 {
+                out.push(s[i..i + 2])
+                i += 2
+                continue
+            }
+            out.push(s[i..i + 1])
+            i += 1
             continue
         }
         let d = std.text.decode_char(s, i)
@@ -1265,8 +1276,13 @@ pub fn wrap_user(line: str, n: u64, cols: u64, th: Theme) -> Vec<str> {
                 i = end
                 continue
             }
-            cur.push(body[i..i + 2])
-            i += 2
+            if body.byte(i + 1) < 128 {
+                cur.push(body[i..i + 2])
+                i += 2
+                continue
+            }
+            cur.push(body[i..i + 1])
+            i += 1
             continue
         }
         let d = std.text.decode_char(body, i)

@@ -434,7 +434,9 @@ pub fn vis_width(s: str) -> u64 {
                 i = j
                 continue
             }
-            i += 2
+            if s.byte(i + 1) < 128 { i += 2
+                continue }
+            i += 1
             continue
         }
         let d = std.text.decode_char(s, i)
@@ -487,8 +489,13 @@ fn wrap_vis(s: str, limit: u64, th: Theme) -> Vec<str> {
                 i = j
                 continue
             }
-            cur.push(s[i..i + 2])
-            i += 2
+            if s.byte(i + 1) < 128 {
+                cur.push(s[i..i + 2])
+                i += 2
+                continue
+            }
+            cur.push(s[i..i + 1])
+            i += 1
             continue
         }
         let d = std.text.decode_char(s, i)

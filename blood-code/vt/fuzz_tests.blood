@@ -1,0 +1,746 @@
+namespace vt
+
+// T-131: vt 渲染层 fuzz + LineState 状态机性质测试。
+// 测试名一律带 t131 前缀；随机输入/动作全部经 std.Tape 抽取（--seeds 0:32 可复现）。
+// 不变量口径（以 vt/main.blood、vt/markdown.blood 源码语义为准）：
+// - UTF-8 合法：std.text.from_utf8 往返一致；
+// - 行宽：wrap 行可见标量宽之和 <= GUTTER + usable_cols(cols)（cols>0；cols=0 不折）；
+//   表格行 <= usable_cols(cols)；clip_vis <= max_cols；
+// - 可见字符不丢：去 ANSI 与 gutter/rail/徽标后逐行拼接 == 原文去 ANSI 去换行；
+// - 不 panic：任意输入只 assert 不炸。
+
+fn t131_valid_utf8(s: str) -> bool {
+    let rt = try { std.text.from_utf8(std.bytes.of_str(s))? } catch { std.Malformed { .. } => return false }
+    return rt == s
+}
+
+// 测试侧独立的 ANSI 剥离：CSI/OSC 与 ESC+ASCII 双字节零宽；ESC 后接非 ASCII 时
+// 只吃掉 ESC（控制字符零宽），后续 UTF-8 字符按普通字符保留（避免语义写死成 bug）。
+fn t131_strip_ansi(s: str) -> str {
+    let out = ""
+    let n = s.len()
+    let i: u64 = 0
+    while i < n {
+        let b = s.byte(i)
+        if b == 27 {
+            if i + 1 < n {
+                let nx = s.byte(i + 1)
+                if nx == 91 {
+                    let j = i + 2
+                    while j < n && (s.byte(j) < 0x40 || s.byte(j) > 0x7e) { j += 1 }
+                    i = if j < n { j + 1 } else { n }
+                    continue
+                }
+                if nx == 93 {
+                    let j = i + 2
+                    while j < n {
+                        if s.byte(j) == 7 { j += 1
+                            break }
+                        if s.byte(j) == 27 && j + 1 < n && s.byte(j + 1) == 92 { j += 2
+                            break }
+                        j += 1
+                    }
+                    i = j
+                    continue
+                }
+                if nx < 128 && nx != 27 { i += 2
+                    continue }
+                // ESC 后接非 ASCII（或另一个 ESC）：ESC 自身零宽，后续字符照常解析
+                i += 1
+                continue
+            }
+            i += 1
+            continue
+        }
+        let d = std.text.decode_char(s, i)
+        out.push(s[i..i + d.len])
+        i += d.len
+    }
+    return out
+}
+
+// 可见标量宽之和（CJK 2、组合/控制/ZWJ 0；与 wrap 内核逐标量累计口径一致）。
+fn t131_width(s: str) -> u64 {
+    let vis = t131_strip_ansi(s)
+    let w: u64 = 0
+    for c in vis.chars() {
+        w += std.text.char_width(std.text.Char(c))
+    }
+    return w
+}
+
+// Blood 的 str 恒为合法 UTF-8：非法字节先经 from_utf8_lossy 变成 U+FFFD 再进渲染层。
+fn t131_bad_utf8_piece(mut t: std.Tape) -> str {
+    let raw = std.bytes.Bytes.new()
+    let k = t.pick(7)
+    if k == 0 {
+        raw.push_byte(0xffu8)
+    } else if k == 1 {
+        raw.push_byte(0x80u8)
+        raw.push_byte(0x80u8)
+        raw.push_byte(0x80u8)
+    } else if k == 2 {
+        raw.push_byte(0xe6u8)
+        raw.push_byte(0xb1u8)
+    } else if k == 3 {
+        raw.push_byte(0xc3u8)
+    } else if k == 4 {
+        raw.push_byte(0xedu8)
+        raw.push_byte(0xa0u8)
+        raw.push_byte(0x80u8)
+    } else if k == 5 {
+        raw.push_byte(0xf0u8)
+        raw.push_byte(0x9fu8)
+        raw.push_byte(0x98u8)
+    } else {
+        raw.push_byte(0xc0u8)
+        raw.push_byte(0xafu8)
+    }
+    return std.text.from_utf8_lossy(raw.view_of())
+}
+
+// 覆盖：CJK、emoji（ZWJ/肤色/国旗）、combining 重音、控制字符、ANSI SGR/CSI/OSC、
+// 纯空格、混合与非法 UTF-8 字节（lossy 成 U+FFFD 后的 str）。
+fn t131_core_piece(mut t: std.Tape) -> str {
+    let k = t.pick(27)
+    if k == 26 { return t131_bad_utf8_piece(mut t) }
+    let v = match k {
+        0 => "a",
+        1 => "hello",
+        2 => "汉",
+        3 => "你好世界",
+        4 => "あいう",
+        5 => "한글",
+        6 => "👨‍👩‍👧‍👦",
+        7 => "👍🏽",
+        8 => "🇨🇳",
+        9 => "e\u{301}",
+        10 => "n\u{303}\u{327}",
+        11 => "\t",
+        12 => "\r",
+        13 => "\u{1b}汉",
+        14 => "\u{1b}[1m",
+        15 => "\u{1b}[0m",
+        16 => "\u{1b}[38;5;196m",
+        17 => "\u{1b}[4;38;5;75m",
+        18 => " ",
+        19 => "   ",
+        20 => "mixed 汉👨‍👩‍👧‍👦e\u{301}\t",
+        21 => "\u{1b}]8;;http://x/y\u{1b}\\",
+        22 => "\u{1b}]8;;\u{1b}\\",
+        23 => "\u{1b}]0;title\u{7}",
+        24 => "\u{1b}[?25l",
+        25 => "\u{1b}👍",
+        _ => "x",
+    }
+    return v
+}
+
+fn t131_gen_text(mut t: std.Tape, max_tokens: u64) -> str {
+    let out = ""
+    let n = t.pick(max_tokens + 1)
+    let i: u64 = 0
+    while i < n {
+        out.push(t131_core_piece(mut t))
+        i += 1
+    }
+    return out
+}
+
+fn t131_gen_multiline_text(mut t: std.Tape, max_tokens: u64) -> str {
+    let out = ""
+    let n = t.pick(max_tokens + 1)
+    let i: u64 = 0
+    while i < n {
+        if t.pick(5) == 0 {
+            out.push("\n")
+        } else {
+            out.push(t131_core_piece(mut t))
+        }
+        i += 1
+    }
+    return out
+}
+
+fn t131_gen_cols(mut t: std.Tape) -> u64 {
+    let k = t.pick(12)
+    if k == 0 { return 0 }
+    if k == 1 { return 1 }
+    if k == 2 { return 5 }
+    if k == 3 { return 10 }
+    if k == 4 { return 14 }
+    if k == 5 { return 15 }
+    if k == 6 { return 16 }
+    if k == 7 { return 20 }
+    if k == 8 { return 40 }
+    if k == 9 { return 80 }
+    return 20 + t.pick(60)
+}
+
+fn t131_pick_theme(mut t: std.Tape) -> Theme {
+    let k = t.pick(3)
+    if k == 0 { return Theme.dark() }
+    if k == 1 { return Theme.light() }
+    return Theme.plain()
+}
+
+fn t131_long_text(mut t: std.Tape, cols: u64) -> str {
+    let k = t.pick(6)
+    let base = if k == 0 { "x" }
+        else if k == 1 { "汉" }
+        else if k == 2 { "👨‍👩‍👧‍👦" }
+        else if k == 3 { "e\u{301}" }
+        else if k == 4 { "\u{1b}[1m汉" }
+        else { "ab 汉" }
+    let bw = t131_width(base)
+    let unit = if bw == 0 { 1 } else { bw }
+    let span = if cols == 0 { 32 } else { cols * 3 + 4 }
+    let reps = span / unit + 1
+    return std.text.repeat(base, reps)
+}
+
+fn t131_gen_wrap_line(mut t: std.Tape, cols: u64) -> str {
+    let shape = t.pick(8)
+    let body = if shape == 0 { "" }
+        else if shape == 1 { "   " }
+        else if shape == 2 { t131_long_text(mut t, cols) }
+        else if shape == 3 { t131_gen_multiline_text(mut t, 10) }
+        else { t131_gen_text(mut t, 10) }
+    if t.pick(7) == 0 { return body }
+    return "${body}\n"
+}
+
+fn t131_visible_no_nl(s: str) -> str {
+    // 与 wrap 内核一致：先按 \n 切逻辑行，再对每段独立剥 ANSI（CSI/OSC 不跨逻辑行）
+    let out = ""
+    let parts = s.split("\n")
+    for part in parts.view_of() {
+        out.push(t131_strip_ansi(part))
+    }
+    return out
+}
+
+fn t131_check_wrapped(rows: [str], line: str, cols: u64, pad: str, blank: str) {
+    assert rows.len() >= 1
+    let bounds = GUTTER + usable_cols(cols)
+    let chunks = ""
+    for r in rows {
+        assert t131_valid_utf8(r)
+        assert r.ends_with("\n")
+        let content = r[0..r.len() - 1]
+        if cols > 0 { assert t131_width(content) <= bounds }
+        let body = t131_strip_ansi(content)
+        if body.is_empty() {
+            // Plain 空行只出换行
+        } else if !blank.is_empty() && body == blank {
+            // Assistant/Thinking 空行只出裸竖条
+        } else {
+            assert body.starts_with(pad)
+            chunks.push(body[pad.len()..body.len()])
+        }
+    }
+    assert chunks == t131_visible_no_nl(line)
+}
+
+fn t131_check_user_rows(rows: [str], text: str, n: u64, cols: u64) {
+    assert rows.len() >= 1
+    let bounds = GUTTER + usable_cols(cols)
+    let prefix = "▌  you #${n} "
+    let chunks = ""
+    let first = true
+    for r in rows {
+        assert t131_valid_utf8(r)
+        assert r.ends_with("\n")
+        let content = r[0..r.len() - 1]
+        if cols > 0 { assert t131_width(content) <= bounds }
+        let body = t131_strip_ansi(content)
+        if first {
+            assert body.starts_with(prefix)
+            chunks.push(body[prefix.len()..body.len()])
+            first = false
+        } else if body.is_empty() {
+            // 空续行不带 rail（wrap_margined 空行语义）
+        } else {
+            assert body.starts_with("▌ ")
+            chunks.push(body["▌ ".len()..body.len()])
+        }
+    }
+    assert chunks == t131_visible_no_nl(text)
+}
+
+fn t131_check_clip(s: str, max_cols: u64) {
+    let out = clip_vis(s, max_cols)
+    assert t131_valid_utf8(out)
+    if max_cols == 0 {
+        assert out == ""
+        return
+    }
+    if t131_width(s) <= max_cols {
+        assert out == s
+        assert t131_width(out) <= max_cols
+        return
+    }
+    assert t131_width(out) <= max_cols
+    let out_vis = t131_strip_ansi(out)
+    assert out_vis.ends_with("…")
+    let cut = out_vis.len() - "…".len()
+    let prefix = out_vis[0..cut]
+    assert t131_strip_ansi(s).starts_with(prefix)
+}
+
+fn t131_md_doc_piece(mut t: std.Tape) -> str {
+    let k = t.pick(10)
+    if k == 0 { return "# ${t131_gen_text(mut t, 2)}" }
+    if k == 1 { return "- ${t131_gen_text(mut t, 2)}" }
+    if k == 2 { return "> ${t131_gen_text(mut t, 2)}" }
+    if k == 3 { return "**${t131_gen_text(mut t, 2)}**" }
+    if k == 4 { return "`${t131_gen_text(mut t, 1)}`" }
+    if k == 5 { return "[text](http://x/${t131_gen_text(mut t, 1)})" }
+    if k == 6 { return "1. ${t131_gen_text(mut t, 2)}" }
+    if k == 7 { return "---" }
+    return t131_gen_text(mut t, 4)
+}
+
+fn t131_gen_md_doc(mut t: std.Tape) -> str {
+    let doc = ""
+    let blocks = 1 + t.pick(3)
+    let bi: u64 = 0
+    while bi < blocks {
+        let kind = t.pick(5)
+        if kind <= 1 {
+            doc.push(t131_md_doc_piece(mut t))
+            doc.push("\n")
+        } else if kind == 2 {
+            let c1 = t131_gen_text(mut t, 2)
+            let c2 = t131_gen_text(mut t, 2)
+            doc.push("| ${c1} | ${c2} |\n")
+            doc.push("| --- | --- |\n")
+            let rows = 1 + t.pick(2)
+            let ri: u64 = 0
+            while ri < rows {
+                let d1 = t131_gen_text(mut t, 2)
+                let d2 = t131_gen_text(mut t, 2)
+                doc.push("| ${d1} | ${d2} |\n")
+                ri += 1
+            }
+        } else if kind == 3 {
+            let info = t131_gen_text(mut t, 1)
+            doc.push("```${info}\n")
+            let rows = 1 + t.pick(2)
+            let ri: u64 = 0
+            while ri < rows {
+                doc.push(t131_gen_text(mut t, 3))
+                doc.push("\n")
+                ri += 1
+            }
+            doc.push("```\n")
+        } else {
+            doc.push("| ${t131_gen_text(mut t, 3)} |\n")
+            doc.push("${t131_gen_text(mut t, 3)}\n")
+        }
+        bi += 1
+    }
+    return doc
+}
+
+fn t131_check_md_line(l: Line, cols: u64) {
+    assert t131_valid_utf8(l.text)
+    assert l.text.ends_with("\n")
+    assert l.role == .Assistant
+    if l.table && cols > 0 {
+        let segs = l.text.split("\n")
+        let bound = usable_cols(cols)
+        for seg in segs.view_of() {
+            if !seg.is_empty() { assert t131_width(seg) <= bound }
+        }
+    }
+}
+
+fn t131_md_run(doc: str, cols: u64, mut t: std.Tape) -> str {
+    let md = MarkdownStream.new_with_cols(move Theme.dark(), cols)
+    let out = Vec.new<str>()
+    let n = doc.len()
+    let at: u64 = 0
+    while at < n {
+        let want = 1 + t.pick(3)
+        let end = at
+        let k: u64 = 0
+        while k < want && end < n {
+            let d = std.text.decode_char(doc, end)
+            end += d.len
+            k += 1
+        }
+        let chunk = doc[at..end].clone()
+        let lines = md.feed(chunk)
+        for l in lines.view_of() {
+            t131_check_md_line(l, cols)
+            out.push(l.text.clone())
+        }
+        at = end
+    }
+    let tail = md.flush()
+    for l in tail.view_of() {
+        t131_check_md_line(l, cols)
+        out.push(l.text.clone())
+    }
+    assert md.flush().len() == 0
+    return std.text.join(out, "")
+}
+
+fn t131_plain_piece(mut t: std.Tape) -> str {
+    let k = t.pick(16)
+    if k == 15 { return t131_bad_utf8_piece(mut t) }
+    let v = match k {
+        0 => "a",
+        1 => "hello world",
+        2 => "汉",
+        3 => "你好",
+        4 => "👨‍👩‍👧‍👦",
+        5 => "👍🏽",
+        6 => "🇨🇳",
+        7 => "e\u{301}",
+        8 => "\t",
+        9 => "\r",
+        10 => "\u{1b}[1m",
+        11 => "\u{1b}[0m",
+        12 => "\u{1b}汉",
+        13 => "\u{1b}]8;;http://x\u{1b}\\",
+        14 => " ",
+        _ => "A",
+    }
+    return v
+}
+
+fn t131_key(mut s: LineState, code: u32, mods: u8, kind: u8) -> Edit {
+    return LineState.feed(mut s, terminal.Event.Key { code: code, mods: mods, kind: kind }, false)
+}
+
+fn t131_check_state(s: LineState) {
+    let txt = s.input.text()
+    assert t131_valid_utf8(txt)
+    let c = s.input.caret()
+    assert c <= txt.len()
+    assert std.text.is_char_boundary(txt, c)
+    assert s.input.line_count() >= 1
+}
+
+fn t131_random_action(mut s: LineState, mut t: std.Tape) {
+    let a = t.pick(12)
+    if a <= 3 {
+        let k = t.pick(12)
+        let code: u32 = if k == 0 { 97 }
+            else if k == 1 { 90 }
+            else if k == 2 { 32 }
+            else if k == 3 { 0x6c49 }
+            else if k == 4 { 0x3042 }
+            else if k == 5 { 0xd55c }
+            else if k == 6 { 0x1f44d }
+            else if k == 7 { 0x1f469 }
+            else if k == 8 { 0x301 }
+            else if k == 9 { 48 }
+            else if k == 10 { 122 }
+            else { 0x1f1e8 }
+        let _ = t131_key(mut s, code, 0, terminal.KEY_PRESS)
+    } else if a == 4 {
+        let _ = t131_key(mut s, terminal.KEY_BACKSPACE, 0, terminal.KEY_PRESS)
+    } else if a == 5 {
+        let _ = t131_key(mut s, terminal.KEY_DELETE, 0, terminal.KEY_PRESS)
+    } else if a == 6 {
+        let mm = t.pick(6)
+        let mods: u8 = if mm == 0 { terminal.MOD_ALT } else if mm == 1 { terminal.MOD_CTRL } else { 0 }
+        if t.pick(2) == 0 {
+            let _ = t131_key(mut s, terminal.KEY_LEFT, mods, terminal.KEY_PRESS)
+        } else {
+            let _ = t131_key(mut s, terminal.KEY_RIGHT, mods, terminal.KEY_PRESS)
+        }
+    } else if a == 7 {
+        if t.pick(2) == 0 {
+            let _ = t131_key(mut s, terminal.KEY_HOME, 0, terminal.KEY_PRESS)
+        } else {
+            let _ = t131_key(mut s, terminal.KEY_END, 0, terminal.KEY_PRESS)
+        }
+    } else if a == 8 {
+        let raw = t131_gen_multiline_text(mut t, 8)
+        let _ = s.input.paste(raw)
+    } else if a == 9 {
+        s.cols = t.pick(241).to_u16()
+    } else if a == 10 {
+        let _ = t131_key(mut s, terminal.KEY_ESCAPE, 0, terminal.KEY_PRESS)
+    } else {
+        if t.pick(2) == 0 {
+            let _ = t131_key(mut s, terminal.KEY_ENTER, terminal.MOD_SHIFT, terminal.KEY_PRESS)
+        } else {
+            let _ = t131_key(mut s, 106, terminal.MOD_CTRL, terminal.KEY_PRESS)
+        }
+    }
+}
+
+fn t131_cluster(k: u64) -> str {
+    let j = k % 7
+    if j == 0 { return "a" }
+    if j == 1 { return "汉" }
+    if j == 2 { return "e\u{301}" }
+    if j == 3 { return "👍🏽" }
+    if j == 4 { return "👨‍👩‍👧‍👦" }
+    if j == 5 { return "🇨🇳" }
+    return "あ"
+}
+
+test "vt t131: usable_cols keeps gutter/right reserve and clamps narrow" (seed: u64, mut t: std.Tape) {
+    assert usable_cols(0) == 0
+    assert usable_cols(1) == 10
+    assert usable_cols(13) == 10
+    assert usable_cols(14) == 10
+    assert usable_cols(15) == 11
+    assert usable_cols(16) == 12
+    assert usable_cols(20) == 16
+    assert usable_cols(80) == 76
+    let n = 16 + seed % 16
+    let i: u64 = 0
+    while i < n {
+        let c = t.pick(400)
+        let u = usable_cols(c)
+        if c == 0 {
+            assert u == 0
+        } else if c <= 14 {
+            assert u == 10
+        } else {
+            assert u == c - 4
+            assert u <= c
+        }
+        i += 1
+    }
+}
+
+test "vt t131: wrap_margined_with fuzz keeps utf8, width bound and visible chars" (seed: u64, mut t: std.Tape) {
+    let trials = 14 + seed % 6
+    assert trials >= 1
+    let i: u64 = 0
+    while i < trials {
+        let cols = t131_gen_cols(mut t)
+        let table = t.pick(2) == 0
+        let th = t131_pick_theme(mut t)
+        let line = t131_gen_wrap_line(mut t, cols)
+        let rows = wrap_margined_with(line, cols, th, table)
+        assert rows.len() >= 1
+        if !line.ends_with("\n") {
+            assert rows.len() == 1
+            assert rows[0] == line
+        } else {
+            t131_check_wrapped(rows.view_of(), line, cols, "  ", "")
+        }
+        i += 1
+    }
+    assert i == trials
+}
+
+test "vt t131: wrap_margined and wrap_role fuzz keep rails, width and visible chars" (seed: u64, mut t: std.Tape) {
+    let trials = 14 + seed % 6
+    assert trials >= 1
+    let i: u64 = 0
+    while i < trials {
+        let cols = t131_gen_cols(mut t)
+        let table = t.pick(2) == 0
+        let th = t131_pick_theme(mut t)
+        let line = t131_gen_wrap_line(mut t, cols)
+        let margined = wrap_margined(line, cols, th)
+        if !line.ends_with("\n") {
+            assert margined.len() == 1
+            assert margined[0] == line
+        } else {
+            t131_check_wrapped(margined.view_of(), line, cols, "  ", "")
+        }
+        let rk = t.pick(3)
+        let role: LineRole = if rk == 0 { .Plain } else if rk == 1 { .Assistant } else { .Thinking }
+        let rows = wrap_role(line, cols, th, role, table)
+        if !line.ends_with("\n") {
+            assert rows.len() == 1
+            assert rows[0] == line
+        } else if rk == 0 {
+            t131_check_wrapped(rows.view_of(), line, cols, "  ", "")
+        } else if rk == 1 {
+            t131_check_wrapped(rows.view_of(), line, cols, "▎ ", "▎")
+        } else {
+            t131_check_wrapped(rows.view_of(), line, cols, "┊ ", "┊")
+        }
+        i += 1
+    }
+    assert i == trials
+}
+
+test "vt t131: wrap_user fuzz keeps rail, width and visible chars" (seed: u64, mut t: std.Tape) {
+    let trials = 14 + seed % 6
+    assert trials >= 1
+    let i: u64 = 0
+    while i < trials {
+        let cols = t131_gen_cols(mut t)
+        let th = t131_pick_theme(mut t)
+        let n = 1 + t.pick(9)
+        let text = t131_gen_multiline_text(mut t, 10)
+        let line = user_line(text, n, th)
+        let rows = wrap_user(line, n, cols, th)
+        t131_check_user_rows(rows.view_of(), text, n, cols)
+        i += 1
+    }
+    assert i == trials
+}
+
+test "vt t131: clip_vis fuzz keeps width bound, prefix and utf8" (seed: u64, mut t: std.Tape) {
+    let trials = 20 + seed % 8
+    assert trials >= 1
+    let i: u64 = 0
+    while i < trials {
+        let s = t131_gen_multiline_text(mut t, 12)
+        let max_cols = if t.pick(6) == 0 { t.pick(3) } else { t.pick(50) }
+        t131_check_clip(s, max_cols)
+        i += 1
+    }
+    assert i == trials
+}
+
+test "vt t131: markdown stream fuzz — utf8, line discipline, table width, chunking invariance" (seed: u64, mut t: std.Tape) {
+    let trials = 8 + seed % 4
+    assert trials >= 1
+    let i: u64 = 0
+    while i < trials {
+        let cols = t131_gen_cols(mut t)
+        let doc = t131_gen_md_doc(mut t)
+        let a = t131_md_run(doc, cols, mut t)
+        let b = t131_md_run(doc, cols, mut t)
+        assert a == b
+        i += 1
+    }
+    assert i == trials
+}
+
+test "vt t131: markdown plain lines pass through unchanged" (seed: u64, mut t: std.Tape) {
+    let trials = 14 + seed % 6
+    assert trials >= 1
+    let i: u64 = 0
+    while i < trials {
+        let line = ""
+        let n = t.pick(9)
+        let k: u64 = 0
+        while k < n {
+            line.push(t131_plain_piece(mut t))
+            k += 1
+        }
+        let md = MarkdownStream.new(move Theme.dark())
+        let out = md.feed("${line}\n")
+        assert out.len() == 1
+        assert out[0].text == "${line}\n"
+        assert out[0].role == .Assistant
+        assert md.flush().len() == 0
+        i += 1
+    }
+    assert i == trials
+}
+
+test "vt t131: LineState random action sequences keep caret legal and utf8" (seed: u64, mut t: std.Tape) {
+    let s = LineState.new(80)
+    let steps = 24 + seed % 24
+    assert steps >= 1
+    let i: u64 = 0
+    while i < steps {
+        t131_random_action(mut s, mut t)
+        t131_check_state(s)
+        i += 1
+    }
+    assert i == steps
+}
+
+test "vt t131: LineState insert then delete round-trips within grapheme semantics" (seed: u64, mut t: std.Tape) {
+    let trials = 12 + seed % 6
+    assert trials >= 1
+    let i: u64 = 0
+    while i < trials {
+        let s = LineState.new(80)
+        let base_n = t.pick(6)
+        let bi: u64 = 0
+        while bi < base_n {
+            let ck = t.pick(5)
+            let ch = if ck == 0 { "a" } else if ck == 1 { "Z" } else if ck == 2 { "汉" } else if ck == 3 { "あ" } else { " " }
+            let _ = s.input.insert(ch)
+            bi += 1
+        }
+        let moves = t.pick(6)
+        let mi: u64 = 0
+        while mi < moves {
+            let mk = t.pick(4)
+            if mk == 0 {
+                let _ = t131_key(mut s, terminal.KEY_LEFT, 0, terminal.KEY_PRESS)
+            } else if mk == 1 {
+                let _ = t131_key(mut s, terminal.KEY_RIGHT, 0, terminal.KEY_PRESS)
+            } else if mk == 2 {
+                let _ = t131_key(mut s, terminal.KEY_HOME, 0, terminal.KEY_PRESS)
+            } else {
+                let _ = t131_key(mut s, terminal.KEY_END, 0, terminal.KEY_PRESS)
+            }
+            mi += 1
+        }
+        let before = s.input.text()
+        let caret = s.input.caret()
+        let cluster = t131_cluster(t.pick(7))
+        let ok = s.input.insert(cluster)
+        assert ok
+        assert s.input.text() == "${before[0..caret]}${cluster}${before[caret..before.len()]}"
+        assert s.input.caret() == caret + cluster.len()
+        if t.pick(2) == 0 {
+            let _ = t131_key(mut s, terminal.KEY_BACKSPACE, 0, terminal.KEY_PRESS)
+        } else {
+            let _ = t131_key(mut s, terminal.KEY_LEFT, 0, terminal.KEY_PRESS)
+            assert s.input.caret() == caret
+            let _ = t131_key(mut s, terminal.KEY_DELETE, 0, terminal.KEY_PRESS)
+        }
+        assert s.input.text() == before
+        assert s.input.caret() == caret
+        t131_check_state(s)
+        i += 1
+    }
+    assert i == trials
+}
+
+test "vt t131: ESC before multibyte stays zero-width across vt renderers" (seed: u64) {
+    let cols = 40 + seed % 5
+    let th = Theme.dark()
+    let s1 = "a\u{1b}汉b"
+    assert vis_width(s1) == 4
+    assert vis_width("x\u{1b}👍y") == 4
+    assert vis_width("x\u{1b}éy") == 3
+    assert vis_width("x\u{1b}") == 1
+    let a = wrap_margined("${s1}\n", cols, th)
+    assert a.len() == 1
+    assert a[0] == "  ${s1}\n"
+    let b = wrap_margined_with("${s1}\n", cols, th, false)
+    assert b.len() == 1
+    assert b[0] == "  ${s1}\n"
+    let bt = wrap_margined_with("${s1}\n", cols, th, true)
+    assert bt.len() == 1
+    assert bt[0] == "  ${s1}\n"
+    let c = wrap_role("${s1}\n", cols, th, .Assistant, false)
+    assert c.len() == 1
+    assert c[0] == "${th.ans_rail}▎${th.reset} ${s1}\n"
+    let d = wrap_role("${s1}\n", cols, th, .Thinking, false)
+    assert d.len() == 1
+    let urows = wrap_user(user_line(s1, 1, th), 1, cols, th)
+    assert urows.len() == 1
+    t131_check_user_rows(urows.view_of(), s1, 1, cols)
+    assert clip_vis(s1, 4) == s1
+    assert clip_vis("${s1}c", 4) == "a\u{1b}汉…"
+    let md = MarkdownStream.new_with_cols(move Theme.dark(), cols)
+    let head = md.feed("| ${s1} | x |\n| --- | --- |\n| ${s1} | y |\n")
+    assert head.len() == 0
+    let rows = md.flush()
+    assert rows.len() >= 5
+    for r in rows.view_of() {
+        assert t131_valid_utf8(r.text)
+        assert r.table
+        assert t131_width(r.text) <= usable_cols(cols)
+    }
+    let md2 = MarkdownStream.new(move Theme.dark())
+    let out = md2.feed("${s1}\n")
+    assert out.len() == 1
+    assert out[0].text == "${s1}\n"
+    assert md2.flush().len() == 0
+}
+
