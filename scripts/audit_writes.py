@@ -150,6 +150,8 @@ def collect_files(root):
     base = root / "blood-code"
     files, skipped = [], 0
     for p in sorted(base.rglob("*.blood")):
+        if not p.is_file():  # e.g. the .blood/ store dir also matches *.blood
+            continue
         rel = p.relative_to(root)
         if p.name.endswith("_tests.blood") or any(
                 part.startswith("spike_") for part in rel.parts[:-1]):

@@ -120,6 +120,21 @@ fn f() {
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("skip", (proc.stdout + proc.stderr).lower())
 
+    def test_dot_blood_directory_is_not_scanned(self):
+        # main has a blood-code/.blood/ store dir; rglob("*.blood") matches it.
+        (self.repo.root / "blood-code" / ".blood").mkdir()
+        (self.repo.root / "blood-code" / ".blood" / "cache").mkdir()
+        self.repo.add_file("blood-code/real.blood",
+                           'fn f() {\n    std.sys.Stdio.write_out(a)?\n}\n')
+        sites = audit_writes.scan_repo(self.repo.root)
+        self.assertEqual([(s.file, s.function) for s in sites],
+                         [("blood-code/real.blood", "f")])
+        self.repo.set_allowlist([
+            {"file": "blood-code/real.blood", "function": "f", "reason": "r"},
+        ])
+        proc = self.repo.run()
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+
     def test_enclosing_fn_pub_priv_indent_multiple_hits(self):
         self.repo.add_file("blood-code/d.blood", """\
 pub fn outer() {
