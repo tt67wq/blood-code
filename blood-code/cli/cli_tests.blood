@@ -578,3 +578,36 @@ test "t97 prompt documents read_file offset/limit/next_offset" {
     assert cli.SYSTEM_PROMPT.contains("limit")
     assert cli.SYSTEM_PROMPT.contains("next_offset")
 }
+
+test "prepare_resume restores images and tool round for multipart request" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sim.SimClockStore(), std.sim.SimClock, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home")])?) } {
+        std.sys.Fs.make_dir_all("/home/.blood-code/sessions/v2/ridimg/images")?
+        std.sys.write_text("/home/.blood-code/settings.json",
+            "{\"provider\":\"fake\",\"providers\":{\"fake\":{\"base_url\":\"http://127.0.0.1:3425/v1\"}},\"models\":{\"fake\":\"fake-model\"}}")?
+        std.sys.Fs.write("/home/.blood-code/sessions/v2/ridimg/images/1.png", [137, 80, 78, 71, 13, 10, 26, 10])?
+        let dir = "/home/.blood-code/sessions/v2/ridimg"
+        let log = session.Log.create(dir, "ridimg", "/ws")?
+        let rel = ["images/1.png"]
+        log.append_user_images(1, "image question", rel)?
+        let calls = "[{\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"codemode\",\"arguments\":\"{}\"}}]"
+        log.append_assistant_tools(1, calls)?
+        log.append_tool_result(1, "call_1", "tool result")?
+        log.append_assistant(1, "answer")?
+
+        let t = cli.prepare_resume("ridimg", ["next question"])?
+        assert t.history.len() == 4
+        assert t.history[0].images.len() == 1
+        assert t.history[0].images[0] == "${dir}/images/1.png"
+        assert t.history[1].tool_calls_json == calls
+        assert t.history[2].role == "tool" && t.history[2].tool_call_id == "call_1"
+
+        let messages = messages_with_history("system", t.history.view_of())
+        assert messages[1].images.len() == 1
+        assert messages[2].tool_calls_json == calls
+        assert messages[3].role == "tool" && messages[3].tool_call_id == "call_1"
+        let body = gateway.request_body("m", messages.view_of())?
+        assert body.contains("data:image/png;base64,iVBORw0KGgo=")
+        assert body.contains("\"tool_calls\":${calls}")
+        assert body.contains("\"tool_call_id\":\"call_1\"")
+    }
+}
