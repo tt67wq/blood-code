@@ -2560,7 +2560,7 @@ test "vt t48 submit: whole-line rex clipboard path is an image, not an unknown c
                 assert bodies.len() == 1
                 // 空文本兜底 " " 保住 multipart：图真的发出去了
                 assert bodies[0].contains("image_url")
-                assert bodies[0].contains("\"type\":\"text\",\"text\":\" \"")
+                assert bodies[0].contains("\"type\":\"text\",\"text\":\" \\n\\n[attached images: ${dir}/images/1.png]\"")
             } catch { e => { src.cancel(); fail e } }
         }
     }

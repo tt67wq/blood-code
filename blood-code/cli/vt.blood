@@ -876,6 +876,19 @@ pub fn image_placeholder(images: [str]) -> str {
     return out
 }
 
+/// T-128: 附件图对模型可见——有图时在 text 末尾追加一行绝对路径清单；无图原样返回。
+pub fn with_image_paths_suffix(text: str, images_abs: [str]) -> str {
+    if images_abs.len() == 0 {
+        return text.clone()
+    }
+    let out = "${text}\n\n[attached images:"
+    for p in images_abs {
+        out.push(" ${p}")
+    }
+    out.push("]")
+    return out
+}
+
 /// T-43: 字节流里是否有 kitty CSI-u 编码的 Cmd+V（`\x1b[118;<mods>u`，
 /// code 'v'=118，mods-1 含 MOD_SUPER=8；super+shift 的 13 也认）。
 /// 未完成的序列不算（等下一片补全）。
@@ -2081,6 +2094,9 @@ fn vt_turn(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, tex
     for name in imgs_rel.view_of() {
         imgs_abs.push("${t.dir}/${name}")
     }
+    // T-128: 有图时 wire content（与落盘 user 帧文本）末尾附绝对路径清单；
+    // shown_text 与自动标题仍用原文，屏幕与标题不被污染。
+    let content_text = with_image_paths_suffix(text, imgs_abs.view_of())
     let shown_text = "${image_placeholder(imgs_rel.view_of())}${text}"
     // T-64: 普通提交占号（slash 不进 vt_turn；/reset 不清零）
     ctx.user_count += 1
@@ -2088,7 +2104,7 @@ fn vt_turn(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, tex
     let show = try {
         // T-57: 回合留白——you 行前先出一个空行（每回合，含首回合）
         emit_lines_raw([vt.Line { text: "\n", err: false }, vt.Line { text: vt.user_line(shown_text, seq, ctx.theme), err: false, user: seq }], raw, ctx.theme)?
-        t.log.append_user_images(t.turn, text, imgs_rel.view_of())?
+        t.log.append_user_images(t.turn, content_text, imgs_rel.view_of())?
         true
     } catch { std.sys.IoError { .. } => false }
     if !show {
@@ -2098,7 +2114,7 @@ fn vt_turn(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, tex
         }
         return
     }
-    messages.push(gateway.ChatMessage { role: "user", content: text.clone(), images: imgs_abs })
+    messages.push(gateway.ChatMessage { role: "user", content: content_text.clone(), images: imgs_abs })
     // T-47: 首条有效 user 回合提交后自动命名一次（标题冻结在第一条；
     // 空文本/仅 slash 推导 None 不改；/rename 已设过则不再自动改）
     if ctx.title.is_empty() {
