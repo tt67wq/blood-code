@@ -131,10 +131,23 @@ fn utf8_prefix(xs: [u8], end: u64) -> str fails { std.Malformed } {
     return std.text.from_utf8_slice(xs[0u64..end])?
 }
 
+/// T-124 (#28): refuse to replace a final-component symlink (dangling ones
+/// included); a missing path is fine, symlink parents stay allowed.
+fn reject_symlink(target: str) needs { std.sys.Fs } fails { ToolError, std.sys.IoError } {
+    let st = try { std.sys.Fs.lstat(target)? } catch {
+        std.sys.IoError { kind: .NotFound, .. } => return,
+        std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path },
+    }
+    if st.kind is .Symlink {
+        fail ToolError { msg: "refusing to replace symlink ${target}. Use the target path instead." }
+    }
+}
+
 /// write_file {path, content} -> {ok:true, bytes:N}; creates parent dirs.
 fn write_file(args: std.json.Value) -> str needs { std.sys.Fs } fails { ToolError, std.sys.IoError } {
     let path = arg_str(args, "path")?
     let content = arg_str(args, "content")?
+    reject_symlink(path)?
     let parent = std.path.parent(path) ?? ""
     if parent.len() > 0 {
         std.sys.Fs.make_dir_all(parent)?
@@ -151,6 +164,7 @@ fn edit_file(args: std.json.Value) -> str needs { std.sys.Fs } fails { ToolError
     if old.is_empty() {
         fail ToolError { msg: "edit_file: old must not be empty" }
     }
+    reject_symlink(path)?
     let text = std.sys.Fs.read_text(path)?
     let count = count_matches(text, old)
     if count != 1u64 {
@@ -366,8 +380,10 @@ fn tail_bytes(s: str, cap: u64) -> str {
     return s[start..s.len()].clone()
 }
 
-/// T-24 cancellable child: 50ms slices polling the token; abort kills+reaps.
-/// Output collected so far still comes back alongside the interrupt marker.
+/// T-24 cancellable child: waits in <=50ms slices polling the token; abort
+/// kills+reaps. T-124 (#17): wait_within drains ready stdout/stderr bytes into
+/// the child buffers on every slice, so a child flooding its pipes cannot
+/// deadlock against a parent that only waits for exit.
 fn run_command_watch(cmd: std.sys.Command, timeout_ms: u64, tok: std.tasks.CancelToken) -> str
     needs { std.sys.Process, std.tasks.Tasks }
     fails { std.sys.IoError }
@@ -381,12 +397,18 @@ fn watch_child(move child: std.sys.IoChild, timeout_ms: u64, tok: std.tasks.Canc
     fails { std.sys.IoError }
 {
     let deadline_ns = std.perf.now_ns() + timeout_ms * 1_000_000u64
+    let slice_ns = std.num.min(timeout_ms, 50u64) * 1_000_000u64
     loop {
-        if tok.is_cancelled() {
+        if tok.is_cancelled() || std.tasks.scope_cancelled() {
             child.abort()
             return error_json("run_command interrupted (Ctrl+C/Ctrl+D/ESC)")
         }
-        let done = try { child.try_wait()? } catch { e => { child.abort(); fail e } }
+        // wait_within drains both pipes while waiting; a slice timeout is just
+        // "still running", any other IoError is fatal.
+        let done: Option<std.sys.Exit> = try { child.wait_within(slice_ns)? } catch {
+            std.sys.IoError { kind: .TimedOut, .. } => .None,
+            e => { child.abort(); fail e },
+        }
         if done is .Some(_) {
             let out = try { child.close()? } catch { e => { fail e } }
             return shape_output(out)
@@ -395,10 +417,6 @@ fn watch_child(move child: std.sys.IoChild, timeout_ms: u64, tok: std.tasks.Canc
             child.abort()
             return error_json("run_command timed out after ${timeout_ms}ms")
         }
-        let _ = try { std.tasks.sleep(std.time.millis(50))? } catch { std.tasks.Cancelled { .. } => {
-            child.abort()
-            return error_json("run_command interrupted (Ctrl+C/Ctrl+D/ESC)")
-        } }
     }
 }
 
