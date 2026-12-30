@@ -53,7 +53,7 @@ blood-code/            # 仓库根：PLAN.md fixtures/ Makefile bin/(gitignore)
 
 ## 7. 里程碑台账
 
-M0–M5 + T-16..T-124 全部完成（详情见 git log 与 .agents/tasks/）；当前 727 测试绿，blood 0.0.26。
+M0–M5 + T-16..T-125 全部完成（详情见 git log 与 .agents/tasks/）；当前 744 测试绿，blood 0.0.26。
 已完成项见 §8 留档。
 
 ### 未完成
@@ -68,7 +68,7 @@ M0–M5 + T-16..T-124 全部完成（详情见 git log 与 .agents/tasks/）；�
 - [ ] #38 `--continue` 继续当前目录最近有效会话（M/中，依赖 #24/#35）
 - [ ] #11 摘要材料保留 tool_call_id 与任务进展（S/低）
 - [ ] #49 `--stdin` 管道作为单轮消息（S/低）
-- [ ] 视觉：user 行 rail `▌` 与 ` you #N ` 徽标之间加一个空格（`vt/main.blood` `user_line`：`▌${reset} ${chip}` → `▌${reset}  ${chip}`；`wrap_user` 与 `vt/main_tests`、`cli/vt_tests` 精确断言同步）（S/低；与 T-125 同文件，T-125 合并后做）
+- [ ] 视觉：user 行 rail `▌` 与 ` you #N ` 徽标之间加一个空格（`vt/main.blood` `user_line`：`▌${reset} ${chip}` → `▌${reset}  ${chip}`；`wrap_user` 与 `vt/main_tests`、`cli/vt_tests` 精确断言同步）（S/低；T-125 已合并，`vt/main.blood` 已空出，可做）
 - [ ] 压缩预算：`context_window==0` 时 settings 的 `auto_compact_tokens`（≥50k 显式值，如 256000）被 `budget_for_settings` 忽略、直接回落 `DEFAULT_BUDGET=128000`；至少应拿它当触发点。另 `dewu/qwen4-max` 在 `providers.magpie.model_metadata` 无 `context_window`（网关 `/v1/models` 报 1M），导致默认预算偏小、压缩过频（M/低；bc3 T-125 首跑因 128k 预算 2h 压缩 52 次、0 次写文件）
 
 **存疑（部分已在 main，未关闭，待确认）**
@@ -96,6 +96,7 @@ M0–M5 + T-16..T-124 全部完成（详情见 git log 与 .agents/tasks/）；�
 - 已合入 main（672 测试绿）：#53 HistoryCut、#14 slim（含 #36）、#55+#56 草稿/排队（含 #39）、#43/#51/#57（`reset_through_seq`、切词、`/context --source`）。
 - 已合入 main（T-122，715 测试绿）：#48 失败尾段、#4 续聊图片、#5 图片计入保留预算、#2 首帧 JSON 转义（PR 单未关）。
 - T-124（merge `6825fbd`，727 测试绿）：落地 #17 管道排空、#22 Lua text 上限、#29 图片 MIME、#28 拒写末端软链接；PR #17/#22/#29/#28 单未关。
+- T-125（merge `610ceed`，744 测试绿）：终端视觉分层（▎/┊ 竖条、`blood-code:` bold+accent、答案前空行、预览 4 行/70 列）；非 PR 项。
 - 已关（已被 main 取代）：#54（重复 B/T-81）、#52（重复 theme）、#20（重复窄表格）；#54 的 hardlink 防 TOCTOU / compactor 工具 ID 校验留作未来可选加固。
 - 2026-12-29 巡检（T-89，表 `.agents/tasks/T-89/triage.md`）：关闭已在 main 的 8 个；高/中价值候选 23+存疑 2 已录入「未完成」；低价值/不收 9 个不入 PLAN。未 push、未关单。
 
@@ -106,6 +107,7 @@ M0–M5 + T-16..T-124 全部完成（详情见 git log 与 .agents/tasks/）；�
 MITM 代理与 20+ 客户端适配、SQLite/MySQL 会话仓储、四个顶层工具（破坏 codemode 唯一工具）、模型主动 nudge 压缩（先不做）、多代 LSM 全量实现（先块化后按需高层折叠）；MIT 代码若照抄需评估署名条款。
 
 ### 已完成（留档）
+- 终端视觉分层（T-125，merge `610ceed`，744 测试绿）：`vt/main.blood` `Theme` 新增 `ans_rail`/`think_rail`（dark 255/245、light 235/247、plain 空），`s_md` 升 bold+accent，`apply_slots` 同步 `dim→think_rail`、`marker→ans_rail`、`tag→s_md` 并删 `statusline→s_md`；`LineRole{Plain,Assistant,Thinking}` + `Line.role`，markdown 14 处构造标 `.Assistant`，prefill/startup/resume/emit_lines 透传；`wrap_with_pad` 折行内核 + `wrap_role`（Assistant ▎/Thinking ┊/Plain 2 空格，空行只出竖条无尾随空格，残行不加竖条）；ThinkingView 去 `⋯ `、折叠行去前导两空格、全 `.Thinking`；`emit_md_lines` 首段前补 `\n`；预览 4/4 行 + `PREVIEW_LINE_COLS=70` + `clip_vis`（ANSI 零宽保留、宽字符不劈半、活跃 SGR 补 reset）。
 - #17 + #22 + #29 + #28 四项（T-124，merge `6825fbd`，727 测试绿）：`bridge.watch_child` 改用 `IoChild.wait_within(min(timeout_ms, 50ms))` 分段等待并逐片排空 stdout/stderr（大流量不再管道写满假超时；`TimedOut` 视为未退出、其它 IoError abort，顶部补 `scope_cancelled` 检查，取消/超时文案与 `shape_output` 不变）；Lua `text()` 按 join 后正文精确计 1 MiB（`sep` 仅非首行计 1、`utf8.offset` 截到完整字符、`room<0` 直接 false、写满后不再追加且返回 false，marker 在正文外）；`gateway.image_mime(head)` 统一嗅探 PNG/JPEG/GIF/WebP，`image_parts` 的 data URL 按实测 MIME（未知头回退 PNG），`cli.is_image_file` 复用；`write_file`/`edit_file` 经 `reject_symlink` 拒绝末段软链（含悬空，父目录软链放行，不跟随链接）。
 - 合并 /context 进 /status（T-123，merge `fea1acc`，719 测试绿）：`/status` 输出 7 行（session/model/provider/effort + `context: <used> used / <window> window / <budget> budget tokens (<pct>%)`（实测优先、无实测回退 `compactor.estimate_tokens`）+ `breakdown:` 分项 + `messages:`）；`/status --source [keyword]` 同旧 `/context --source`（其余 payload 忽略走 7 行）；`/context` 留隐藏别名（行为同 `/status`，`/help` 与 Tab 补全不再列，`classify_action` 仍当已知命令）；`context_lines(messages, used, budget, window)` + `status_lines(t, messages, budget, measured)`；help 16 行；README 中英同步。
 - #48 + #4 + #5 + #2 四项（T-122，merge `c7e6996`，715 测试绿）：`bridge.shape_output` 超限才写 `truncated:true`，失败（非 0/信号/Unknown）时头+`\n...\n`+尾段（stderr 非空取 stderr 尾、否则 stdout 尾，≤8192B 两处 UTF-8 边界）总长 ≤1 MiB，成功超限仍只留前缀；`cli.messages_with_history(system, history)` 统一 `ask_resume`/`vt_session`/`resume_into` 三处（克隆 ChatMessage，images/tool_calls 保留）；`compactor.plan` 的 `room` 与候选组 `unit_chars` 计入 `IMAGE_TOKENS*4`（`BYTES_PER_TOKEN`），最后一条带图 user 消息不因超预算被摘要；`session.Log.create` 的 `id`/`workspace` 走 `std.json.encode`（旧日志读取不变）。
