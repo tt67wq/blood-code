@@ -53,13 +53,12 @@ blood-code/            # 仓库根：PLAN.md fixtures/ Makefile bin/(gitignore)
 
 ## 7. 里程碑台账
 
-M0–M5 + T-16..T-127 全部完成（详情见 git log 与 .agents/tasks/）；当前 749 测试绿，blood 0.0.26。
+M0–M5 + T-16..T-128 全部完成（详情见 git log 与 .agents/tasks/）；当前 751 测试绿，blood 0.0.26。
 已完成项见 §8 留档。
 
 ### 未完成
 
 **高价值**
-- [ ] 图片附件路径对模型可见：user content 只有 `[image #N]` 占位，图存 `<session_dir>/images/N.png`（gateway 以 base64 发出），模型找图只能翻 /var/folders 临时目录 + 全盘 find（健康盘为此约 20 轮）。改：turn context 加 session dir，或占位后附相对路径 `[image #1] images/1.png`（S/低）
 
 **中价值**
 - [ ] #24 续写前拒绝缺末尾换行的日志（M/低，#38 依赖）
@@ -99,6 +98,7 @@ M0–M5 + T-16..T-127 全部完成（详情见 git log 与 .agents/tasks/）；�
 - T-125（merge `610ceed`，744 测试绿）：终端视觉分层（▎/┊ 竖条、`blood-code:` bold+accent、答案前空行、预览 4 行/70 列）；非 PR 项。
 - T-126（merge `eace338`，748 测试绿）：压缩链四项（无 window 时 auto_compact_tokens 当预算、fold 阈值 4096→16384、任务锚点进摘要/折叠 prompt、offload 后 tool 帧 covers 对齐）；非 PR 项。
 - T-127（merge `a5c10ac`，749 测试绿）：SYSTEM_PROMPT 写明轮次代价（一轮 = 一次往返 + 整个上下文重发）并给批量示例、先 grep 后分段读、一条 shell 跑多条校验；非 PR 项。
+- T-128（merge `6150bbd`，751 测试绿）：user content 末尾附附件图绝对路径清单 `[attached images: …/images/N.png]`（wire 与落盘帧一致；屏幕 user 行与自动标题仍用原文）；非 PR 项。
 - 已关（已被 main 取代）：#54（重复 B/T-81）、#52（重复 theme）、#20（重复窄表格）；#54 的 hardlink 防 TOCTOU / compactor 工具 ID 校验留作未来可选加固。
 - 2026-12-29 巡检（T-89，表 `.agents/tasks/T-89/triage.md`）：关闭已在 main 的 8 个；高/中价值候选 23+存疑 2 已录入「未完成」；低价值/不收 9 个不入 PLAN。未 push、未关单。
 
@@ -109,6 +109,7 @@ M0–M5 + T-16..T-127 全部完成（详情见 git log 与 .agents/tasks/）；�
 MITM 代理与 20+ 客户端适配、SQLite/MySQL 会话仓储、四个顶层工具（破坏 codemode 唯一工具）、模型主动 nudge 压缩（先不做）、多代 LSM 全量实现（先块化后按需高层折叠）；MIT 代码若照抄需评估署名条款。
 
 ### 已完成（留档）
+- 图片附件路径对模型可见（T-128，merge `6150bbd`，751 测试绿）：`cli/vt.blood` 新增 `with_image_paths_suffix(text, images_abs)`（空图 `clone` 恒等；有图 → `\n\n[attached images: <abs1> <abs2>]`）；`vt_turn` 的 `content_text` 用于落盘 user 帧与 `messages`（wire content = 帧文本），`shown_text`（屏幕行）与 `vt.derive_title(text)`（自动标题）仍用原文。测试：`t128 with_image_paths_suffix` 单测 + `t128 vt_turn: attached image absolute path visible to the model` 端到端（wire contains 绝对路径 / 帧=content / stdout 无后缀 / title 帧无后缀）；既有 t48 两处断言同步。
 - codemode 轮次开销（T-127，merge `a5c10ac`，749 测试绿）：`cli/prompt.blood` `SYSTEM_PROMPT` [3] 把「多步操作合进一个脚本，别拆成多轮调用。」换成四条：① 一轮 = 一次模型往返 + 整个上下文重发一遍（目标 15–25 轮/盘）；② 批量示例（一个脚本里 2×read_file + run_command `for f in a b c; do blood check $f; done` + edit_file + text）；③ 大文件先 `grep_files` 定位再 `read_file` 带 offset/limit 分段读（next_offset 续读）；④ 多条校验一条 shell 串跑。断言：`cli/loop_tests.blood` 新增 t127 测试 + 既有 system prompt 测试加防回退断言。
 - 压缩链四项（T-126，merge `eace338`，748 测试绿）：`budget_for_settings` 在 `context_window==0` 且 `auto_compact_tokens>=compactor.MIN_TOKENS`(50k，提为 pub) 时拿它当预算（256000 → 80% 触发点 204800），否则仍回退 env/DEFAULT_BUDGET；`SUMMARY_BLOCK_MAX_BYTES` 4096→16_384（T-85 断言同步 4096/4097）；新增 `compactor.summarize_prompt_with_anchor`/`fold_prompt_with_anchor`（空 anchor 逐字节等价原函数），`engine.maybe_compact` 在 `keeps_first_user` 为真时把 `messages[1].content` 作锚点注入摘要与折叠 prompt；`session.is_offloaded_form(raw, content)` 对齐 offload 后 tool 结果的 covers 匹配（`engine.matches_message` 的 tool 分支容忍 offload 形式）。
 - 终端视觉分层（T-125，merge `610ceed`，744 测试绿）：`vt/main.blood` `Theme` 新增 `ans_rail`/`think_rail`（dark 255/245、light 235/247、plain 空），`s_md` 升 bold+accent，`apply_slots` 同步 `dim→think_rail`、`marker→ans_rail`、`tag→s_md` 并删 `statusline→s_md`；`LineRole{Plain,Assistant,Thinking}` + `Line.role`，markdown 14 处构造标 `.Assistant`，prefill/startup/resume/emit_lines 透传；`wrap_with_pad` 折行内核 + `wrap_role`（Assistant ▎/Thinking ┊/Plain 2 空格，空行只出竖条无尾随空格，残行不加竖条）；ThinkingView 去 `⋯ `、折叠行去前导两空格、全 `.Thinking`；`emit_md_lines` 首段前补 `\n`；预览 4/4 行 + `PREVIEW_LINE_COLS=70` + `clip_vis`（ANSI 零宽保留、宽字符不劈半、活跃 SGR 补 reset）。
