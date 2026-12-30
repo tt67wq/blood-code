@@ -111,6 +111,44 @@ fn event_line(ev: view TurnEvent) -> str {
     }
 }
 
+/// T-151: per-process unique test ports. Each process gets a pid-derived
+/// slot (100-port stride), plus a private tag in 1..99; the 400-slot ring
+/// wraps attempts so every candidate stays <= 60000. Probe-bind each candidate
+/// and close it before returning; a collision tries the next slot (up to 20
+/// slots) and fails with readable context if all are occupied.
+const TEST_PORT_TRIES: u64 = 20u64
+
+fn test_port(tag: u16) -> u16 needs { std.sys.Net } fails { std.sys.IoError } {
+    if tag < 1u16 || tag >= 100u16 {
+        fail std.sys.IoError {
+            path: "test_port: tag ${tag} out of range 1..99",
+            kind: .Other { code: 1 },
+        }
+    }
+    let pid = std.os.current_pid().to_u64()
+    let base_slot = pid % 400u64
+    for attempt in 0..TEST_PORT_TRIES {
+        let slot = (base_slot + attempt) % 400u64
+        let port = (20000u64 + slot * 100u64 + tag.to_u64()).to_u16()
+        let bound: Option<std.os.Fd> = try {
+            .Some(std.sys.Net.listen(.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f00_0001 }, port: port }, std.sys.ListenOptions {})?)
+        } catch {
+            std.sys.IoError { .. } => .None,
+        }
+        match bound {
+            .Some(listener) => {
+                std.sys.Net.close_quiet(move listener)
+                return port
+            },
+            .None => ()
+        }
+    }
+    fail std.sys.IoError {
+        path: "test_port: no free port for tag ${tag} after ${TEST_PORT_TRIES} tries (pid ${pid}, first port ${20000u64 + base_slot * 100u64 + tag.to_u64()})",
+        kind: .Other { code: 1 },
+    }
+}
+
 fn settings_for(port: u16) -> config.Settings {
     return config.Settings { provider: "fake", base_url: "http://127.0.0.1:${port}/v1", model: "fake-model" }
 }
@@ -131,7 +169,7 @@ fn base_messages() -> Vec<gateway.ChatMessage> {
 
 test "engine: two-round tool turn emits Delta/ToolStart/ToolDone in order and persists frames" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
-        let port: u16 = 39811
+        let port: u16 = test_port(1)?
         let script_args = "{\"script\": \"text(\\\"tool-ok\\\")\"}"
         let replies = [
             sse_reply([tool_chunk("call_e1", script_args), finish_chunk()], true),
@@ -190,7 +228,7 @@ test "engine: two-round tool turn emits Delta/ToolStart/ToolDone in order and pe
 
 test "engine: compaction emits Compacted and writes checkpoint frame" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
-        let port: u16 = 39812
+        let port: u16 = test_port(2)?
         let long = std.text.repeat("这是一段很长的历史消息内容用来把预算撑爆，", 40)
         let replies = [
             sse_reply([delta_chunk("要点：早期讨论了长内容")], true),
@@ -344,7 +382,7 @@ test "engine: summary prompt excludes the fixed first user message" {
 
 test "engine: summary request failure warns and continues uncompacted" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
-        let port: u16 = 39813
+        let port: u16 = test_port(3)?
         let long = std.text.repeat("这是一段很长的历史消息内容用来把预算撑爆，", 40)
         // 摘要请求拿到空流（无 delta 无 [DONE]）→ 空摘要 → Warning + 不压缩。
         // M3 gateway.chat_tools 不检查 HTTP status（500 也当流读），忠实保留该行为，
@@ -394,7 +432,7 @@ test "engine: summary request failure warns and continues uncompacted" {
 
 test "engine: stream without [DONE] warns; round_status semantics preserved" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
-        let port: u16 = 39814
+        let port: u16 = test_port(4)?
         let replies = [ sse_reply([delta_chunk("没说完")], false) ]
         let td = std.r#test.TempDir.with_prefix("t11e4")?
         defer td.close()?
@@ -433,7 +471,7 @@ test "engine: stream without [DONE] warns; round_status semantics preserved" {
 
 test "engine: 16-round cap emits round-limit warning and persists every tool frame" {
     provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Signals.Live, std.sys.SystemStdio, std.sys.Tty.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home"), ("BLOOD_CODE_MAX_ROUNDS", "16")])?) } {
-        let port: u16 = 39815
+        let port: u16 = test_port(5)?
         let script_args = "{\"script\": \"text(\\\"again\\\")\"}"
         let replies = Vec.new<str>()
         for _ in 0..16 {
@@ -480,7 +518,7 @@ test "engine: 16-round cap emits round-limit warning and persists every tool fra
 
 test "engine: bad script becomes ToolDone error text, loop continues" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
-        let port: u16 = 39816
+        let port: u16 = test_port(6)?
         let replies = [
             sse_reply([tool_chunk("call_bad", "not json"), finish_chunk()], true),
             sse_reply([delta_chunk("纠正后回答")], true),
@@ -526,7 +564,7 @@ fn http_400_reply(body: str) -> str {
 
 test "engine: covers stops before the pending user frame; resume keeps this turn's question" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
-        let port: u16 = 39821
+        let port: u16 = test_port(7)?
         let long = std.text.repeat("早期长内容把预算撑爆，", 60)
         let replies = [
             sse_reply([delta_chunk("要点：早期讨论了长内容")], true),
@@ -585,7 +623,7 @@ test "engine: covers stops before the pending user frame; resume keeps this turn
 
 test "engine: mid-turn compaction keeps whole tool turns; resume rebuild has no orphan tool messages" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
-        let port: u16 = 39822
+        let port: u16 = test_port(8)?
         // 第一轮总量低于阈值不压缩；工具帧落盘后第二轮超阈值触发压缩。
         // 先有一轮可摘要的历史（首问之后），工具轮整体小于保留窗口 → 前缀停在工具轮前，
         // 工具轮整轮保留。
@@ -668,7 +706,7 @@ test "engine: mid-turn compaction keeps whole tool turns; resume rebuild has no 
 
 test "engine: summary failure then gateway 400 hard-fails with an overflow warning, no retry" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
-        let port: u16 = 39823
+        let port: u16 = test_port(9)?
         let long = std.text.repeat("这是一段很长的历史消息内容用来把预算撑爆，", 40)
         let err_body = "{\"error\":{\"message\":\"This model's maximum context length is 8192 tokens\",\"type\":\"invalid_request_error\",\"code\":\"context_length_exceeded\"}}"
         let replies = [
@@ -713,7 +751,7 @@ test "engine: summary failure then gateway 400 hard-fails with an overflow warni
 
 test "engine: summary failure then ClientError.Response 400 hard-fails without retry" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
-        let port: u16 = 39824
+        let port: u16 = test_port(10)?
         let long = std.text.repeat("这是一段很长的历史消息内容用来把预算撑爆，", 40)
         let err_body = "{\"error\":{\"message\":\"maximum context length exceeded\",\"code\":\"context_length_exceeded\"}}"
         // 超长单行（>SSE_LINE_MAX）走 http.ClientError.Response{status:400} 形态
@@ -756,8 +794,8 @@ test "engine: summary failure then ClientError.Response 400 hard-fails without r
 
 test "engine t83: second compaction appends block, summary prompt skips old block, stable prefix" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
-        let port1: u16 = 39825
-        let port2: u16 = 39826
+        let port1: u16 = test_port(57)?
+        let port2: u16 = test_port(58)?
         let long = std.text.repeat("早期长内容把预算撑爆，", 60)
         // 第一次回答也要够长：cp1 之后 [summary1, user2, final1, user3] 仍超预算，
         // 第二次压缩才会触发（保留窗口 320 字符，final1 独占超窗 → 前缀盖到 final1）
@@ -893,7 +931,7 @@ test "engine t83: second compaction appends block, summary prompt skips old bloc
 
 test "engine: done stream with empty text warns instead of silent no-reply" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
-        let port: u16 = 39827
+        let port: u16 = test_port(11)?
         let replies = [ sse_reply([finish_chunk()], true) ]
         let td = std.r#test.TempDir.with_prefix("t17e1")?
         defer td.close()?
@@ -936,7 +974,7 @@ fn reasoning_chunk(text: str) -> str {
 
 test "engine: reasoning stream emits Thinking before Delta, zero thinking frames on disk" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
-        let port: u16 = 39871
+        let port: u16 = test_port(12)?
         let replies = [
             sse_reply([reasoning_chunk("先比较整数"), reasoning_chunk("部分"), delta_chunk("9.9")], true),
         ]
@@ -986,7 +1024,7 @@ test "engine: reasoning stream emits Thinking before Delta, zero thinking frames
 
 test "engine: thinking-only reply still warns empty; effort rides the request body" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
-        let port: u16 = 39872
+        let port: u16 = test_port(13)?
         let replies = [
             sse_reply([reasoning_chunk("只想不答"), "{\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}"], true),
         ]
@@ -1029,7 +1067,7 @@ test "engine: thinking-only reply still warns empty; effort rides the request bo
 
 test "engine: round cap defaults to unbounded (17 tool rounds then final text)" {
     provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Signals.Live, std.sys.SystemStdio, std.sys.Tty.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home")])?) } {
-        let port: u16 = 39881
+        let port: u16 = test_port(14)?
         let script_args = "{\"script\": \"text(\\\"again\\\")\"}"
         let replies = Vec.new<str>()
         for _ in 0..17 {
@@ -1067,7 +1105,7 @@ test "engine: round cap defaults to unbounded (17 tool rounds then final text)" 
 
 test "engine: BLOOD_CODE_MAX_ROUNDS=3 caps rounds with limit warning" {
     provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Signals.Live, std.sys.SystemStdio, std.sys.Tty.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home"), ("BLOOD_CODE_MAX_ROUNDS", "3")])?) } {
-        let port: u16 = 39882
+        let port: u16 = test_port(15)?
         let script_args = "{\"script\": \"text(\\\"again\\\")\"}"
         let replies = Vec.new<str>()
         for _ in 0..3 {
@@ -1145,7 +1183,7 @@ fn failing_script_args(msg: str) -> str {
 
 test "engine: identical failing call 3x stops turn with anti-runaway warning; 2nd failure carries guidance" {
     provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Signals.Live, std.sys.SystemStdio, std.sys.Tty.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home")])?) } {
-        let port: u16 = 39883
+        let port: u16 = test_port(16)?
         let args = failing_script_args("boom")
         let replies = Vec.new<str>()
         for _ in 0..6 {
@@ -1189,7 +1227,7 @@ test "engine: identical failing call 3x stops turn with anti-runaway warning; 2n
 
 test "engine: success between failures resets nothing but never counts; different args never stop" {
     provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Signals.Live, std.sys.SystemStdio, std.sys.Tty.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home")])?) } {
-        let port: u16 = 39884
+        let port: u16 = test_port(17)?
         // 失败A、失败B、成功、失败A、失败B、失败A(第3次A→停)。A 计 3 停；B 只 2 不停；成功零计数
         let a = failing_script_args("aaa")
         let b = failing_script_args("bbb")
@@ -1233,7 +1271,7 @@ test "engine: success between failures resets nothing but never counts; differen
 
 test "engine: 3 consecutive malformed-script rounds stop turn" {
     provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Signals.Live, std.sys.SystemStdio, std.sys.Tty.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home")])?) } {
-        let port: u16 = 39885
+        let port: u16 = test_port(18)?
         let replies = Vec.new<str>()
         for _ in 0..5 {
             replies.push(sse_reply([tool_chunk("call_bad", "not json at all"), finish_chunk()], true))
@@ -1270,7 +1308,7 @@ test "engine: 3 consecutive malformed-script rounds stop turn" {
 
 test "engine: pre-cancelled token stops before any request, clean exit 0" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
-        let port: u16 = 39886
+        let port: u16 = test_port(19)?
         let td = std.r#test.TempDir.with_prefix("t22e1")?
         defer td.close()?
         let dir = td.join("e1")?
@@ -1298,7 +1336,7 @@ test "engine: pre-cancelled token stops before any request, clean exit 0" {
 
 test "engine: cancel from event hook aborts mid-stream, clean stop, no further rounds" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
-        let port: u16 = 39887
+        let port: u16 = test_port(20)?
         let replies = [
             sse_reply([delta_chunk("第一段"), delta_chunk("第二段"), delta_chunk("第三段")], true),
             sse_reply([delta_chunk("SENTINEL")], true),
@@ -1351,7 +1389,7 @@ test "engine: cancel from event hook aborts mid-stream, clean stop, no further r
 
 test "engine: cancel during silent stream wakes the 50ms-sliced poll, clean stop" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
-        let port: u16 = 39888
+        let port: u16 = test_port(21)?
         let td = std.r#test.TempDir.with_prefix("t22e3")?
         defer td.close()?
         let dir = td.join("e3")?
@@ -1384,7 +1422,7 @@ test "engine: cancel during silent stream wakes the 50ms-sliced poll, clean stop
 
 test "engine: cancel during a busy script interrupts it; clean stop, no second round" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
-        let port: u16 = 39889
+        let port: u16 = test_port(22)?
         // 死循环脚本：没有 hook 中断就永远出不来（测试自身会挂 = 红得明确）
         let script_args = "{\"script\": \"text(\\\"before\\\") while true do end\"}"
         let replies = [
@@ -1437,7 +1475,7 @@ test "engine: cancel during a busy script interrupts it; clean stop, no second r
 
 test "engine t33: ToolStart carries script, ToolDone records nested calls and ms" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
-        let port: u16 = 39879
+        let port: u16 = test_port(23)?
         let lua_src = "local r = tools.call(\"glob_files\", { pattern = \"*.md\" })\ntext(r)"
         let args_obj = "{\"script\":${std.json.encode(lua_src)}}"
         let replies = [
@@ -1486,7 +1524,7 @@ fn usage_chunk(prompt: u64) -> str {
 
 test "engine t38: run_turn reports the last non-zero prompt_tokens from the usage tail" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
-        let port: u16 = 39931
+        let port: u16 = test_port(24)?
         let script_args = "{\"script\": \"text(\\\"usage-ok\\\")\"}"
         let replies = [
             sse_reply([tool_chunk("call_u1", script_args), finish_chunk(), usage_chunk(100)], true),
@@ -1519,7 +1557,7 @@ test "engine t38: run_turn reports the last non-zero prompt_tokens from the usag
 
 test "engine t38: last round without usage keeps the earlier non-zero prompt_tokens" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
-        let port: u16 = 39932
+        let port: u16 = test_port(25)?
         let script_args = "{\"script\": \"text(\\\"usage-ok\\\")\"}"
         let replies = [
             sse_reply([tool_chunk("call_u2", script_args), finish_chunk(), usage_chunk(228)], true),
@@ -1550,7 +1588,7 @@ test "engine t38: last round without usage keeps the earlier non-zero prompt_tok
 
 test "engine t38: no usage anywhere keeps prompt_tokens 0" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
-        let port: u16 = 39933
+        let port: u16 = test_port(26)?
         let replies = [sse_reply([delta_chunk("答")], true)]
         let td = std.r#test.TempDir.with_prefix("t38e3")?
         defer td.close()?
@@ -1592,7 +1630,7 @@ test "engine t53: overflow_400 recognizes overflow keywords, rejects plain bad r
 
 test "engine t53: oversized 400 body is read back in full — plain body drops overflow claim" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
-        let port: u16 = 39829
+        let port: u16 = test_port(27)?
         let long = std.text.repeat("这是一段很长的历史消息内容用来把预算撑爆，", 40)
         let err_body = "{\"error\":{\"message\":\"invalid model name\",\"type\":\"invalid_request_error\",\"code\":\"bad_request\"}}"
         // 超长单行（>SSE_LINE_MAX）旧 SSE 路径会 BadReply；T-53 预探 status
@@ -1647,7 +1685,7 @@ test "engine t53: hard_400_warning — plain body drops overflow claim, overflow
 
 test "engine t53: overflow 400 after summary failure keeps the (context overflow) wording" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
-        let port: u16 = 39830
+        let port: u16 = test_port(28)?
         let long = std.text.repeat("这是一段很长的历史消息内容用来把预算撑爆，", 40)
         let err_body = "{\"error\":{\"message\":\"maximum context length exceeded\",\"code\":\"context_length_exceeded\"}}"
         let big = "${err_body} ${std.text.repeat("x", 1_100_000u64)}"
@@ -1685,7 +1723,7 @@ test "engine t53: overflow 400 after summary failure keeps the (context overflow
 
 test "engine t53: non-SSE JSON 400 no longer lands in the empty-reply branch — attributed as plain" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
-        let port: u16 = 39831
+        let port: u16 = test_port(29)?
         let long = std.text.repeat("这是一段很长的历史消息内容用来把预算撑爆，", 40)
         // 普通尺寸非 SSE JSON 400：旧路径 SSE 零事件收场；T-53 预探 status 读回
         // 错误体 → 普通坏请求归因（不再声称溢出）
@@ -1724,7 +1762,7 @@ test "engine t53: non-SSE JSON 400 no longer lands in the empty-reply branch —
 
 test "engine t53 e2e: plain 400 body after summary failure warns without overflow claim" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
-        let port: u16 = 39832
+        let port: u16 = test_port(30)?
         let long = std.text.repeat("这是一段很长的历史消息内容用来把预算撑爆，", 40)
         let err_body = "{\"error\":{\"message\":\"invalid model name\",\"type\":\"invalid_request_error\",\"code\":\"bad_request\"}}"
         let replies = [
@@ -1766,7 +1804,7 @@ test "engine t53 e2e: plain 400 body after summary failure warns without overflo
 
 test "engine t53 e2e: overflow 400 body after summary failure keeps overflow wording" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
-        let port: u16 = 39833
+        let port: u16 = test_port(31)?
         let long = std.text.repeat("这是一段很长的历史消息内容用来把预算撑爆，", 40)
         let err_body = "{\"error\":{\"message\":\"This model's maximum context length is 8192 tokens\",\"code\":\"context_length_exceeded\"}}"
         let replies = [
@@ -1805,7 +1843,7 @@ test "engine t53 e2e: overflow 400 body after summary failure keeps overflow wor
 
 test "engine t55: tool turn final assistant text lands in out.messages, aligned with log frames" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
-        let port: u16 = 39991
+        let port: u16 = test_port(32)?
         let script_args = "{\"script\": \"text(\\\"t55-ok\\\")\"}"
         let replies = [
             sse_reply([tool_chunk("call_t55", script_args), finish_chunk()], true),
@@ -1849,7 +1887,7 @@ test "engine t55: tool turn final assistant text lands in out.messages, aligned 
 
 test "engine t55: second run_turn request carries first turn assistant reply (system,user,assistant,user)" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
-        let port: u16 = 39992
+        let port: u16 = test_port(33)?
         let replies = [
             sse_reply([delta_chunk("第一轮回复")], true),
             sse_reply([delta_chunk("第二轮回复")], true),
@@ -1909,7 +1947,7 @@ test "engine t55: second run_turn request carries first turn assistant reply (sy
 
 test "engine t55: pre-cancelled turn still pushes empty assistant message aligned with the frame" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
-        let port: u16 = 39993
+        let port: u16 = test_port(34)?
         let td = std.r#test.TempDir.with_prefix("t55c")?
         defer td.close()?
         let dir = td.join("c1")?
@@ -1937,7 +1975,7 @@ test "engine t55: pre-cancelled turn still pushes empty assistant message aligne
 
 test "engine t81: large tool_result offloaded in messages, raw in log and ToolDone, same on resume" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
-        let port: u16 = 39994
+        let port: u16 = test_port(35)?
         let big = std.text.repeat("中", 6000u64) // 18000 bytes
         let script_args = "{\"script\": \"text(string.rep('中', 6000))\"}"
         let replies = [
@@ -1999,7 +2037,7 @@ test "engine t81: large tool_result offloaded in messages, raw in log and ToolDo
 
 test "engine t83: prior blocks with no new interval skip summary request and checkpoint" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
-        let port: u16 = 39995
+        let port: u16 = test_port(36)?
         let td = std.r#test.TempDir.with_prefix("t83n")?
         defer td.close()?
         let dir = td.join("n1")?
@@ -2022,7 +2060,7 @@ test "engine t83: prior blocks with no new interval skip summary request and che
         let t0 = Turn { msg: "pin", settings: settings_for(port), home: "/home", id: "n1", dir: dir.clone(), log: session.Log.from_frames(dir, frames.view_of()) }
         let src = std.tasks.CancelSource.new()
         defer src.close()
-        // Port 39995 has no listener: any summary gateway call fails and sets summary_failed.
+        // The probed port is left without a listener: any summary gateway call fails and sets summary_failed.
         let events = Vec.new<str>()
         let oc = compact_now(settings_for(port), mut t0, mut messages, 10, { ev => events.push(event_line(ev)) })?
         assert !oc.compacted && !oc.summary_failed
@@ -2056,7 +2094,7 @@ fn t85_seed(dir: str, port: u16, old_blocks: [session.SummaryBlock]) -> (Turn, V
 
 test "engine t85: fifth block folds oldest two and renders folded blocks" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
-        let port: u16 = 39981
+        let port: u16 = test_port(37)?
         let td = std.r#test.TempDir.with_prefix("t85a")?
         defer td.close()?
         let dir = td.join("f1")?
@@ -2127,7 +2165,7 @@ test "engine t85: fifth block folds oldest two and renders folded blocks" {
 
 test "engine t85: fold HTTP failure warns and writes unfolded five blocks" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
-        let port: u16 = 39982
+        let port: u16 = test_port(38)?
         let td = std.r#test.TempDir.with_prefix("t85b")?
         defer td.close()?
         let dir = td.join("f2")?
@@ -2187,7 +2225,7 @@ test "engine t85: fold HTTP failure warns and writes unfolded five blocks" {
 
 test "engine t85: empty fold reply warns and keeps unfolded five blocks" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
-        let port: u16 = 39983
+        let port: u16 = test_port(39)?
         let td = std.r#test.TempDir.with_prefix("t85c")?
         defer td.close()?
         let dir = td.join("f3")?
@@ -2234,7 +2272,7 @@ test "engine t85: empty fold reply warns and keeps unfolded five blocks" {
 
 test "engine t85: within threshold does not issue an extra fold request" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
-        let port: u16 = 39984
+        let port: u16 = test_port(40)?
         let td = std.r#test.TempDir.with_prefix("t85d")?
         defer td.close()?
         let dir = td.join("f4")?
@@ -2279,7 +2317,7 @@ test "engine t85: within threshold does not issue an extra fold request" {
 
 test "engine t94: cancel after thinking saves only body partial" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
-        let port: u16 = 39701
+        let port: u16 = test_port(41)?
         let replies = [
             sse_reply([reasoning_chunk("想"), delta_chunk("正文")], true),
         ]
@@ -2324,7 +2362,7 @@ test "engine t94: cancel after thinking saves only body partial" {
 
 test "engine t94: partial resets across tool rounds before cancel" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
-        let port: u16 = 39702
+        let port: u16 = test_port(42)?
         let script_args = "{\"script\": \"text(\\\"tool-ok\\\")\"}"
         let replies = [
             sse_reply([delta_chunk("第一轮草稿"), tool_chunk("call_t94", script_args), finish_chunk()], true),
@@ -2377,7 +2415,7 @@ test "engine t94: partial resets across tool rounds before cancel" {
 
 test "engine t94: cancel in summary_failed main request saves partial" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
-        let port: u16 = 39703
+        let port: u16 = test_port(43)?
         let long = std.text.repeat("这是一段很长的历史消息内容用来把预算撑爆，", 40)
         let empty_reply = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n"
         let replies = [
@@ -2428,7 +2466,7 @@ test "engine t94: cancel in summary_failed main request saves partial" {
 
 test "engine t94: normal completion keeps r.text once with cancel token present" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
-        let port: u16 = 39704
+        let port: u16 = test_port(44)?
         let replies = [
             sse_reply([delta_chunk("正常"), delta_chunk("完成")], true),
         ]
@@ -2476,7 +2514,7 @@ fn cancel_after_delay(ms: i64, src: std.tasks.CancelSource) needs { std.tasks.Ta
 
 test "engine t96: marker text in tool output does not fake-cancel the turn" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
-        let port: u16 = 39705
+        let port: u16 = test_port(45)?
         // 脚本只做 text 输出（不调用任何 tools.call），但打印内容正是 bridge 的中断标记串。
         let m1 = "interrupted (Ctrl+C/Ctrl+D"
         let m2 = "/ESC)"
@@ -2525,7 +2563,7 @@ test "engine t96: marker text in tool output does not fake-cancel the turn" {
 
 test "engine t96: real cancel during a bridge run_command still ends the turn clean" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
-        let port: u16 = 39706
+        let port: u16 = test_port(46)?
         let lua_src = "local r = tools.call(\"run_command\", { command = \"sleep 5\" })\ntext(r)"
         let script_args = "{\"script\":${std.json.encode(lua_src)}}"
         let replies = [
@@ -2569,7 +2607,7 @@ test "engine t96: real cancel during a bridge run_command still ends the turn cl
 
 test "engine t112: finish_reason=length with tool_calls skips the batch" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
-        let port: u16 = 39996
+        let port: u16 = test_port(47)?
         let script_args = "{\"script\": \"text(\\\"执行了\\\")\"}"
         let replies = [
             sse_reply([delta_chunk("先写点字"), tool_chunk("call_l1", script_args), length_chunk()], true),
@@ -2622,7 +2660,7 @@ test "engine t112: finish_reason=length with tool_calls skips the batch" {
 
 test "engine t112: stream without [DONE] with tool_calls skips the batch" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
-        let port: u16 = 39997
+        let port: u16 = test_port(48)?
         let script_args = "{\"script\": \"text(\\\"执行了\\\")\"}"
         let replies = [ sse_reply([tool_chunk("call_l2", script_args)], false) ]
         let td = std.r#test.TempDir.with_prefix("t112b")?
@@ -2668,7 +2706,7 @@ test "engine t112: stream without [DONE] with tool_calls skips the batch" {
 
 test "engine t112: truncated summary is not written as checkpoint" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
-        let port: u16 = 39998
+        let port: u16 = test_port(49)?
         let long = std.text.repeat("这是一段很长的历史消息内容用来把预算撑爆，", 40)
         let replies = [
             sse_reply([delta_chunk("半截摘要"), length_chunk()], true),
@@ -2715,7 +2753,7 @@ test "engine t112: truncated summary is not written as checkpoint" {
 
 test "engine t112: summary stream without [DONE] is not written as checkpoint" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
-        let port: u16 = 39999
+        let port: u16 = test_port(50)?
         let long = std.text.repeat("这是一段很长的历史消息内容用来把预算撑爆，", 40)
         let replies = [
             sse_reply([delta_chunk("半截摘要")], false),
@@ -2764,7 +2802,7 @@ test "engine t112: summary stream without [DONE] is not written as checkpoint" {
 
 test "engine t116: batch cancel after ToolDone fills results for the rest" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
-        let port: u16 = 40001
+        let port: u16 = test_port(51)?
         let td = std.r#test.TempDir.with_prefix("t116a")?
         defer td.close()?
         let dir = td.join("a1")?
@@ -2856,7 +2894,7 @@ test "engine t116: batch cancel after ToolDone fills results for the rest" {
 
 test "engine t116: cancel during a tool script fills results for the rest" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
-        let port: u16 = 40002
+        let port: u16 = test_port(52)?
         let lua_a = "local r = tools.call(\"run_command\", { command = \"sleep 5\" })\ntext(r)"
         let args_a = "{\"script\":${std.json.encode(lua_a)}}"
         let args_b = "{\"script\": \"text(\\\"B-ran\\\")\"}"
@@ -2920,7 +2958,7 @@ test "engine t116: cancel during a tool script fills results for the rest" {
 
 test "engine t118: calibrated estimate triggers compaction below the raw estimate" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
-        let port: u16 = 40003
+        let port: u16 = test_port(53)?
         let replies = [
             sse_reply([delta_chunk("要点摘要")], true),
             sse_reply([delta_chunk("压缩后回答")], true),
@@ -2975,7 +3013,7 @@ test "engine t118: calibrated estimate triggers compaction below the raw estimat
 
 test "engine t118: calibrated below trigger stays uncompacted" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
-        let port: u16 = 40004
+        let port: u16 = test_port(54)?
         let replies = [ sse_reply([delta_chunk("照常回答")], true) ]
         let td = std.r#test.TempDir.with_prefix("t118b")?
         defer td.close()?
@@ -3021,7 +3059,7 @@ test "engine t118: calibrated below trigger stays uncompacted" {
 
 test "engine t118: last measured prompt_tokens and estimate land on Turn" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
-        let port: u16 = 40005
+        let port: u16 = test_port(55)?
         let replies = [
             sse_reply([delta_chunk("答"), usage_chunk(307)], true),
             sse_reply([delta_chunk("答2")], true),
@@ -3072,7 +3110,7 @@ test "t137: overflow_400 keyword survives invalid utf8 elsewhere (lossy)" {
 
 test "t144 engine: compact_now focus reaches the summary prompt; empty focus unchanged" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
-        let port: u16 = 39877
+        let port: u16 = test_port(56)?
         let replies = [sse_reply([delta_chunk("带焦点摘要")], true)]
         let td = std.r#test.TempDir.with_prefix("t144e")?
         defer td.close()?
