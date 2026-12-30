@@ -428,7 +428,7 @@ pub fn run_turn(settings: config.Settings, mut t: Turn, mut messages: Vec<gatewa
 /// (plain text, no tools) -> summary replaces the prefix -> checkpoint frame
 /// -> Compacted 事件。摘要失败绝不中断对话：一条 Warning 事件后继续不压缩（第一层）；
 /// summary_failed 上报给 run_turn，主请求若真溢出走硬失败路径（第二层，T-14）。
-fn maybe_compact(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, settings: config.Settings, budget: u64, on_event: TurnEvent -> (), force: bool) -> CompactOutcome
+fn maybe_compact(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, settings: config.Settings, budget: u64, on_event: TurnEvent -> (), force: bool, focus: str = "") -> CompactOutcome
     needs { std.sys.Fs, std.sys.Clock, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, GatewayConsole, std.tasks.Tasks }
     fails { std.sys.IoError, std.Malformed }
 {
@@ -475,7 +475,7 @@ fn maybe_compact(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, settings: 
     let anchor = if compactor.keeps_first_user(messages.view_of()) { messages[1].content.clone() } else { "" }
     let req = [
         gateway.ChatMessage { role: "system", content: "你是对话压缩器。只输出摘要本身。" },
-        gateway.ChatMessage { role: "user", content: compactor.summarize_prompt_with_anchor(prefix.view_of(), anchor) },
+        gateway.ChatMessage { role: "user", content: compactor.summarize_prompt_with_anchor(prefix.view_of(), anchor, focus) },
     ]
     let summary = try {
         let reply = gateway.chat(settings.base_url, settings.model, req, { _delta => () })?
@@ -567,11 +567,11 @@ fn maybe_compact(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, settings: 
 
 /// T-27b: /compact 手动压缩入口：无视 should_compact 阈值，直接按 budget 计划摘要。
 /// 复用私有 maybe_compact 的同一实现路径（force=true 跳过阈值判断）。
-pub fn compact_now(settings: config.Settings, mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, on_event: TurnEvent -> ()) -> CompactOutcome
+pub fn compact_now(settings: config.Settings, mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, on_event: TurnEvent -> (), focus: str = "") -> CompactOutcome
     needs { std.sys.Fs, std.sys.Clock, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, GatewayConsole, std.tasks.Tasks }
     fails { std.sys.IoError, std.Malformed }
 {
-    return maybe_compact(mut t, mut messages, settings, budget, on_event, true)?
+    return maybe_compact(mut t, mut messages, settings, budget, on_event, true, focus)?
 }
 
 fn checkpoint_range(frames: [session.Frame], messages: [gateway.ChatMessage], through: u64, reset_seq: u64) -> (u64, session.CheckpointScope) {

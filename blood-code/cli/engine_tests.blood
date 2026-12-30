@@ -3067,3 +3067,41 @@ test "t137: overflow_400 keyword survives invalid utf8 elsewhere (lossy)" {
     let body = [255u8, 254u8, 99u8, 111u8, 110u8, 116u8, 101u8, 120u8, 116u8]
     assert overflow_400(body)
 }
+
+// ---- T-144: compact_now focus 透传进摘要请求 ----
+
+test "t144 engine: compact_now focus reaches the summary prompt; empty focus unchanged" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+        let port: u16 = 39877
+        let replies = [sse_reply([delta_chunk("带焦点摘要")], true)]
+        let td = std.r#test.TempDir.with_prefix("t144e")?
+        defer td.close()?
+        let dir = td.join("f144")?
+        let cap = td.join("cap144")?
+        std.sys.Fs.make_dir_all(cap)?
+        let t0 = turn_with_log(dir, "f144")?
+        let messages = base_messages()
+        messages.push(gateway.ChatMessage { role: "assistant", content: "长回答" })
+        messages.push(gateway.ChatMessage { role: "user", content: "追问" })
+        let src = std.tasks.CancelSource.new()
+        defer src.close()
+        scope {
+            let server = fork { fake_gateway(port, replies, src.token(), cap)? }
+            try {
+                let events = Vec.new<str>()
+                let outcome: Option<CompactOutcome> = try compact_now(settings_for(port), mut t0, mut messages, 2, { ev => events.push(event_line(ev)) }, "保留 路径X 与决策Y")
+                src.cancel()
+                let served = server.join()?
+                assert served == 1
+                let .Some(oc) = outcome else { fail std.sys.IoError { path: "compact_now failed", kind: .Other { code: 1 } } }
+                assert oc.compacted && !oc.summary_failed
+                assert events[0] == "C:带焦点摘要"
+            } catch { e => { src.cancel(); fail e } }
+        }
+        let body = std.json.decode<std.json.Value>(capture_body(cap, 0u64))?
+        let prompt = body.get("messages")?.at(1)?.get("content")?.as_str() ?? ""
+        assert prompt.contains("本次保留重点（用户指定，摘要必须优先保留）：\n保留 路径X 与决策Y\n\n")
+        // 锚点仍在焦点块之前
+        assert prompt.find("任务锚点")? < prompt.find("本次保留重点")?
+    }
+}

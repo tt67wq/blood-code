@@ -64,7 +64,7 @@ test "slash classify_action maps quit exit clear reset compact new" {
     assert cli.classify_action(cli.Slash { name: "exit", payload: "" }) == cli.Action.Quit
     assert cli.classify_action(cli.Slash { name: "clear", payload: "" }) == cli.Action.Clear
     assert cli.classify_action(cli.Slash { name: "reset", payload: "" }) == cli.Action.Reset
-    assert cli.classify_action(cli.Slash { name: "compact", payload: "" }) == cli.Action.Compact
+    assert cli.classify_action(cli.Slash { name: "compact", payload: "" }) == cli.Action.Compact { focus: "" }
     assert cli.classify_action(cli.Slash { name: "new", payload: "" }) == cli.Action.New { id: "" }
     // payload 不影响简单命令的分支
     assert cli.classify_action(cli.Slash { name: "quit", payload: "now" }) == cli.Action.Quit
@@ -119,7 +119,7 @@ test "slash classify_action unknown command yields one guidance line" {
 
 test "slash help_lines lists fx commands in fx order with padded columns" {
     let lines = cli.help_lines()
-    let cmds = ["/help", "/clear", "/new", "/reset", "/resume [number|id]", "/status", "/expand <block id|keyword>", "/effort [level]", "/skills", "/copy", "/paste", "/image <path>", "/compact", "/rename <title>", "/editor", "/quit"]
+    let cmds = ["/help", "/clear", "/new", "/reset", "/resume [number|id]", "/status", "/expand <block id|keyword>", "/effort [level]", "/skills", "/copy", "/paste", "/image <path>", "/compact [说明]", "/rename <title>", "/editor", "/quit"]
     let descs = [
         "show available slash commands",
         "start a fresh conversation while keeping managed processes",
@@ -144,8 +144,11 @@ test "slash help_lines lists fx commands in fx order with padded columns" {
         assert line.starts_with(cmds[i])
         // 列宽 19 不够长的命令不挤占其它行：长命令后直接两空格接描述
         let desc_at = if cmds[i].len() > 19u64 { cmds[i].len() + 2u64 } else { 21u64 }
-        assert line.len() == desc_at + descs[i].len()
-        assert line[desc_at..].clone() == descs[i]
+        // T-144: /compact [说明] 的「说明」是两个宽字符：列数 +2、字节数 +4，
+        // help_line 按字符数 pad → 字节切片处比列宽多 4 字节。
+        let byte_at = if cmds[i] == "/compact [说明]" { desc_at + 4u64 } else { desc_at }
+        assert line.len() == byte_at + descs[i].len()
+        assert line[byte_at..].clone() == descs[i]
     }
 }
 
@@ -211,8 +214,8 @@ test "slash effort_levels returns lexicographically sorted levels" {
 test "slash complete_command completes a unique prefix with trailing space for arg commands" {
     // 唯一匹配：/eff → /effort（带参命令，尾加空格）
     assert cli.complete_command("/eff", 0) == "/effort "
-    // 唯一匹配且无参：/comp → /compact（不加空格）
-    assert cli.complete_command("/comp", 0) == "/compact"
+    // T-144: /compact 可带说明 → 带参命令（尾加空格）
+    assert cli.complete_command("/comp", 0) == "/compact "
     // 精确已是命令：/help → /help（不加空格）
     assert cli.complete_command("/help", 0) == "/help"
 }
@@ -230,7 +233,7 @@ test "slash complete_command cycles matches and reports count" {
         seen.push(c.clone())
     }
     assert seen.contains("/clear")
-    assert seen.contains("/compact")
+    assert seen.contains("/compact ")
     assert seen.contains("/copy")
     // 轮换一圈回到起点
     assert cli.complete_command("/c", 0) == seen[0]
@@ -543,4 +546,27 @@ test "slash t87: expand classifies to Output, appears after status, completes wi
     assert cli.complete_count("/exp") == 1
     assert cli.complete_command("/exp", 0) == "/expand "
     assert cli.complete_command("/expa", 0) == "/expand "
+}
+
+// ---- T-144: /compact <说明> 本次保留重点 ----
+
+test "t144 slash: /compact payload becomes trimmed focus, bare /compact stays empty" {
+    assert cli.classify_action(cli.Slash { name: "compact", payload: "保留 路径X" }) == cli.Action.Compact { focus: "保留 路径X" }
+    assert cli.classify_action(cli.Slash { name: "compact", payload: "  保留 路径X 与 Y \t" }) == cli.Action.Compact { focus: "保留 路径X 与 Y" }
+    assert cli.classify_action(cli.Slash { name: "compact", payload: "" }) == cli.Action.Compact { focus: "" }
+    assert cli.classify_action(cli.Slash { name: "compact", payload: "   " }) == cli.Action.Compact { focus: "" }
+    // parse_slash 现状不变：payload 原样带出，trim 在 classify 层
+    assert cli.parse_slash("/compact 保留 路径X") == .Some(cli.Slash { name: "compact", payload: "保留 路径X" })
+    assert cli.parse_slash("/compact") == .Some(cli.Slash { name: "compact", payload: "" })
+}
+
+test "t144 slash: completable_commands marks compact as has_args" {
+    let found = false
+    for (cmd, has_args) in cli.completable_commands().view_of() {
+        if cmd == "compact" {
+            found = true
+            assert has_args
+        }
+    }
+    assert found
 }

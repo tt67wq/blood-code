@@ -202,13 +202,22 @@ pub fn summarize_prompt(messages: [gateway.ChatMessage]) -> str {
 }
 
 /// T-126: 带任务锚点的摘要 prompt。anchor == "" 时与 summarize_prompt(messages) 逐字节相同。
-pub fn summarize_prompt_with_anchor(messages: [gateway.ChatMessage], anchor: str) -> str {
-    if anchor.is_empty() { return summarize_prompt(messages) }
+/// T-144: focus = /compact <说明> 的本次保留重点；非空时加一段（固定在锚点块之后、材料之前），
+/// focus == "" 时与旧 2 参输出逐字节相同。
+pub fn summarize_prompt_with_anchor(messages: [gateway.ChatMessage], anchor: str, focus: str = "") -> str {
+    if anchor.is_empty() && focus.is_empty() { return summarize_prompt(messages) }
     let s = ""
     push_summary_template(mut s)
-    s.push("任务锚点（固定保留的原始请求，仅用于对齐「任务目标」，不要改写）：\n")
-    s.push(anchor)
-    s.push("\n\n")
+    if !anchor.is_empty() {
+        s.push("任务锚点（固定保留的原始请求，仅用于对齐「任务目标」，不要改写）：\n")
+        s.push(anchor)
+        s.push("\n\n")
+    }
+    if !focus.is_empty() {
+        s.push("本次保留重点（用户指定，摘要必须优先保留）：\n")
+        s.push(focus)
+        s.push("\n\n")
+    }
     push_summary_materials(mut s, messages)
     return s
 }
