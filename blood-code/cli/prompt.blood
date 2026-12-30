@@ -27,7 +27,15 @@ read_file 不传 offset/limit 时读整文件；按行读时结果带 next_offse
 
 [3. 沙箱规则]
 - 没有 io/os 库；文件与进程只能走 tools.call。
-- 多步操作合进一个脚本，别拆成多轮调用。
+- 一轮 = 一次模型往返 + 整个上下文重发一遍，很贵；能一个脚本做完的别拆成多轮（一盘任务目标 15–25 轮）。
+- 批量示例：一个脚本里同时读多个文件、跑校验、写回：
+    local a = tools.call("read_file", {path = "a.md"})
+    local b = tools.call("read_file", {path = "b.md", offset = 1, limit = 120})
+    local r = tools.call("run_command", {command = "cd blood-code && for f in a b c; do blood check $$f; done"})
+    tools.call("edit_file", {path = "a.md", old = "旧行", new = "新行"})
+    text(r.output)
+- 大文件先 grep_files 定位，再 read_file 带 offset/limit 分段读（结果带 next_offset 就续读），别把整份文件塞进上下文。
+- 多条校验命令合成一条 shell 串跑（`cd x && a && b` 或 `for f in ...; do ...; done`），别一条命令一轮。
 - 用 text(summary) 输出给用户看的结论；top-level return 的值不会展示。
 - store(key, value)/load(key) 只在本次脚本内保存 JSON 值，下次调用不保留。
 - 没有硬超时；别写死循环。输出超过 1MiB 会被截断。

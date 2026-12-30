@@ -83,6 +83,7 @@ test "system prompt covers the bridge face and omits unimplemented features" {
     }
     assert p.contains("text(")
     assert p.contains("本次脚本内")
+    assert p.contains("do blood check $$f; done")
     assert !p.contains("@options")
     assert !p.contains("timeout_ms")
     assert !p.contains("searchTools")
@@ -233,4 +234,19 @@ test "t104: empty workspace (corrupt first line) renders a blank 30-wide column"
         assert out_rows[0].starts_with("${t102_pad_right("bad_first", 18u64)}  ${t102_pad_right("", 30u64)}  ")
         assert out_rows[0].len() == 18u64 + 2u64 + 30u64 + 2u64 + 20u64 + 2u64
     }
+}
+
+test "t127 system prompt: round cost, batch example, grep-before-read, one shell for checks" {
+    let p = cli.SYSTEM_PROMPT
+    assert p.contains("一轮 = 一次模型往返")
+    assert p.contains("上下文重发")
+    assert p.contains("批量示例")
+    assert p.contains("local a = tools.call(\"read_file\"")
+    assert p.contains("local b = tools.call(\"read_file\"")
+    assert p.contains("local r = tools.call(\"run_command\"")
+    assert p.contains("tools.call(\"edit_file\"")
+    assert p.contains("grep_files 定位")
+    assert p.contains("next_offset 就续读")
+    assert p.contains("for f in ...; do ...; done")
+    assert p.contains("别一条命令一轮")
 }
