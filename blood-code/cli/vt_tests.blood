@@ -4054,12 +4054,13 @@ test "vt t57 wiring: vt_session header is two dim lines (session id + key hints)
 test "vt t58 wiring: emit_lines adds gutter to stdout and stderr, wraps long lines" {
     provide { std.sys.Stdio.Capture, std.os.Libc } {
         // cols=0（无 winsize）→ 不软件折行只加 gutter；短行/空行/残行形态
-        emit_lines([
+        let live = VtOut.live()
+        emit_lines_to([
             vt.Line { text: "短行\n", err: false },
             vt.Line { text: "\n", err: false },
             vt.Line { text: "残行", err: false },
             vt.Line { text: "警告行\n", err: true },
-        ], vt.Theme.dark())?
+        ], vt.Theme.dark(), mut live)?
         let out = std.sys.Stdio.Capture.stdout_text()?
         assert out == "  短行\n\n残行"
         let err = std.sys.Stdio.Capture.stderr_text()?
@@ -4485,7 +4486,8 @@ test "vt t64 wiring: resume prefill numbers history 1..k, realtime continues k+1
             gateway.ChatMessage { role: "user", content: "旧问二" },
         ]
         let rows = vt.prefill_lines(hist_of(hist).view_of(), vt.Theme.dark())
-        emit_lines(rows.view_of(), vt.Theme.dark())?
+        let live = VtOut.live()
+        emit_lines_to(rows.view_of(), vt.Theme.dark(), mut live)?
         let messages = Vec.new<gateway.ChatMessage>()
         messages.push(gateway.ChatMessage { role: "system", content: "sys" })
         // resume 初始化：ctx.user_count = 历史可见 user 数

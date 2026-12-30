@@ -117,12 +117,7 @@ priv fn margined_rows(text: str, raw: bool, cols: u64, th: vt.Theme, user: u64, 
 
 /// vt.Line 列落到标准流：Warning → stderr，其余 stdout（只追加）。
 /// T-58: 内容统一左 gutter 2 列 + 右留白 2 列（ANSI 感知软件折行）。
-pub fn emit_lines(lines: [vt.Line], th: vt.Theme) needs { std.sys.Stdio, std.os.Libc } fails { std.sys.IoError } {
-    let live = VtOut.live()
-    emit_lines_to(lines, th, mut live)?
-}
-
-/// T-155: emit_lines 的 VtOut 面（ctx.out 注入；旧签名保持 live 直写）。
+/// T-155: 单一输出口 VtOut（ctx.out 注入；live 默认逐字节直写 Stdio）。
 fn emit_lines_to(lines: [vt.Line], th: vt.Theme, mut out: VtOut) needs { std.sys.Stdio, std.os.Libc } fails { std.sys.IoError } {
     let cols = out_cols()
     for l in lines {
