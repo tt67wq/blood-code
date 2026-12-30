@@ -1465,7 +1465,7 @@ test "vt t64: plain user_line keeps rail/chip structure + OSC133, zero SGR" {
 
 test "vt t64: wrap_user long CJK — every physical row starts with rail, right margin kept, no lost chars" {
     let th = Theme.dark()
-    // cols=20 → usable=16；首行 chip " you #1 " 占 9 列（内容列），rail 2 列另计
+    // cols=20 → usable=16；首行两空格+chip " you #1 " 占 10 列（内容列），rail 1 列另计
     let text = std.text.repeat("汉", 20)
     let rows = wrap_user(user_line(text, 1, th), 1, 20, th)
     assert rows.len() > 1
@@ -1503,9 +1503,9 @@ test "vt t64: wrap_user multiline input — each embedded-newline row gets rail"
 
 test "vt t64: wrap_user OSC133 zero-width — not counted in wrap width, survives wrap path" {
     let th = Theme.dark()
-    // cols=20 usable=16：首行 chip 9 列 + 3 个汉字(6) = 15 恰好一行
+    // cols=21 usable=17：首行 rail+两空格+chip 11 列 + 3 个汉字(6) = 17 恰好一行
     let text = std.text.repeat("汉", 3)
-    let rows = wrap_user(user_line(text, 1, th), 1, 20, th)
+    let rows = wrap_user(user_line(text, 1, th), 1, 21, th)
     assert rows.len() == 1
     assert rows[0].contains("\u{1b}]133;A\u{7}")
     assert rows[0].contains("\u{1b}]133;B\u{7}")
