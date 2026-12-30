@@ -1,0 +1,60 @@
+namespace session
+
+@derive(Copy)
+pub struct ForkStats {
+    /// Frames in the new session (session_created + copied item frames).
+    pub frames: u64,
+    /// Highest copied turn (0 when the copy holds no turn > 0).
+    pub turns: u64,
+}
+
+/// T-146: copy a session into new_id. With through_turn == 0 copy the whole
+/// session as-is; otherwise copy turn-0 frames (header/title) plus frames with
+/// turn <= through_turn, requiring through_turn to exist and end in a plain
+/// assistant text frame (a completed turn). The same verified snapshot and
+/// publishing path as slim are used; errors match slim.
+pub fn fork(root: str, id: str, new_id: str, through_turn: u64 = 0) -> ForkStats
+    needs { std.sys.Fs }
+    fails { CopyError, BadLine, std.sys.IoError, std.Malformed, std.json.Bad }
+{
+    let copy = SessionCopy.begin(root, id, new_id)?
+    errdefer { copy.discard() }
+    let n = copy.frames.len()
+    let max_turn = 0u64
+    for i in 0..n {
+        if copy.frames[i].turn > max_turn { max_turn = copy.frames[i].turn }
+    }
+    if through_turn > 0u64 {
+        if through_turn > max_turn {
+            fail CopyError { why: "turn ${through_turn} exceeds the last turn ${max_turn}" }
+        }
+        let found = false
+        let last = 0u64
+        for i in 0..n {
+            if copy.frames[i].turn == through_turn {
+                found = true
+                last = i
+            }
+        }
+        if !found { fail CopyError { why: "turn ${through_turn} has no frames" } }
+        let end = copy.frames[last]
+        if end.item_type != "assistant" || !end.tool_calls_json.is_empty() {
+            fail CopyError { why: "turn ${through_turn} is incomplete: last frame is not plain assistant text" }
+        }
+    }
+    let selected = Vec.new<u64>()
+    let turns = 0u64
+    for i in 1..n {
+        let f = copy.frames[i]
+        if through_turn == 0u64 || f.turn <= through_turn {
+            selected.push(i)
+            if f.turn > turns { turns = f.turn }
+        }
+    }
+    for i in selected.view_of() {
+        copy.append(i)?
+    }
+    let frames = copy.log.seq_now()
+    copy.publish()?
+    return ForkStats { frames: frames, turns: turns }
+}

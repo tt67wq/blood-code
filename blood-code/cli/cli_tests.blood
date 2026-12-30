@@ -732,7 +732,7 @@ test "t138 read_stdin_text: raw helper returns empty on empty stdin and lossy te
 }
 
 test "t138 usage documents --stdin for ask and resume" {
-    assert cli.USAGE.contains("[\"一句话\" | --stdin | --continue [\"一句话\"] | --resume <id> [\"一句话\" | --stdin] | --list | --slim <id>]")
+    assert cli.USAGE.contains("[\"一句话\" | --stdin | --continue [\"一句话\"] | --resume <id> [\"一句话\" | --stdin] | --list | --slim <id> | --fork <id> [--turn <n>]]")
 }
 
 // ---- T-141: /resume 列表优先显示已保存标题 ----
@@ -888,4 +888,166 @@ test "t143 continue_id: skips newest corrupt or missing-newline logs and takes n
         std.sys.Fs.set_times(bad_path, .Omit, .At { value: std.time.Timestamp { ns: 4_000 } })?
         assert cli.continue_id("/home", "/ws/a")? == "middle"
     }
+}
+
+// ---- T-146: #36 --fork <id> [--turn <n>] 复制已完成轮次为新会话 ----
+
+test "t146 parse_args: --fork id and optional positive --turn" {
+    let a = cli.parse_args(["--fork", "abc"])?
+    assert a.mode == "fork" && a.id == "abc" && a.turn == 0
+    assert a.message == "" && !a.stdin && a.effort == "" && a.model == ""
+    let b = cli.parse_args(["--fork", "abc", "--turn", "2"])?
+    assert b.mode == "fork" && b.id == "abc" && b.turn == 2
+    let c = cli.parse_args(["--turn", "3", "--fork", "abc"])?
+    assert c.mode == "fork" && c.id == "abc" && c.turn == 3
+}
+
+test "t146 parse_args: --turn alone/bad values, duplicate fork/turn and conflicts are BadArgs" {
+    let turn_alone = try { let _ = cli.parse_args(["--turn", "2"])?
+        false
+    } catch { cli.BadArgs { .. } => true }
+    assert turn_alone
+    let zero = try { let _ = cli.parse_args(["--fork", "abc", "--turn", "0"])?
+        false
+    } catch { cli.BadArgs { .. } => true }
+    assert zero
+    let alpha = try { let _ = cli.parse_args(["--fork", "abc", "--turn", "abc"])?
+        false
+    } catch { cli.BadArgs { .. } => true }
+    assert alpha
+    let neg = try { let _ = cli.parse_args(["--fork", "abc", "--turn", "-1"])?
+        false
+    } catch { cli.BadArgs { .. } => true }
+    assert neg
+    let no_turn_val = try { let _ = cli.parse_args(["--fork", "abc", "--turn"])?
+        false
+    } catch { cli.BadArgs { .. } => true }
+    assert no_turn_val
+    let no_fork_val = try { let _ = cli.parse_args(["--fork"])?
+        false
+    } catch { cli.BadArgs { .. } => true }
+    assert no_fork_val
+    let bad_id = try { let _ = cli.parse_args(["--fork", "../x"])?
+        false
+    } catch { cli.BadArgs { .. } => true }
+    assert bad_id
+    let dup_fork = try { let _ = cli.parse_args(["--fork", "a", "--fork", "b"])?
+        ""
+    } catch { cli.BadArgs { why } => why }
+    assert dup_fork == "--fork given more than once"
+    let dup_turn = try { let _ = cli.parse_args(["--fork", "a", "--turn", "1", "--turn", "2"])?
+        false
+    } catch { cli.BadArgs { .. } => true }
+    assert dup_turn
+    let with_resume = try { let _ = cli.parse_args(["--fork", "a", "--resume", "b"])?
+        false
+    } catch { cli.BadArgs { .. } => true }
+    assert with_resume
+    let resume_before = try { let _ = cli.parse_args(["--resume", "b", "--fork", "a"])?
+        false
+    } catch { cli.BadArgs { .. } => true }
+    assert resume_before
+    let with_list = try { let _ = cli.parse_args(["--fork", "a", "--list"])?
+        false
+    } catch { cli.BadArgs { .. } => true }
+    assert with_list
+    let list_before = try { let _ = cli.parse_args(["--list", "--fork", "a"])?
+        false
+    } catch { cli.BadArgs { .. } => true }
+    assert list_before
+    let with_slim = try { let _ = cli.parse_args(["--fork", "a", "--slim", "b"])?
+        false
+    } catch { cli.BadArgs { .. } => true }
+    assert with_slim
+    let slim_before = try { let _ = cli.parse_args(["--slim", "b", "--fork", "a"])?
+        false
+    } catch { cli.BadArgs { .. } => true }
+    assert slim_before
+    let with_continue = try { let _ = cli.parse_args(["--fork", "a", "--continue"])?
+        false
+    } catch { cli.BadArgs { .. } => true }
+    assert with_continue
+    let continue_before = try { let _ = cli.parse_args(["--continue", "--fork", "a"])?
+        false
+    } catch { cli.BadArgs { .. } => true }
+    assert continue_before
+    let with_stdin = try { let _ = cli.parse_args(["--fork", "a", "--stdin"])?
+        false
+    } catch { cli.BadArgs { .. } => true }
+    assert with_stdin
+    let stdin_before = try { let _ = cli.parse_args(["--stdin", "--fork", "a"])?
+        false
+    } catch { cli.BadArgs { .. } => true }
+    assert stdin_before
+    let with_positional = try { let _ = cli.parse_args(["--fork", "a", "hello"])?
+        false
+    } catch { cli.BadArgs { .. } => true }
+    assert with_positional
+    let with_model = try { let _ = cli.parse_args(["--fork", "a", "--model", "B"])?
+        false
+    } catch { cli.BadArgs { .. } => true }
+    assert with_model
+    let with_effort = try { let _ = cli.parse_args(["--fork", "a", "--effort", "high"])?
+        false
+    } catch { cli.BadArgs { .. } => true }
+    assert with_effort
+}
+
+test "t146 fork_session: prints only new id; new session is listed and resumable" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sim.SimClockStore(), std.sim.SimClock, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home")])?), std.sys.Stdio.Capture } {
+        std.sys.Fs.make_dir_all("/home/.blood-code/sessions/v2/srcfork")?
+        std.sys.write_text("/home/.blood-code/settings.json",
+            "{\"provider\":\"fake\",\"providers\":{\"fake\":{\"base_url\":\"http://127.0.0.1:3425/v1\"}},\"models\":{\"fake\":\"fake-model\"}}")?
+        let src = cli.resume_dir("/home", "srcfork")
+        let log = session.Log.create(src, "srcfork", "/ws")?
+        log.append_title("复制标题")?
+        log.append_user(1, "q1")?
+        log.append_assistant(1, "a1")?
+        log.append_user(2, "q2")?
+        log.append_assistant(2, "a2")?
+        let rc = cli.fork_session("srcfork", 1)?
+        assert rc == 0
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        let lines = std.text.lines(out)
+        assert lines.len() == 1
+        let new_id = lines[0]
+        assert session.valid_id(new_id) && new_id != "srcfork"
+        let frames = session.replay("${cli.resume_dir("/home", new_id)}/log.jsonl")?
+        assert frames.len() == 4
+        assert frames[1].item_type == "title" && frames[1].text == "复制标题"
+        assert frames[3].turn == 1 && frames[3].text == "a1"
+        let rows = cli.recent_sessions("/home")?
+        let found = false
+        let row_ws = ""
+        let row_title = ""
+        for row in rows.view_of() {
+            if row.id == new_id {
+                found = true
+                row_ws = row.workspace.clone()
+                row_title = row.title.clone()
+            }
+        }
+        assert found && row_ws == "/ws" && row_title == "复制标题"
+        let t = cli.prepare_resume(new_id, ["接着问"])?
+        assert t.turn == 2
+        assert t.history.len() == 2
+        assert t.history[0].content == "q1" && t.history[1].content == "a1"
+    }
+}
+
+test "t146 fork_session: missing source prints one error line and exits 1" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sim.SimClockStore(), std.sim.SimClock, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home")])?), std.sys.Stdio.Capture } {
+        let rc = cli.fork_session("nosuch", 0)?
+        assert rc == 1
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        assert out == ""
+        let err = std.sys.Stdio.Capture.stderr_text()?
+        let lines = std.text.lines(err)
+        assert lines.len() == 1
+        assert lines[0].contains("cannot fork session:") && lines[0].contains("no such session: nosuch")
+    }
+}
+
+test "t146 usage documents --fork and --turn" {
+    assert cli.USAGE.contains("--fork <id> [--turn <n>]")
 }
