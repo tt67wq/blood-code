@@ -256,7 +256,7 @@ priv fn stack_str(l: std.ffi.Ptr<u8>, idx: i32) -> str needs { LuaC, std.Unsafe,
     for i in 0..n {
         bytes[i] = ptr.read_at(i)
     }
-    return bytes.to_str() ?? ""
+    return std.text.from_utf8_lossy(bytes)
 }
 
 /// Reads the error object at the stack top. Strings/numbers come straight
