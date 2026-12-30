@@ -123,7 +123,7 @@ test "vt wiring: real engine turn streams append-only lines + status into Stdio"
                 let out = std.sys.Stdio.Capture.stdout_text()?
                 // user 行普通打印（进 scrollback），⚙ 两行，流式正文，收尾状态行
                 // T-45: 实时 user 行带 cyan+bold 前缀（vt_turn 路径），正文默认色
-                assert out.contains("\u{1b}]133;A\u{7}\u{1b}[38;5;255m▌\u{1b}[0m \u{1b}[1;7;38;5;255m you #1 \u{1b}[0m\u{1b}]133;B\u{7}跑个工具\n")
+                assert out.contains("\u{1b}]133;A\u{7}\u{1b}[38;5;255m▌\u{1b}[0m  \u{1b}[1;7;38;5;255m you #1 \u{1b}[0m\u{1b}]133;B\u{7}跑个工具\n")
                 assert out.contains("  \u{1b}[38;5;245m╭─ \u{1b}[1;38;5;255mcodemode\u{1b}[0m ")
                 assert out.contains("  \u{1b}[38;5;245m│\u{1b}[0m vt-e2e-ok\n")
                 assert out.contains(" Took ")
@@ -1045,7 +1045,7 @@ test "vt t35 markdown: vt_turn renders **bold** delta as ANSI and flushes at tur
                 assert served == 1
                 let out = std.sys.Stdio.Capture.stdout_text()?
                 // T-45: user 行 cyan+bold 前缀；assistant 正文仍走 Markdown 渲染
-                assert out.contains("\u{1b}]133;A\u{7}\u{1b}[38;5;255m▌\u{1b}[0m \u{1b}[1;7;38;5;255m you #1 \u{1b}[0m\u{1b}]133;B\u{7}渲染我\n")
+                assert out.contains("\u{1b}]133;A\u{7}\u{1b}[38;5;255m▌\u{1b}[0m  \u{1b}[1;7;38;5;255m you #1 \u{1b}[0m\u{1b}]133;B\u{7}渲染我\n")
                 assert out.contains("\n\u{1b}[38;5;255m▎\u{1b}[0m \u{1b}[1;38;5;255mblood-code:\u{1b}[0m \u{1b}[1mb\u{1b}[0m\n")
                 assert !out.contains("**b**")
                 assert out.contains("ctx ")
@@ -3625,7 +3625,7 @@ test "vt t57 wiring: turn prints leading blank line and S_MD prefix on first bod
                 assert served == 1
                 let out = std.sys.Stdio.Capture.stdout_text()?
                 // E: you: 行前有空行（回合留白）
-                assert out.contains("\n\u{1b}]133;A\u{7}\u{1b}[38;5;255m▌\u{1b}[0m \u{1b}[1;7;38;5;255m you #1 \u{1b}[0m\u{1b}]133;B\u{7}问\n")
+                assert out.contains("\n\u{1b}]133;A\u{7}\u{1b}[38;5;255m▌\u{1b}[0m  \u{1b}[1;7;38;5;255m you #1 \u{1b}[0m\u{1b}]133;B\u{7}问\n")
                 // E: 首条正文首行加 S_MD，后续行不加
                 assert out.contains("\n\u{1b}[38;5;255m▎\u{1b}[0m \u{1b}[1;38;5;255mblood-code:\u{1b}[0m 首行\n\u{1b}[38;5;255m▎\u{1b}[0m 次行\n")
                 let err = std.sys.Stdio.Capture.stderr_text()?
