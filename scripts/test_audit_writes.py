@@ -139,6 +139,42 @@ std.sys.Stdio.eprintln("top level")
                          [(2, "outer"), (4, "outer"), (5, "outer"),
                           (9, "inner"), (11, "<top-level>")])
 
+    def test_dotted_method_names_are_enclosing_fn(self):
+        self.repo.add_file("blood-code/m.blood", """\
+pub fn BusyView.clear(mut v: BusyView) {
+    std.sys.Stdio.write_out(a)?
+}
+priv fn Vt.Out.flush(mut o: Vt.Out) {
+    std.sys.Stdio.eprintln("x")
+}
+fn plain() {
+    std.sys.Stdio.write_err_bytes(b)?
+}
+""")
+        sites = audit_writes.scan_repo(self.repo.root)
+        self.assertEqual([(s.line, s.function) for s in sites],
+                         [(2, "BusyView.clear"), (5, "Vt.Out.flush"),
+                          (8, "plain")])
+
+    def test_multiline_fn_with_needs_fails_clauses(self):
+        self.repo.add_file("blood-code/n.blood", """\
+fn outer(mut t: Turn) -> u8
+    needs { std.sys.Stdio, std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed }
+{
+    std.sys.Stdio.write_out(a)?
+    std.sys.Stdio.eprintln("x")
+}
+fn after() {
+    std.sys.Stdio.write_out(b)?
+}
+std.sys.Stdio.eprintln("really top level")
+""")
+        sites = audit_writes.scan_repo(self.repo.root)
+        self.assertEqual([(s.line, s.function) for s in sites],
+                         [(5, "outer"), (6, "outer"), (9, "after"),
+                          (11, "<top-level>")])
+
     def test_string_literal_containing_call_does_not_count(self):
         self.repo.add_file("blood-code/s.blood",
                            'fn f() {\n    let msg = "Stdio.write_out(x)"\n}\n')

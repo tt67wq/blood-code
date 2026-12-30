@@ -36,7 +36,8 @@ WRITE_PRIMITIVES = (
 _CALL_RE = re.compile(
     r"Stdio\.(" + "|".join(sorted(WRITE_PRIMITIVES, key=len, reverse=True)) + r")\s*\("
 )
-_FN_RE = re.compile(r"\b(?:pub\s+|priv\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(")
+_FN_RE = re.compile(r"\b(?:pub\s+|priv\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)\s*\(")
+_CLAUSE_RE = re.compile(r"\b(?:needs|fails)\s*\{")
 
 
 class Site(NamedTuple):
@@ -89,23 +90,58 @@ def strip_code(line, in_triple):
 
 
 def scan_file(rel, text):
-    """Yield Site hits for one file; enclosing fn via brace-depth tracking."""
+    """Yield Site hits for one file; enclosing fn via brace-depth tracking.
+
+    A `fn` declaration may span lines (the `needs {...}` / `fails {...}`
+    clauses sit between the signature and the body `{`); its scope starts
+    at the body brace, and clause braces are excluded from fn scope.
+    """
     sites = []
     depth = 0
-    active = None  # (fn name, depth at declaration)
+    active = None   # (fn name, body depth); None outside any fn
+    pending = None  # fn name seen, body `{` not reached yet
+    clause_depth = None  # depth inside a needs/fails clause, else None
     in_triple = False
     for lineno, raw in enumerate(text.splitlines(), 1):
         code, in_triple = strip_code(raw, in_triple)
         fn = _FN_RE.search(code)
         if fn:
-            active = (fn.group(1), depth)
+            pending = fn.group(1)
+        # Drop needs/fails clause text (incl. braces) before balancing depth.
+        kept = []
+        i = 0
+        while i < len(code):
+            if clause_depth is None:
+                m = _CLAUSE_RE.match(code, i)
+                if m and (i == 0 or not (code[i - 1].isalnum() or code[i - 1] == "_")):
+                    clause_depth = 1
+                    i = m.end()
+                    continue
+                kept.append(code[i])
+                i += 1
+                continue
+            if code[i] == "{":
+                clause_depth += 1
+            elif code[i] == "}":
+                clause_depth -= 1
+                if clause_depth == 0:
+                    clause_depth = None
+            i += 1
+        code = "".join(kept)
         for m in _CALL_RE.finditer(code):
             sites.append(Site(rel, lineno,
                               active[0] if active else "<top-level>",
                               m.group(1)))
-        depth += code.count("{") - code.count("}")
-        if active and depth <= active[1]:
-            active = None
+        for ch in code:
+            if ch == "{":
+                depth += 1
+                if pending is not None:
+                    active = (pending, depth)
+                    pending = None
+            elif ch == "}":
+                depth -= 1
+                if active and depth < active[1]:
+                    active = None
     return sites
 
 
