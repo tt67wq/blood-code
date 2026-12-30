@@ -88,7 +88,8 @@ M0–M5 + T-16..T-133 全部完成（详情见 git log 与 .agents/tasks/）；�
 - tui：包要 ffi: Ffi {}；main 提供 Host/Libc/ExitCleanup/terminal.HostSys/TermWakeCtlSys；测试用 tui.TestApp
 - Blood 语法：Option<T>；无 as 用 .to_u64()；! 非 not；try { expr? } catch { _ => ... }；${...} 内不转义引号；切片 s[a..b]（view 要 .clone()）
 - 测试：内存盘 provide { std.sim.SimDisk(), std.sys.SimFs, ... }；写文件走 std.sys.Fs.write_all；TempDir path() 无 ?；assert 不支持消息参数
-- fuzz/性质测试（工具自带，仓库当前 0 处使用）：`blood test --seeds 0:32` / `--fuzz 30s` / `--replay bt1_…` / `--guard` / `--asan`；`test "x" (seed: u64, mut t: std.Tape)` 里 `t.pick(n)` / `t.draw<T>()` 自动 shrink；`pkg/verify` 的 `verify.property(seed:, trials:)` / `verify.compare` / `Model<S,A>`
+- fuzz/性质测试（工具自带，T-131/132/133 已用 `(seed, mut t: std.Tape)`）：`blood test --seeds 0:32` / `--fuzz 30s` / `--replay bt1_…` / `--guard` / `--asan`；`test "x" (seed: u64, mut t: std.Tape)` 里 `t.pick(n)` / `t.draw<T>()` 自动 shrink；`pkg/verify` 的 `verify.property(seed:, trials:)` / `verify.compare` / `Model<S,A>`
+- **conductor ownership**：`.agents/tasks/<id>/manifest.json` 的 `ownership` 一律写目录前缀（`blood-code/vt/`，不是 glob `**`）——`jev.py precheck` 用字面 `f.startswith(p)`，glob 不展开会误报越界；不连续路径列多个前缀
 - 磁盘格式测试覆盖平铺+嵌套 JSON（ISSUE-1）；seal 入参=不含顶层闭括号的前缀；worker 自报校验不可信，conductor 独立复核
 - **CRC 复核**：`payload_crc`=std.hash.crc32c（session/main.blood:4），`seal` 补唯一 `}`（:13）。整行 = `<payload>,"crc":"<8位小写hex>"}`；`i=line.rfind(b',"crc"')` → crc32c(line[:i])（不加 `}`）比 `int(j['crc'],16)`；禁止 json.dumps 重序列化；帧类型字段是顶层 `type` 非 `item_type`
 - **Channel/Sink 线性契约（T-24）**：Sink 进 fork 必须在 job 内 `ch.sink()`；泵收尾用 `sink.release()` 非 `close()`（close 后 `into_vec` 掉尾字节）；`try_send` 的结果必须 match；join 泵之后再 `into_vec` 排干
