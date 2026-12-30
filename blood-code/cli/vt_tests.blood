@@ -3772,7 +3772,7 @@ test "vt t54 wiring: raw_loop second multiline redraw returns from caret to bloc
 test "vt t57 wiring: turn prints leading blank line and S_MD prefix on first body line only" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
     provide { std.sys.Stdio.Capture } {
-        let port: u16 = 39971
+        let port: u16 = 41000  // T-148: 原 39971 与他测试撞车，改唯一端口
         let replies = [sse_reply([delta_chunk("首行\n次行")], true)]
         let td = std.r#test.TempDir.with_prefix("t57e1")?
         defer td.close()?
@@ -3806,7 +3806,7 @@ test "vt t57 wiring: turn prints leading blank line and S_MD prefix on first bod
 test "vt t57 wiring: tool card before body — prefix lands on first body line, not the card" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
     provide { std.sys.Stdio.Capture } {
-        let port: u16 = 39972
+        let port: u16 = 41001  // T-148: 原 39972 与他测试撞车，改唯一端口
         let script_args = "{\"script\": \"text(\\\"t57-tool\\\")\"}"
         let replies = [
             sse_reply([tool_chunk("call_v1", script_args), finish_chunk()], true),
@@ -3906,7 +3906,7 @@ test "vt t58 wiring: raw emit converts wrapped lines to CRLF with gutter" {
 test "vt t59 wiring: thinking collapses to label + 3 preview lines + fold note before body" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
     provide { std.sys.Stdio.Capture } {
-        let port: u16 = 39981
+        let port: u16 = 41002  // T-148: 原 39981 与他测试撞车，改唯一端口
         // 5 行思考 + 正文：标签 + 3 预览 + 折叠 2 行注 + S_MD 正文
         let replies = [
             sse_reply([reasoning_chunk("l1\nl2\nl3\nl4\nl5\n"), delta_chunk("答案")], true),
@@ -3949,7 +3949,7 @@ test "vt t59 wiring: thinking collapses to label + 3 preview lines + fold note b
 test "vt t59 wiring: short thinking (<=3 lines) has no fold note; thinking-only turn settles at end" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
     provide { std.sys.Stdio.Capture } {
-        let port: u16 = 39982
+        let port: u16 = 41003  // T-148: 原 39982 与他测试撞车，改唯一端口
         let replies = [
             sse_reply([reasoning_chunk("只想不答\n")], true),
         ]
@@ -3986,7 +3986,7 @@ test "vt t59 wiring: short thinking (<=3 lines) has no fold note; thinking-only 
 
 test "vt t63 wiring: suggest_pump fetches suggestion via gateway, sanitized result on channel" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
-        let port: u16 = 39831
+        let port: u16 = 41004  // T-148: 原 39831 与他测试撞车，改唯一端口
         let replies = [ sse_reply([delta_chunk("  \"继续吧\"  ")], true) ]
         let url = "http://127.0.0.1:${port}/v1"
         let src = std.tasks.CancelSource.new()
@@ -4018,7 +4018,7 @@ test "vt t63 wiring: suggest_pump fetches suggestion via gateway, sanitized resu
 
 test "vt t63 wiring: NONE suggestion arrives as None (silent drop)" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
-        let port: u16 = 39832
+        let port: u16 = 41005  // T-148: 原 39832 与他测试撞车，改唯一端口
         let replies = [ sse_reply([delta_chunk("NONE")], true) ]
         let url = "http://127.0.0.1:${port}/v1"
         let src = std.tasks.CancelSource.new()
@@ -4051,7 +4051,7 @@ test "vt t63 wiring: full raw-loop steps — turn completes, ghost appears, Tab 
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
     provide { std.sys.Stdio.Capture } {
         std.sys.Stdio.Capture.set_tty(true)
-        let port: u16 = 39833
+        let port: u16 = 41006  // T-148: 原 39833 与他测试撞车，改唯一端口
         let replies = [
             sse_reply([delta_chunk("要不要继续？")], true),
             sse_reply([delta_chunk("继续吧")], true),
@@ -4889,7 +4889,7 @@ test "vt t124 image mime: replayed attachments declare per-file MIME in data URL
 test "vt t125 wiring: thinking rail, fold note, blank line, bold label and wrapped rail rows" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
     provide { std.sys.Stdio.Capture } {
-        let port: u16 = 39885
+        let port: u16 = 41007  // T-148: 原 39885 与他测试撞车，改唯一端口
         let replies = [
             sse_reply([reasoning_chunk("t1\nt2\nt3\nt4\nt5\n"), delta_chunk("答案首行\n次行")], true),
         ]
