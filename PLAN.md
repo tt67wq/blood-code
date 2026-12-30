@@ -51,7 +51,7 @@ blood-code/            # 仓库根：PLAN.md fixtures/ Makefile bin/(gitignore)
 
 ## 7. 里程碑台账
 
-M0–M5 + T-16..T-137 全部完成（详情见 git log 与 .agents/tasks/）；当前 800 测试绿，blood 0.0.26。
+M0–M5 + T-16..T-139 全部完成（详情见 git log 与 .agents/tasks/）；当前 808 测试绿，blood 0.0.26。
 已完成项见 §8 留档。
 
 ### 未完成
@@ -62,8 +62,6 @@ M0–M5 + T-16..T-137 全部完成（详情见 git log 与 .agents/tasks/）；�
 - [ ] #41 Ctrl+G 外部编辑器编辑当前草稿（M/低）
 - [ ] #8 /resume 列表优先显示已保存标题（M/低）
 - [ ] #38 `--continue` 继续当前目录最近有效会话（M/中，依赖 #24/#35）
-- [ ] #11 摘要材料保留 tool_call_id 与任务进展（S/低）
-- [ ] #49 `--stdin` 管道作为单轮消息（S/低）
 
 **中价值（质量基建）**
 - [ ] `make probe` 复测盘脚本化：固定任务+图 → 轮数 / tools.call / 耗时 / 压缩次数，存 `.agents/probes/`（S/低）
@@ -94,7 +92,7 @@ M0–M5 + T-16..T-137 全部完成（详情见 git log 与 .agents/tasks/）；�
 
 ### PR 台账（tt67wq/blood-code，2026-12-30）
 
-- 已合入 main（`672`→`795` 测试绿）：T-123→T-130 见下留档；PR #17/#22/#29/#28/#48/#4/#5/#2 等单未关；未 push。
+- 已合入 main（`672`→`808` 测试绿）：T-123→T-130 见下留档；PR #17/#22/#29/#28/#48/#4/#5/#2 等单未关；未 push。
 - 已闭（已被 main 取代）：#54（重复 B/T-81）、#52（重复 theme）、#20（重复窄表格）；#54 的 hardlink 防 TOCTOU / compactor 工具 ID 校验留作可选加固。
 - 2026-12-29 巡检（T-89，表 `.agents/tasks/T-89/triage.md`）：关闭已在 main 的 8 个；高/中价值 23 + 存疑 2 录入「未完成」；低价值 9 个不入 PLAN。
 
@@ -104,6 +102,8 @@ M0–M5 + T-16..T-137 全部完成（详情见 git log 与 .agents/tasks/）；�
 
 ### 已完成（留档）
 
+- T-138 `a58ba4a`（808）：#49 `--stdin` 单轮消息（`Args.stdin`；与位置消息/`--list`/`--slim` 冲突 BadArgs，可与 `--resume <id>` 组合；stdin `from_utf8_lossy`，空白→NoMessage；usage 抽 `USAGE`）+8 测试。
+- T-139 `2545e72`（800）：#11 摘要材料 tool 消息带 `tool_call_id:` 行；模板加 `## 任务进展`（五→六小节）；`push_summary_template`/`push_summary_materials` 抽公共 helper 消掉 T-126 两处 prompt 复制。
 - T-137 `73d7f77`（800）：静默失败审计（`audit.md` 80 处逐条定性 S=74/F=6/X=0）；6 处 T-130 类 `?? ""` 吞非法 UTF-8 改 `from_utf8_lossy`（take_line/cooked EOF×2/busy 粘贴/Editor 粘贴/overflow_400）+5 回归；20 处 `catch { _ =>` 加注。高价值区清空。
 - T-136 `df23d90`（795）：user 行 rail 与 ` you #N ` 徽标间改两空格（`user_line`）；`vt/fuzz_tests.blood` t131 checker 对极窄列（usable<11 徽标折行）改字符守恒 + 宽度上界，cols=0 仍逐字节。
 - T-134 `dbbcf84`（795）：compactor 纯函数性质测试（`compactor/fuzz_tests.blood` 7 条 tape 测试，tests-only）：触发点/估算/plan 不变量/锚点 prompt 剥离后逐字节等价。
