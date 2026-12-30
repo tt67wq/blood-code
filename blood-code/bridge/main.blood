@@ -69,6 +69,7 @@ fn error_json(msg: str) -> str {
 }
 
 fn arg_str(args: std.json.Value, key: str) -> str fails { ToolError } {
+    // T-137 安全: catch-all 立即转显式 ToolError（带字段名），不吞错
     let x = try { args.get(key)? } catch { _ => fail ToolError { msg: "missing field: ${key}" } }
     let .Some(s) = x.as_str() else { fail ToolError { msg: "field ${key} must be a string" } }
     return s

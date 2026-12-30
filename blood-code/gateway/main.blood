@@ -291,6 +291,7 @@ pub fn delta_text(data: str) -> str {
         let v = std.json.decode<std.json.Value>(data)?
         let c = v.get("choices")?.at(0)?.get("delta")?.get("content")?
         c.as_str() ?? ""
+    // T-137 安全: 契约锁定（t135 fuzz）：坏 JSON/缺字段/类型错一律 ""，SSE 流不因此中断
     } catch { _ => "" }
 }
 

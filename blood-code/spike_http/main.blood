@@ -22,6 +22,7 @@ fn delta_text(data: str) -> str {
         let v = std.json.decode<std.json.Value>(data)?
         let c = v.get("choices")?.at(0)?.get("delta")?.get("content")?
         c.as_str() ?? ""
+    // T-137 安全: spike 探针 best-effort，与 gateway.delta_text 同契约（坏块→""）
     } catch { _ => "" }
 }
 

@@ -74,7 +74,8 @@ fn token_pipe_bridge(cancel: Option<std.tasks.CancelToken>, stop: std.tasks.Canc
 /// T-53: 400 错误体是否明确上下文溢出（大小写不敏感关键词：context/token/
 /// length/overflow/too long）。无关键词 → false（普通坏请求，不声称溢出）。
 fn overflow_400(body: [u8]) -> bool {
-    let text = std.text.from_utf8_slice(body) ?? ""
+    // T-137 修复: lossy 解码——错误体局部非法字节不再隐藏溢出关键词（错误归因）
+    let text = std.text.from_utf8_lossy(body)
     let lower = std.text.lower(text)
     return lower.contains("context") || lower.contains("token") || lower.contains("length") || lower.contains("overflow") || lower.contains("too long")
 }
