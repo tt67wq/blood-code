@@ -53,12 +53,14 @@ blood-code/            # 仓库根：PLAN.md fixtures/ Makefile bin/(gitignore)
 
 ## 7. 里程碑台账
 
-M0–M5 + T-16..T-125 全部完成（详情见 git log 与 .agents/tasks/）；当前 744 测试绿，blood 0.0.26。
+M0–M5 + T-16..T-126 全部完成（详情见 git log 与 .agents/tasks/）；当前 748 测试绿，blood 0.0.26。
 已完成项见 §8 留档。
 
 ### 未完成
 
 **高价值**
+- [ ] codemode 轮次开销：健康盘 18f594c349f4d990 seq 2438–2666 共 110 轮 / 1069s，106 轮只调 1 个 tools.call、6 次压缩、11 轮 ≥20s 合计 405s；prompt [3]/[4] 已写「多步操作合进一个脚本」但没管住。改：① prompt 写明一轮 = 一次往返 + 全上下文重发的代价，给一个脚本里批量 read/write/run_command 的示例；② 大文件先 grep 定位再分段读，别整份进上下文；③ 多条校验命令一条 shell 串跑（`for f in ...; do ...; done`）。目标 15–25 轮/盘（S/低；改 `cli/prompt.blood` + prompt 断言测试）
+- [ ] 图片附件路径对模型可见：user content 只有 `[image #N]` 占位，图存 `<session_dir>/images/N.png`（gateway 以 base64 发出），模型找图只能翻 /var/folders 临时目录 + 全盘 find（健康盘为此约 20 轮）。改：turn context 加 session dir，或占位后附相对路径 `[image #1] images/1.png`（S/低）
 
 **中价值**
 - [ ] #24 续写前拒绝缺末尾换行的日志（M/低，#38 依赖）
@@ -69,7 +71,6 @@ M0–M5 + T-16..T-125 全部完成（详情见 git log 与 .agents/tasks/）；�
 - [ ] #11 摘要材料保留 tool_call_id 与任务进展（S/低）
 - [ ] #49 `--stdin` 管道作为单轮消息（S/低）
 - [ ] 视觉：user 行 rail `▌` 与 ` you #N ` 徽标之间加一个空格（`vt/main.blood` `user_line`：`▌${reset} ${chip}` → `▌${reset}  ${chip}`；`wrap_user` 与 `vt/main_tests`、`cli/vt_tests` 精确断言同步）（S/低；T-125 已合并，`vt/main.blood` 已空出，可做）
-- [ ] 压缩预算：`context_window==0` 时 settings 的 `auto_compact_tokens`（≥50k 显式值，如 256000）被 `budget_for_settings` 忽略、直接回落 `DEFAULT_BUDGET=128000`；至少应拿它当触发点。另 `dewu/qwen4-max` 在 `providers.magpie.model_metadata` 无 `context_window`（网关 `/v1/models` 报 1M），导致默认预算偏小、压缩过频（M/低；bc3 T-125 首跑因 128k 预算 2h 压缩 52 次、0 次写文件）
 
 **存疑（部分已在 main，未关闭，待确认）**
 - [ ] #36 `--fork <id> [--turn <n>]` 复制已完成轮次为新会话（中/M）：仅 SessionCopy 已随 #14 入 main
@@ -97,6 +98,7 @@ M0–M5 + T-16..T-125 全部完成（详情见 git log 与 .agents/tasks/）；�
 - 已合入 main（T-122，715 测试绿）：#48 失败尾段、#4 续聊图片、#5 图片计入保留预算、#2 首帧 JSON 转义（PR 单未关）。
 - T-124（merge `6825fbd`，727 测试绿）：落地 #17 管道排空、#22 Lua text 上限、#29 图片 MIME、#28 拒写末端软链接；PR #17/#22/#29/#28 单未关。
 - T-125（merge `610ceed`，744 测试绿）：终端视觉分层（▎/┊ 竖条、`blood-code:` bold+accent、答案前空行、预览 4 行/70 列）；非 PR 项。
+- T-126（merge `eace338`，748 测试绿）：压缩链四项（无 window 时 auto_compact_tokens 当预算、fold 阈值 4096→16384、任务锚点进摘要/折叠 prompt、offload 后 tool 帧 covers 对齐）；非 PR 项。
 - 已关（已被 main 取代）：#54（重复 B/T-81）、#52（重复 theme）、#20（重复窄表格）；#54 的 hardlink 防 TOCTOU / compactor 工具 ID 校验留作未来可选加固。
 - 2026-12-29 巡检（T-89，表 `.agents/tasks/T-89/triage.md`）：关闭已在 main 的 8 个；高/中价值候选 23+存疑 2 已录入「未完成」；低价值/不收 9 个不入 PLAN。未 push、未关单。
 
@@ -107,6 +109,7 @@ M0–M5 + T-16..T-125 全部完成（详情见 git log 与 .agents/tasks/）；�
 MITM 代理与 20+ 客户端适配、SQLite/MySQL 会话仓储、四个顶层工具（破坏 codemode 唯一工具）、模型主动 nudge 压缩（先不做）、多代 LSM 全量实现（先块化后按需高层折叠）；MIT 代码若照抄需评估署名条款。
 
 ### 已完成（留档）
+- 压缩链四项（T-126，merge `eace338`，748 测试绿）：`budget_for_settings` 在 `context_window==0` 且 `auto_compact_tokens>=compactor.MIN_TOKENS`(50k，提为 pub) 时拿它当预算（256000 → 80% 触发点 204800），否则仍回退 env/DEFAULT_BUDGET；`SUMMARY_BLOCK_MAX_BYTES` 4096→16_384（T-85 断言同步 4096/4097）；新增 `compactor.summarize_prompt_with_anchor`/`fold_prompt_with_anchor`（空 anchor 逐字节等价原函数），`engine.maybe_compact` 在 `keeps_first_user` 为真时把 `messages[1].content` 作锚点注入摘要与折叠 prompt；`session.is_offloaded_form(raw, content)` 对齐 offload 后 tool 结果的 covers 匹配（`engine.matches_message` 的 tool 分支容忍 offload 形式）。
 - 终端视觉分层（T-125，merge `610ceed`，744 测试绿）：`vt/main.blood` `Theme` 新增 `ans_rail`/`think_rail`（dark 255/245、light 235/247、plain 空），`s_md` 升 bold+accent，`apply_slots` 同步 `dim→think_rail`、`marker→ans_rail`、`tag→s_md` 并删 `statusline→s_md`；`LineRole{Plain,Assistant,Thinking}` + `Line.role`，markdown 14 处构造标 `.Assistant`，prefill/startup/resume/emit_lines 透传；`wrap_with_pad` 折行内核 + `wrap_role`（Assistant ▎/Thinking ┊/Plain 2 空格，空行只出竖条无尾随空格，残行不加竖条）；ThinkingView 去 `⋯ `、折叠行去前导两空格、全 `.Thinking`；`emit_md_lines` 首段前补 `\n`；预览 4/4 行 + `PREVIEW_LINE_COLS=70` + `clip_vis`（ANSI 零宽保留、宽字符不劈半、活跃 SGR 补 reset）。
 - #17 + #22 + #29 + #28 四项（T-124，merge `6825fbd`，727 测试绿）：`bridge.watch_child` 改用 `IoChild.wait_within(min(timeout_ms, 50ms))` 分段等待并逐片排空 stdout/stderr（大流量不再管道写满假超时；`TimedOut` 视为未退出、其它 IoError abort，顶部补 `scope_cancelled` 检查，取消/超时文案与 `shape_output` 不变）；Lua `text()` 按 join 后正文精确计 1 MiB（`sep` 仅非首行计 1、`utf8.offset` 截到完整字符、`room<0` 直接 false、写满后不再追加且返回 false，marker 在正文外）；`gateway.image_mime(head)` 统一嗅探 PNG/JPEG/GIF/WebP，`image_parts` 的 data URL 按实测 MIME（未知头回退 PNG），`cli.is_image_file` 复用；`write_file`/`edit_file` 经 `reject_symlink` 拒绝末段软链（含悬空，父目录软链放行，不跟随链接）。
 - 合并 /context 进 /status（T-123，merge `fea1acc`，719 测试绿）：`/status` 输出 7 行（session/model/provider/effort + `context: <used> used / <window> window / <budget> budget tokens (<pct>%)`（实测优先、无实测回退 `compactor.estimate_tokens`）+ `breakdown:` 分项 + `messages:`）；`/status --source [keyword]` 同旧 `/context --source`（其余 payload 忽略走 7 行）；`/context` 留隐藏别名（行为同 `/status`，`/help` 与 Tab 补全不再列，`classify_action` 仍当已知命令）；`context_lines(messages, used, budget, window)` + `status_lines(t, messages, budget, measured)`；help 16 行；README 中英同步。
