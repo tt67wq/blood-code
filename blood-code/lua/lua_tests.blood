@@ -276,3 +276,28 @@ test "text t124: only the separator left still allows an empty final line" {
         assert r.text_output.ends_with("a\n")
     }
 }
+// ---- T-130: stack_str 非法 UTF-8 按 Unicode §3.9 lossy 解码为 U+FFFD，不再吞成空串 ----
+
+test "t130: truncated multibyte char keeps valid prefix and becomes U+FFFD" {
+    provide { LuaC, std.Unsafe, std.mem.Arena } {
+        let r = run("text(string.sub('雷峰塔倒之后', 1, 4))", Bridge { call: fake_bridge })
+        assert r.ok
+        assert r.text_output == "雷\u{FFFD}"
+    }
+}
+
+test "t130: valid utf-8 text output is unchanged" {
+    provide { LuaC, std.Unsafe, std.mem.Arena } {
+        let r = run("text('中文 ok')", Bridge { call: fake_bridge })
+        assert r.ok
+        assert r.text_output == "中文 ok"
+    }
+}
+
+test "t130: isolated continuation bytes each become U+FFFD" {
+    provide { LuaC, std.Unsafe, std.mem.Arena } {
+        let r = run("text(string.sub('雷', 2, 3))", Bridge { call: fake_bridge })
+        assert r.ok
+        assert r.text_output == "\u{FFFD}\u{FFFD}"
+    }
+}
