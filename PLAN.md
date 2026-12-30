@@ -51,13 +51,12 @@ blood-code/            # 仓库根：PLAN.md fixtures/ Makefile bin/(gitignore)
 
 ## 7. 里程碑台账
 
-M0–M5 + T-16..T-151 全部完成（详情见 git log 与 .agents/tasks/）；当前 838 测试绿，blood 0.0.26。
+M0–M5 + T-16..T-150 全部完成（详情见 git log 与 .agents/tasks/）；当前 838 测试绿，blood 0.0.26。
 已完成项见 §8 留档。
 
 ### 未完成
 
 **中价值（产品）**
-- [ ] #41 Ctrl+G 外部编辑器编辑当前草稿（M/低）
 
 **中价值（质量基建）**
 
@@ -95,6 +94,7 @@ M0–M5 + T-16..T-151 全部完成（详情见 git log 与 .agents/tasks/）；�
 
 - T-138 `a58ba4a`（808）：#49 `--stdin` 单轮消息（`Args.stdin`；与位置消息/`--list`/`--slim` 冲突 BadArgs，可与 `--resume <id>` 组合；stdin `from_utf8_lossy`，空白→NoMessage；usage 抽 `USAGE`）+8 测试。
 - T-140 `6f6d857`（816）：#24 `Log.open_existing` 单读字节，非空且末字节非 `\n` → `BadLine{line=完整行数+1}`（`replay` 只读路径不变）+4 测试。
+- T-150 `e1ba91d`（843）：#41 Ctrl+G 外部编辑器 —— `ExternalEdit` 键位（legacy 0x07/kitty g+CTRL，busy 吞掉）；`editor_core` 抽出与 `/editor` 共用；真 tty 退 raw→编辑器→重进 raw 回填不提交；+5 测试。
 - T-151 `93e316e`（838）：flaky 根治（engine 侧）—— `test_port(tag)` 按 pid 取端口槽 + 探绑顺延；`engine_tests.blood` 56 处硬编码端口清零（并发 2×3 轮 61/61 绿）；`vt_tests.blood` 39 处待 T-150 后处理。
 - T-149 `32ca325`（838）：真终端 golden —— `scripts/tui_golden.py`（pty 起 `bin/blood-code` + 最小 VT 屏解析）比对 `fixtures/tui_golden/{help,resume-empty,compact-empty}.txt`；`make tui-golden`。
 - T-148 `5c57c36`（838）：flaky 治理 —— 8 个假网关端口被两测试共用（并发 bind 撞车→IoError），vt 侧改 41000–41007 全局唯一；确定性复现+3 轮整跑绿（`flaky.md`）。
