@@ -1,5 +1,44 @@
 namespace cli
 
+/// T-152: per-process unique test ports (T-151 同款，照搬 engine_tests). Each process gets a pid-derived
+/// slot (100-port stride), plus a private tag in 1..99; the 400-slot ring
+/// wraps attempts so every candidate stays <= 60000. Probe-bind each candidate
+/// and close it before returning; a collision tries the next slot (up to 20
+/// slots) and fails with readable context if all are occupied.
+const VT_PORT_TRIES: u64 = 20u64
+
+fn vt_test_port(tag: u16) -> u16 needs { std.sys.Net } fails { std.sys.IoError } {
+    if tag < 1u16 || tag >= 100u16 {
+        fail std.sys.IoError {
+            path: "vt_test_port: tag ${tag} out of range 1..99",
+            kind: .Other { code: 1 },
+        }
+    }
+    let pid = std.os.current_pid().to_u64()
+    let base_slot = pid % 400u64
+    for attempt in 0..VT_PORT_TRIES {
+        let slot = (base_slot + attempt) % 400u64
+        let port = (20000u64 + slot * 100u64 + tag.to_u64()).to_u16()
+        let bound: Option<std.os.Fd> = try {
+            .Some(std.sys.Net.listen(.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f00_0001 }, port: port }, std.sys.ListenOptions {})?)
+        } catch {
+            std.sys.IoError { .. } => .None,
+        }
+        match bound {
+            .Some(listener) => {
+                std.sys.Net.close_quiet(move listener)
+                return port
+            },
+            .None => ()
+        }
+    }
+    fail std.sys.IoError {
+        path: "test_port: no free port for tag ${tag} after ${VT_PORT_TRIES} tries (pid ${pid}, first port ${20000u64 + base_slot * 100u64 + tag.to_u64()})",
+        kind: .Other { code: 1 },
+    }
+}
+
+
 // ---- T-16 VT 接线测试（红阶段先行）----
 // argv 新形态、非 TTY 判定、TurnEvent→vt.Ev 镜像、cooked 交互循环
 // （Stdio.Capture 假 stdin/stdout 驱动，无真终端）、resume 预填。
@@ -98,7 +137,7 @@ test "vt wiring: hist_of converts gateway messages for prefill" {
 test "vt wiring: real engine turn streams append-only lines + status into Stdio" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
     provide { std.sys.Stdio.Capture } {
-        let port: u16 = 39851
+        let port: u16 = vt_test_port(1u16)?
         let script_args = "{\"script\": \"text(\\\"vt-e2e-ok\\\")\"}"
         let replies = [
             sse_reply([tool_chunk("call_v1", script_args), finish_chunk()], true),
@@ -378,7 +417,7 @@ test "vt wiring: ev_of mirrors Thinking to vt.Ev" {
 test "vt t19 wiring: settings context_window feeds status denominator (Capture face)" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
     provide { std.sys.Stdio.Capture } {
-        let port: u16 = 39852
+        let port: u16 = vt_test_port(2u16)?
         let replies = [sse_reply([delta_chunk("窗口")], true)]
         let td = std.r#test.TempDir.with_prefix("t19w1")?
         defer td.close()?
@@ -837,7 +876,7 @@ test "vt t27b slash: cooked loop executes slash locally and /quit exits 0" {
 test "vt t27b slash: /compact forces summary, writes checkpoint and prints context compacted" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
         provide { std.sys.Stdio.Capture } {
-            let port: u16 = 39861
+            let port: u16 = vt_test_port(3u16)?
             let replies = [sse_reply([delta_chunk("压缩摘要")], true)]
             let td = std.r#test.TempDir.with_prefix("t27bk")?
             defer td.close()?
@@ -884,7 +923,7 @@ test "vt t27b slash: /compact forces summary, writes checkpoint and prints conte
 test "vt t27b slash: /compact failure emits warning and keeps full history" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
         provide { std.sys.Stdio.Capture } {
-            let port: u16 = 39862
+            let port: u16 = vt_test_port(4u16)?
             let replies = ["HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"]
             let td = std.r#test.TempDir.with_prefix("t27bkf")?
             defer td.close()?
@@ -1022,7 +1061,7 @@ test "vt t32 slash: /skills <unknown> prints not found and does not inject" {
 test "vt t35 markdown: vt_turn renders **bold** delta as ANSI and flushes at turn end" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
     provide { std.sys.Stdio.Capture } {
-        let port: u16 = 39890
+        let port: u16 = vt_test_port(5u16)?
         // delta 跨 chunk 切开 ** 标记且无换行结尾：回合收尾 flush 后仍渲染成 ANSI 粗体
         let replies = [
             sse_reply([delta_chunk("**b"), delta_chunk("**")], true),
@@ -1094,7 +1133,7 @@ test "vt t36 slash: /skills <name> writes the skill user frame to the session lo
 test "vt t36 compact: checkpoint covers_through_seq stays > 0 after a skill enable" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
       provide { std.sys.Stdio.Capture } {
-        let port: u16 = 39896
+        let port: u16 = vt_test_port(6u16)?
         let td = std.r#test.TempDir.with_prefix("t36c")?
         defer td.close()?
         let home = td.path()
@@ -1257,7 +1296,7 @@ fn vt_usage_chunk(prompt: u64) -> str {
 test "vt t38 wiring: status line uses measured prompt_tokens instead of the estimate" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
     provide { std.sys.Stdio.Capture } {
-        let port: u16 = 39934
+        let port: u16 = vt_test_port(7u16)?
         let replies = [sse_reply([delta_chunk("答"), vt_usage_chunk(307)], true)]
         let td = std.r#test.TempDir.with_prefix("t38v1")?
         defer td.close()?
@@ -1293,7 +1332,7 @@ test "vt t38 wiring: status line uses measured prompt_tokens instead of the esti
 test "vt t38 wiring: no usage keeps the estimated status line (fallback unchanged)" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
     provide { std.sys.Stdio.Capture } {
-        let port: u16 = 39935
+        let port: u16 = vt_test_port(8u16)?
         let replies = [sse_reply([delta_chunk("答")], true)]
         let td = std.r#test.TempDir.with_prefix("t38v2")?
         defer td.close()?
@@ -1326,7 +1365,7 @@ test "vt t38 wiring: /status after a measured turn reports the measured used" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
         provide { std.sys.Stdio.Capture } {
             std.sys.Stdio.Capture.set_tty(true)
-            let port: u16 = 39936
+            let port: u16 = vt_test_port(9u16)?
             let replies = [sse_reply([delta_chunk("答"), vt_usage_chunk(307)], true)]
             let td = std.r#test.TempDir.with_prefix("t38v3")?
             defer td.close()?
@@ -1364,7 +1403,7 @@ test "vt t38 wiring: /reset drops the measured count, /status falls back to esti
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
         provide { std.sys.Stdio.Capture } {
             std.sys.Stdio.Capture.set_tty(true)
-            let port: u16 = 39937
+            let port: u16 = vt_test_port(10u16)?
             let replies = [sse_reply([delta_chunk("答"), vt_usage_chunk(307)], true)]
             let td = std.r#test.TempDir.with_prefix("t38v4")?
             defer td.close()?
@@ -1525,7 +1564,7 @@ test "vt t39 copy: /reset and /new clear last_reply like the measured count" {
 test "vt t39 copy: vt_turn stores final_text into ctx.last_reply" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
     provide { std.sys.Stdio.Capture } {
-        let port: u16 = 39941
+        let port: u16 = vt_test_port(11u16)?
         let replies = [sse_reply([delta_chunk("最终"), delta_chunk("回答")], true)]
         let td = std.r#test.TempDir.with_prefix("t39d")?
         defer td.close()?
@@ -1763,7 +1802,7 @@ test "vt t46 wiring: tty turn reports working then done into stdout" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
     provide { std.sys.Stdio.Capture } {
         std.sys.Stdio.Capture.set_tty(true)
-        let port: u16 = 39951
+        let port: u16 = vt_test_port(12u16)?
         let replies = [sse_reply([delta_chunk("答")], true)]
         let td = std.r#test.TempDir.with_prefix("t46w1")?
         defer td.close()?
@@ -1798,7 +1837,7 @@ test "vt t46 wiring: two identical-success turns re-report done each turn" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
     provide { std.sys.Stdio.Capture } {
         std.sys.Stdio.Capture.set_tty(true)
-        let port: u16 = 39952
+        let port: u16 = vt_test_port(13u16)?
         let replies = [sse_reply([delta_chunk("答")], true), sse_reply([delta_chunk("答")], true)]
         let td = std.r#test.TempDir.with_prefix("t46w2")?
         defer td.close()?
@@ -1833,7 +1872,7 @@ test "vt t46 wiring: gateway failure reports error after working" {
     provide { std.sys.Stdio.Capture } {
         std.sys.Stdio.Capture.set_tty(true)
         // 无监听端口 → 连接失败 → warning: turn failed 分支
-        let port: u16 = 39953
+        let port: u16 = vt_test_port(14u16)?
         let td = std.r#test.TempDir.with_prefix("t46w3")?
         defer td.close()?
         let dir = td.join("s3")?
@@ -1856,7 +1895,7 @@ test "vt t46 wiring: non-tty turn emits no OSC 7501" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
     provide { std.sys.Stdio.Capture } {
         std.sys.Stdio.Capture.set_tty(false)
-        let port: u16 = 39954
+        let port: u16 = vt_test_port(15u16)?
         let replies = [sse_reply([delta_chunk("答")], true)]
         let td = std.r#test.TempDir.with_prefix("t46w4")?
         defer td.close()?
@@ -1977,7 +2016,7 @@ test "vt t47 wiring: auto-name fires once on first valid turn, not on the second
     defer spy_ch_release(move spy_ch)
     provide { std.sys.Stdio.Capture, ProcessSpy(move spy_tx), std.sys.Env.Fixed(std.sys.EnvMap.from([("REX_BLOCK", "block:t47")])?) } {
         std.sys.Stdio.Capture.set_tty(true)
-        let port: u16 = 39961
+        let port: u16 = vt_test_port(16u16)?
         let replies = [sse_reply([delta_chunk("答")], true), sse_reply([delta_chunk("答")], true)]
         let td = std.r#test.TempDir.with_prefix("t47a1")?
         defer td.close()?
@@ -2020,7 +2059,7 @@ test "vt t47 fix: default VtContext never spawns rex (library/tests can't rename
     defer spy_ch_release(move spy_ch)
     provide { std.sys.Stdio.Capture, ProcessSpy(move spy_tx), std.sys.Env.Fixed(std.sys.EnvMap.from([("REX_BLOCK", "block:t47")])?) } {
         std.sys.Stdio.Capture.set_tty(true)
-        let port: u16 = 39989
+        let port: u16 = vt_test_port(17u16)?
         let replies = [sse_reply([delta_chunk("答")], true)]
         let td = std.r#test.TempDir.with_prefix("t47g1")?
         defer td.close()?
@@ -2057,7 +2096,7 @@ test "vt t47 wiring: no REX_BLOCK skips rex rename but keeps title and OSC 2" {
     defer spy_ch_release(move spy_ch)
     provide { std.sys.Stdio.Capture, ProcessSpy(move spy_tx), std.sys.Env.Fixed(std.sys.EnvMap.from([])?) } {
         std.sys.Stdio.Capture.set_tty(true)
-        let port: u16 = 39962
+        let port: u16 = vt_test_port(18u16)?
         let replies = [sse_reply([delta_chunk("答")], true)]
         let td = std.r#test.TempDir.with_prefix("t47a2")?
         defer td.close()?
@@ -2096,7 +2135,7 @@ test "vt t47 wiring: non-tty turn writes no OSC 2" {
     defer spy_ch_release(move spy_ch)
     provide { std.sys.Stdio.Capture, ProcessSpy(move spy_tx), std.sys.Env.Fixed(std.sys.EnvMap.from([("REX_BLOCK", "block:t47")])?) } {
         std.sys.Stdio.Capture.set_tty(false)
-        let port: u16 = 39963
+        let port: u16 = vt_test_port(19u16)?
         let replies = [sse_reply([delta_chunk("答")], true)]
         let td = std.r#test.TempDir.with_prefix("t47a3")?
         defer td.close()?
@@ -2188,7 +2227,7 @@ test "vt t47 wiring: manual rename freezes auto-name for later turns" {
     defer spy_ch_release(move spy_ch)
     provide { std.sys.Stdio.Capture, ProcessSpy(move spy_tx), std.sys.Env.Fixed(std.sys.EnvMap.from([("REX_BLOCK", "block:t47")])?) } {
         std.sys.Stdio.Capture.set_tty(true)
-        let port: u16 = 39964
+        let port: u16 = vt_test_port(20u16)?
         let replies = [sse_reply([delta_chunk("答")], true)]
         let td = std.r#test.TempDir.with_prefix("t47r3")?
         defer td.close()?
@@ -2468,7 +2507,7 @@ fn t48_ch_release_str(move ch: std.sync.Channel<str>) {
 test "vt t48 submit: text path becomes attachment, wire content carries [image #1], file copied" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
     provide { std.sys.Stdio.Capture } {
-        let port: u16 = 39971
+        let port: u16 = vt_test_port(21u16)?
         let td = std.r#test.TempDir.with_prefix("t48s1")?
         defer td.close()?
         let src_img = td.join("x.png")?
@@ -2528,7 +2567,7 @@ test "vt t48 submit: text path becomes attachment, wire content carries [image #
 test "vt t48 submit: whole-line rex clipboard path is an image, not an unknown command" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
     provide { std.sys.Stdio.Capture } {
-        let port: u16 = 39972
+        let port: u16 = vt_test_port(22u16)?
         let td = std.r#test.TempDir.with_prefix("t48s2")?
         defer td.close()?
         // rex 剪贴板形态：绝对路径、以 / 开头、临时目录
@@ -3349,7 +3388,7 @@ test "vt t51 wiring: multiline submit persists user frame verbatim and clears th
     provide { std.sys.Stdio.Capture } {
         // OSC 2 标题直写有 tty gating（title_write）
         std.sys.Stdio.Capture.set_tty(true)
-        let port: u16 = 39956
+        let port: u16 = vt_test_port(23u16)?
         let replies = [ sse_reply([delta_chunk("好的")], true) ]
         let td = std.r#test.TempDir.with_prefix("t51e")?
         defer td.close()?
@@ -3590,7 +3629,7 @@ test "vt t52 raw loop step: /editor prefill fills multiline buffer, next Enter s
     defer spy_ch_release(move spy_ch)
     provide { std.sys.Stdio.Capture, EditorExec(move spy_tx, "第一行\n第二行\n"), std.sys.Env.Fixed(std.sys.EnvMap.from([("EDITOR", "fakeed"), ("PWD", "/ws")])?) } {
         std.sys.Stdio.Capture.set_tty(true)
-        let port: u16 = 39955
+        let port: u16 = vt_test_port(24u16)?
         let replies = [ sse_reply([delta_chunk("收到")], true) ]
         let td = std.r#test.TempDir.with_prefix("t52e1")?
         defer td.close()?
@@ -3907,7 +3946,7 @@ test "vt t54 wiring: raw_loop second multiline redraw returns from caret to bloc
 test "vt t57 wiring: turn prints leading blank line and S_MD prefix on first body line only" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
     provide { std.sys.Stdio.Capture } {
-        let port: u16 = 41000  // T-148: 原 39971 与他测试撞车，改唯一端口
+        let port: u16 = vt_test_port(25u16)?
         let replies = [sse_reply([delta_chunk("首行\n次行")], true)]
         let td = std.r#test.TempDir.with_prefix("t57e1")?
         defer td.close()?
@@ -3941,7 +3980,7 @@ test "vt t57 wiring: turn prints leading blank line and S_MD prefix on first bod
 test "vt t57 wiring: tool card before body — prefix lands on first body line, not the card" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
     provide { std.sys.Stdio.Capture } {
-        let port: u16 = 41001  // T-148: 原 39972 与他测试撞车，改唯一端口
+        let port: u16 = vt_test_port(26u16)?
         let script_args = "{\"script\": \"text(\\\"t57-tool\\\")\"}"
         let replies = [
             sse_reply([tool_chunk("call_v1", script_args), finish_chunk()], true),
@@ -4041,7 +4080,7 @@ test "vt t58 wiring: raw emit converts wrapped lines to CRLF with gutter" {
 test "vt t59 wiring: thinking collapses to label + 3 preview lines + fold note before body" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
     provide { std.sys.Stdio.Capture } {
-        let port: u16 = 41002  // T-148: 原 39981 与他测试撞车，改唯一端口
+        let port: u16 = vt_test_port(27u16)?
         // 5 行思考 + 正文：标签 + 3 预览 + 折叠 2 行注 + S_MD 正文
         let replies = [
             sse_reply([reasoning_chunk("l1\nl2\nl3\nl4\nl5\n"), delta_chunk("答案")], true),
@@ -4084,7 +4123,7 @@ test "vt t59 wiring: thinking collapses to label + 3 preview lines + fold note b
 test "vt t59 wiring: short thinking (<=3 lines) has no fold note; thinking-only turn settles at end" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
     provide { std.sys.Stdio.Capture } {
-        let port: u16 = 41003  // T-148: 原 39982 与他测试撞车，改唯一端口
+        let port: u16 = vt_test_port(28u16)?
         let replies = [
             sse_reply([reasoning_chunk("只想不答\n")], true),
         ]
@@ -4121,7 +4160,7 @@ test "vt t59 wiring: short thinking (<=3 lines) has no fold note; thinking-only 
 
 test "vt t63 wiring: suggest_pump fetches suggestion via gateway, sanitized result on channel" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
-        let port: u16 = 41004  // T-148: 原 39831 与他测试撞车，改唯一端口
+        let port: u16 = vt_test_port(29u16)?
         let replies = [ sse_reply([delta_chunk("  \"继续吧\"  ")], true) ]
         let url = "http://127.0.0.1:${port}/v1"
         let src = std.tasks.CancelSource.new()
@@ -4153,7 +4192,7 @@ test "vt t63 wiring: suggest_pump fetches suggestion via gateway, sanitized resu
 
 test "vt t63 wiring: NONE suggestion arrives as None (silent drop)" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
-        let port: u16 = 41005  // T-148: 原 39832 与他测试撞车，改唯一端口
+        let port: u16 = vt_test_port(30u16)?
         let replies = [ sse_reply([delta_chunk("NONE")], true) ]
         let url = "http://127.0.0.1:${port}/v1"
         let src = std.tasks.CancelSource.new()
@@ -4186,7 +4225,7 @@ test "vt t63 wiring: full raw-loop steps — turn completes, ghost appears, Tab 
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
     provide { std.sys.Stdio.Capture } {
         std.sys.Stdio.Capture.set_tty(true)
-        let port: u16 = 41006  // T-148: 原 39833 与他测试撞车，改唯一端口
+        let port: u16 = vt_test_port(31u16)?
         let replies = [
             sse_reply([delta_chunk("要不要继续？")], true),
             sse_reply([delta_chunk("继续吧")], true),
@@ -4296,7 +4335,7 @@ test "vt t63 wiring: typing hides ghost and clearing restores it; submit dismiss
 test "vt t63 wiring: empty suggestion model keeps the gate closed (no request)" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
     provide { std.sys.Stdio.Capture } {
-        let port: u16 = 39834
+        let port: u16 = vt_test_port(32u16)?
         let replies = [ sse_reply([delta_chunk("答复")], true) ]
         let td = std.r#test.TempDir.with_prefix("t63a2")?
         defer td.close()?
@@ -4358,7 +4397,7 @@ fn t63_drip_gateway(port: u16, first: str, tok: std.tasks.CancelToken) -> u64 ne
 
 test "vt t63 wiring: cancel settles an in-flight suggestion request and drops it" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
-        let port: u16 = 39835
+        let port: u16 = vt_test_port(33u16)?
         // 真 in-flight：首块已到、流不结束（无 [DONE] 无 FIN）——
         // 请求停在 SSE 拉取上，只有 cancel 能收尾（回完再 cancel 测不到取消）。
         let url = "http://127.0.0.1:${port}/v1"
@@ -4391,7 +4430,7 @@ test "vt t63 wiring: cancel settles an in-flight suggestion request and drops it
 test "vt t64 wiring: realtime turns number you #1 / #2 with OSC133 + rail in stdout" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
     provide { std.sys.Stdio.Capture } {
-        let port: u16 = 39841
+        let port: u16 = vt_test_port(34u16)?
         let replies = [
             sse_reply([delta_chunk("答一")], true),
             sse_reply([delta_chunk("答二")], true),
@@ -4432,7 +4471,7 @@ test "vt t64 wiring: realtime turns number you #1 / #2 with OSC133 + rail in std
 test "vt t64 wiring: resume prefill numbers history 1..k, realtime continues k+1" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
     provide { std.sys.Stdio.Capture } {
-        let port: u16 = 39842
+        let port: u16 = vt_test_port(35u16)?
         let replies = [ sse_reply([delta_chunk("答")], true) ]
         let td = std.r#test.TempDir.with_prefix("t64b1")?
         defer td.close()?
@@ -4477,7 +4516,7 @@ test "vt t64 wiring: resume prefill numbers history 1..k, realtime continues k+1
 test "vt t64 wiring: /reset does not roll back numbering; slash commands take no number" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
     provide { std.sys.Stdio.Capture } {
-        let port: u16 = 39843
+        let port: u16 = vt_test_port(36u16)?
         let replies = [
             sse_reply([delta_chunk("答一")], true),
             sse_reply([delta_chunk("答二")], true),
@@ -4529,7 +4568,7 @@ test "vt t64 wiring: /reset does not roll back numbering; slash commands take no
 test "vt t64 wiring: NO_COLOR plain theme — zero SGR but rail/number/OSC133 kept" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
     provide { std.sys.Stdio.Capture } {
-        let port: u16 = 39844
+        let port: u16 = vt_test_port(37u16)?
         let replies = [ sse_reply([delta_chunk("答")], true) ]
         let td = std.r#test.TempDir.with_prefix("t64d1")?
         defer td.close()?
@@ -5024,7 +5063,7 @@ test "vt t124 image mime: replayed attachments declare per-file MIME in data URL
 test "vt t125 wiring: thinking rail, fold note, blank line, bold label and wrapped rail rows" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
     provide { std.sys.Stdio.Capture } {
-        let port: u16 = 41007  // T-148: 原 39885 与他测试撞车，改唯一端口
+        let port: u16 = vt_test_port(38u16)?
         let replies = [
             sse_reply([reasoning_chunk("t1\nt2\nt3\nt4\nt5\n"), delta_chunk("答案首行\n次行")], true),
         ]
@@ -5073,7 +5112,7 @@ test "vt t125 wiring: thinking rail, fold note, blank line, bold label and wrapp
 test "t128 vt_turn: attached image absolute path visible to the model" {
     provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
     provide { std.sys.Stdio.Capture } {
-        let port: u16 = 39973
+        let port: u16 = vt_test_port(39u16)?
         let td = std.r#test.TempDir.with_prefix("t128w1")?
         defer td.close()?
         let src_img = td.join("x.png")?
