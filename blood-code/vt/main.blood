@@ -448,7 +448,7 @@ pub fn ThinkingView.feed(mut tv: ThinkingView, delta: str) -> Vec<Line> {
     if delta.is_empty() { return out }
     if !tv.labeled {
         tv.labeled = true
-        out.push(Line { text: "${tv.theme.dim}⋯ thinking${tv.theme.reset}\n", err: false })
+        out.push(Line { text: "${tv.theme.dim}thinking${tv.theme.reset}\n", err: false, role: .Thinking })
     }
     tv.pending.push(delta)
     let scanning = true
@@ -467,7 +467,7 @@ pub fn ThinkingView.feed(mut tv: ThinkingView, delta: str) -> Vec<Line> {
         tv.total += 1
         if tv.shown < THINK_PREVIEW_LINES {
             tv.shown += 1
-            out.push(Line { text: "${tv.theme.think_preview}${line}${tv.theme.reset}\n", err: false })
+            out.push(Line { text: "${tv.theme.think_preview}${line}${tv.theme.reset}\n", err: false, role: .Thinking })
         }
     }
     return out
@@ -483,11 +483,11 @@ pub fn ThinkingView.finish(mut tv: ThinkingView, tail: str) -> Vec<Line> {
         tv.total += 1
         if tv.shown < THINK_PREVIEW_LINES {
             tv.shown += 1
-            out.push(Line { text: "${tv.theme.think_preview}${line}${tv.theme.reset}\n", err: false })
+            out.push(Line { text: "${tv.theme.think_preview}${line}${tv.theme.reset}\n", err: false, role: .Thinking })
         }
     }
     if tv.total > tv.shown {
-        out.push(Line { text: "${tv.theme.dim}  … 已折叠 ${tv.total - tv.shown} 行思考${tv.theme.reset}\n", err: false })
+        out.push(Line { text: "${tv.theme.dim}… 已折叠 ${tv.total - tv.shown} 行思考${tv.theme.reset}\n", err: false, role: .Thinking })
     }
     tv.labeled = false
     tv.shown = 0
@@ -522,9 +522,10 @@ pub fn spinner_clear() -> str {
 
 /// 事件 → 追加式输出行（无光标回跳）。Delta 原文透传（收尾换行由前端补）；
 /// T-34: codemode 工具调用出左侧竖线卡片（方案 A）——ToolStart 出 ╭─ 头部 +
-/// │ 脚本源码预览（至多 10 行），ToolDone 出 │ 嵌套调用行（绿✓/红✗ 粗体名
-/// 参数 暗色耗时）+ │ 输出预览（至多 5 行）+ ╰─ Took 尾部；头尾 visible 宽
-/// 40 列；Compacted 一行提示；Warning 一行 stderr。
+/// │ 脚本源码预览（至多 4 行），ToolDone 出 │ 嵌套调用行（绿✓/红✗ 粗体名
+/// 参数 暗色耗时）+ │ 输出预览（至多 4 行）+ ╰─ Took 尾部；头尾 visible 宽
+/// 40 列；T-125: 预览每行按可见宽截到 70 列（clip_vis，CJK 按显示宽、
+/// ANSI 零宽保留）；Compacted 一行提示；Warning 一行 stderr。
 pub fn event_lines(ev: view Ev, th: Theme) -> Vec<Line> {
     let out = Vec.new<Line>()
     match ev {
@@ -541,7 +542,7 @@ pub fn event_lines(ev: view Ev, th: Theme) -> Vec<Line> {
             let fill = if w > hw { w - hw } else { 0u64 }
             out.push(Line { text: "${th.dim}╭─ ${th.accent}${name}${th.reset} ${th.dim}${std.text.repeat("─", fill)}${th.reset}\n", err: false })
             for i in 0..shown {
-                out.push(Line { text: "${th.dim}│${th.reset} ${lines[i]}\n", err: false })
+                out.push(Line { text: "${th.dim}│${th.reset} ${clip_vis(lines[i], PREVIEW_LINE_COLS)}\n", err: false })
             }
             if lines.len() > shown {
                 out.push(Line { text: "${th.dim}│ … (${lines.len() - shown} more lines)${th.reset}\n", err: false })
@@ -570,7 +571,7 @@ pub fn event_lines(ev: view Ev, th: Theme) -> Vec<Line> {
                 out.push(Line { text: "${th.dim}│${th.reset} ${mark} ${th.bold}${c.name}${th.reset} ${preview(c.args, 60)} ${th.dim}${format_ms(c.ms)}${th.reset}\n", err: false })
             }
             for i in 0..shown {
-                out.push(Line { text: "${th.dim}│${th.reset} ${lines[i]}\n", err: false })
+                out.push(Line { text: "${th.dim}│${th.reset} ${clip_vis(lines[i], PREVIEW_LINE_COLS)}\n", err: false })
             }
             if lines.len() > shown {
                 out.push(Line { text: "${th.dim}│ … (${lines.len() - shown} more lines)${th.reset}\n", err: false })
@@ -586,9 +587,9 @@ pub fn event_lines(ev: view Ev, th: Theme) -> Vec<Line> {
     return out
 }
 
-/// T-33 预览行数上限（PI 参考同值）。
-const CODE_PREVIEW_LINES: u64 = 10
-const OUTPUT_PREVIEW_LINES: u64 = 5
+/// T-33 预览行数上限；T-125 收紧为 4/4。
+const CODE_PREVIEW_LINES: u64 = 4
+const OUTPUT_PREVIEW_LINES: u64 = 4
 
 // ---- T-60: 主题模型（dark/light/plain 三构造；NO_COLOR → plain）----
 
@@ -656,9 +657,11 @@ pub fn Theme.dark() -> Theme {
         think_preview: "\u{1b}[3;38;5;245m",
         prompt: "\u{1b}[1;38;5;255m❯\u{1b}[0m ",
         s_you: "\u{1b}[1;38;5;252myou:\u{1b}[0m ",
-        s_md: "\u{1b}[38;5;245mblood-code:\u{1b}[0m ",
+        s_md: "\u{1b}[1;38;5;255mblood-code:\u{1b}[0m ",
         rail: "\u{1b}[38;5;255m",
         chip: "\u{1b}[1;7;38;5;255m",
+        ans_rail: "\u{1b}[38;5;255m",
+        think_rail: "\u{1b}[38;5;245m",
     }
 }
 
@@ -686,9 +689,11 @@ pub fn Theme.light() -> Theme {
         think_preview: "\u{1b}[3;38;5;247m",
         prompt: "\u{1b}[1;38;5;235m❯\u{1b}[0m ",
         s_you: "\u{1b}[1;38;5;238myou:\u{1b}[0m ",
-        s_md: "\u{1b}[38;5;241mblood-code:\u{1b}[0m ",
+        s_md: "\u{1b}[1;38;5;235mblood-code:\u{1b}[0m ",
         rail: "\u{1b}[38;5;235m",
         chip: "\u{1b}[1;7;38;5;235m",
+        ans_rail: "\u{1b}[38;5;235m",
+        think_rail: "\u{1b}[38;5;247m",
     }
 }
 
@@ -980,9 +985,20 @@ fn block_unit(cols: u64) -> u64 {
 /// cols=0（未知宽）只加 gutter 不折行；usable = max(cols-4, 10)。
 /// T-71: table=true 的预排表格行仅在可见宽 ≤ usable 时跳过重折，超宽仍折。
 pub fn wrap_margined_with(line: str, cols: u64, th: Theme, table: bool) -> Vec<str> {
+    return wrap_with_pad(line, cols, th, table, std.text.repeat(" ", GUTTER), "")
+}
+
+/// T-125: 折行内核（wrap_margined_with 同算法）——pad 取代 2 空格 gutter；
+/// blank 非空时空行输出 "${blank}\n"（角色竖条无尾随空格）；
+/// 无换行残行原样返回（不加竖条）；内嵌 \n 逐段递归透传 pad/blank。
+fn wrap_with_pad(line: str, cols: u64, th: Theme, table: bool, pad: str, blank: str) -> Vec<str> {
     let out = Vec.new<str>()
-    if !line.ends_with("\n") || line == "\n" {
+    if !line.ends_with("\n") {
         out.push(line.clone())
+        return out
+    }
+    if line == "\n" {
+        if blank.is_empty() { out.push("\n") } else { out.push("${blank}\n") }
         return out
     }
     // 多条逻辑行（内嵌 \n）：逐行折行；末尾 \n 保留
@@ -992,7 +1008,7 @@ pub fn wrap_margined_with(line: str, cols: u64, th: Theme, table: bool) -> Vec<s
         let n = parts.len()
         let i: u64 = 0
         while i + 1 < n {
-            for row in wrap_margined_with("${parts[i]}\n", cols, th, table).view_of() {
+            for row in wrap_with_pad("${parts[i]}\n", cols, th, table, pad, blank).view_of() {
                 out.push(row.clone())
             }
             i += 1
@@ -1001,7 +1017,6 @@ pub fn wrap_margined_with(line: str, cols: u64, th: Theme, table: bool) -> Vec<s
     }
     let body = line[0..line.len() - 1]
     let usable = usable_cols(cols)
-    let pad = std.text.repeat(" ", GUTTER)
     if table && usable > 0 && vis_width(body) <= usable {
         out.push("${pad}${body}\n")
         return out
@@ -1082,11 +1097,72 @@ pub fn wrap_margined_with(line: str, cols: u64, th: Theme, table: bool) -> Vec<s
 /// T-125: 预览行可见宽上限（= CARD_WIDTH_MAX - 2；│+空格 前缀 2 列）。
 const PREVIEW_LINE_COLS: u64 = 70
 
-/// T-125: 按显示宽截断（ANSI 零宽整体保留、宽字符不劈半；超长补 …，
-/// 截断处 SGR 活跃则末尾补 reset）。（red stub: 原样返回不截断）
+/// T-125: 按显示宽截断（ANSI 零宽整体保留、宽字符不劈半）：
+/// 可见宽 ≤ max_cols 原样返回；否则取可见宽 ≤ max_cols-1 的最长前缀 + …；
+/// 截断处 SGR 活跃（未 reset）则末尾补 reset；max_cols=0 → 空串。
 fn clip_vis(s: str, max_cols: u64) -> str {
-    let _ = max_cols
-    return s.clone()
+    if max_cols == 0 { return "" }
+    if vis_width(s) <= max_cols { return s.clone() }
+    let limit = max_cols - 1
+    let out = ""
+    let w: u64 = 0
+    let active = ""
+    let n = s.len()
+    let i: u64 = 0
+    while i < n {
+        if s.byte(i) == 27 && i + 1 < n {
+            let nx = s.byte(i + 1)
+            if nx == 91 {
+                // CSI：到终结字节；SGR 更新活跃状态
+                let j = i + 2
+                while j < n && (s.byte(j) < 0x40 || s.byte(j) > 0x7e) { j += 1 }
+                let end = if j < n { j + 1 } else { n }
+                let seq = s[i..end].clone()
+                if j < n && s.byte(j) == 109 {
+                    if seq == "\u{1b}[0m" || seq == "\u{1b}[m" {
+                        active = ""
+                    } else {
+                        active.push(seq)
+                    }
+                }
+                out.push(seq)
+                i = end
+                continue
+            }
+            if nx == 93 {
+                // OSC：到 BEL 或 ST；零宽整体保留
+                let j = i + 2
+                let end = n
+                while j < n {
+                    if s.byte(j) == 7 {
+                        end = j + 1
+                        break
+                    }
+                    if s.byte(j) == 27 && j + 1 < n && s.byte(j + 1) == 92 {
+                        end = j + 2
+                        break
+                    }
+                    j += 1
+                }
+                out.push(s[i..end])
+                i = end
+                continue
+            }
+            // 其他 ESC 双字节序列零宽保留
+            out.push(s[i..i + 2])
+            i += 2
+            continue
+        }
+        let d = std.text.decode_char(s, i)
+        let cw = std.text.str_width(s[i..i + d.len])
+        if w + cw > limit { break }
+        out.push(s[i..i + d.len])
+        w += cw
+        i += d.len
+    }
+    out.push("…")
+    if !active.is_empty() { out.push("\u{1b}[0m") }
+    return out
 }
 
 /// T-57: 卡片宽度 = clamp(max(头/尾可见宽, 各预览行 │+空格 前缀宽), 40, 72)。
@@ -1215,11 +1291,14 @@ pub fn wrap_margined(line: str, cols: u64, th: Theme) -> Vec<str> {
     return wrap_margined_with(line, cols, th, false)
 }
 
-/// T-125: 按行角色折行——Assistant 每物理行 ▎、Thinking ┊、Plain 2 空格。
-/// （red stub: 一律走 wrap_margined_with，角色不生效）
+/// T-125: 按行角色折行——Assistant 每物理行 ▎（accent 色）、Thinking ┊（dim 色）、
+/// Plain 2 空格。空行只出竖条（无尾随空格）；无换行残行原样返回。
 pub fn wrap_role(line: str, cols: u64, th: Theme, role: LineRole, table: bool) -> Vec<str> {
-    let _ = role
-    return wrap_margined_with(line, cols, th, table)
+    match role {
+        .Plain => return wrap_margined_with(line, cols, th, table),
+        .Assistant => return wrap_with_pad(line, cols, th, table, "${th.ans_rail}▎${th.reset} ", "${th.ans_rail}▎${th.reset}"),
+        .Thinking => return wrap_with_pad(line, cols, th, table, "${th.think_rail}┊${th.reset} ", "${th.think_rail}┊${th.reset}"),
+    }
 }
 
 /// T-64: user 续段（内嵌 \n 的后续逻辑行）：只 rail 无徽标/OSC。
@@ -1305,7 +1384,7 @@ pub fn prefill_recent_lines(history: [HistMsg], th: Theme, cols: u64, max_msgs: 
         } else if m.role == "assistant" && !m.content.is_empty() {
             if seen >= skipped {
                 for l in assistant_lines_cols(m.content, th, cols).view_of() {
-                    out.push(Line { text: l.text.clone(), err: l.err, table: l.table })
+                    out.push(Line { text: l.text.clone(), err: l.err, table: l.table, role: l.role })
                 }
             }
             seen += 1u64
@@ -1322,7 +1401,7 @@ pub fn startup_lines(session_id: str, history: [HistMsg], th: Theme, cols: u64) 
     out.push(Line { text: "${th.dim}Enter 发送 · /help 查看命令 · q 退出${th.reset}\n", err: false })
     let prefill = prefill_lines_cols(history, th, cols)
     for l in prefill.view_of() {
-        out.push(Line { text: l.text.clone(), err: l.err, user: l.user, table: l.table })
+        out.push(Line { text: l.text.clone(), err: l.err, user: l.user, table: l.table, role: l.role })
     }
     return out
 }
@@ -1342,16 +1421,16 @@ fn assistant_lines_cols(content: str, th: Theme, cols: u64) -> Vec<Line> {
     let rendered = md.feed(content)
     let tail = md.flush()
     for l in tail.view_of() {
-        rendered.push(Line { text: l.text.clone(), err: l.err, table: l.table })
+        rendered.push(Line { text: l.text.clone(), err: l.err, table: l.table, role: l.role })
     }
     let out = Vec.new<Line>()
     if rendered.len() == 0 {
-        out.push(Line { text: "${th.s_md}\n", err: false })
+        out.push(Line { text: "${th.s_md}\n", err: false, role: .Assistant })
         return out
     }
-    out.push(Line { text: "${th.s_md}${rendered[0].text}", err: rendered[0].err, table: rendered[0].table })
+    out.push(Line { text: "${th.s_md}${rendered[0].text}", err: rendered[0].err, table: rendered[0].table, role: .Assistant })
     for i in 1..rendered.len() {
-        out.push(Line { text: rendered[i].text.clone(), err: rendered[i].err, table: rendered[i].table })
+        out.push(Line { text: rendered[i].text.clone(), err: rendered[i].err, table: rendered[i].table, role: rendered[i].role })
     }
     return out
 }

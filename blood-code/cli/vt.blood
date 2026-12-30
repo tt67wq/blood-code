@@ -104,8 +104,9 @@ fn out_cols() -> u64 needs { std.sys.Stdio, std.os.Libc } {
 /// T-58: 一条内容 → gutter + ANSI 感知折行后的物理行列表（raw 期 \n → \r\n）。
 /// T-64: user > 0 走 wrap_user（每物理行 rail）。
 /// T-71: table 来自 vt.Line.table（仅预排且不超宽的表格行跳过重折）。
-priv fn margined_rows(text: str, raw: bool, cols: u64, th: vt.Theme, user: u64, table: bool) -> Vec<str> {
-    let rows = if user > 0 { vt.wrap_user(text, user, cols, th) } else { vt.wrap_margined_with(text, cols, th, table) }
+/// T-125: 其余按 Line.role 选竖条（Assistant ▎ / Thinking ┊ / Plain 2 空格）。
+priv fn margined_rows(text: str, raw: bool, cols: u64, th: vt.Theme, user: u64, table: bool, role: vt.LineRole) -> Vec<str> {
+    let rows = if user > 0 { vt.wrap_user(text, user, cols, th) } else { vt.wrap_role(text, cols, th, role, table) }
     if !raw { return rows }
     let out = Vec.new<str>()
     for r in rows.view_of() {
@@ -119,7 +120,7 @@ priv fn margined_rows(text: str, raw: bool, cols: u64, th: vt.Theme, user: u64, 
 pub fn emit_lines(lines: [vt.Line], th: vt.Theme) needs { std.sys.Stdio, std.os.Libc } fails { std.sys.IoError } {
     let cols = out_cols()
     for l in lines {
-        for row in margined_rows(l.text, false, cols, th, l.user, l.table).view_of() {
+        for row in margined_rows(l.text, false, cols, th, l.user, l.table, l.role).view_of() {
             if l.err {
                 std.sys.Stdio.write_err_bytes(std.bytes.of_str(row).view_of())?
             } else {
@@ -133,7 +134,7 @@ pub fn emit_lines(lines: [vt.Line], th: vt.Theme) needs { std.sys.Stdio, std.os.
 fn emit_lines_raw(lines: [vt.Line], raw: bool, th: vt.Theme) needs { std.sys.Stdio, std.os.Libc } fails { std.sys.IoError } {
     let cols = out_cols()
     for l in lines {
-        for row in margined_rows(l.text, raw, cols, th, l.user, l.table).view_of() {
+        for row in margined_rows(l.text, raw, cols, th, l.user, l.table, l.role).view_of() {
             if l.err {
                 std.sys.Stdio.write_err_bytes(std.bytes.of_str(row).view_of())?
             } else {
@@ -1029,7 +1030,7 @@ fn resume_into(id: str, mut t: Turn, mut messages: Vec<gateway.ChatMessage>, mut
     // T-106: 重绘目标会话最近 20 条可见消息（resumed 行之后：提示行 → 最近消息）。
     let recent = vt.prefill_recent_lines(hist_of(t.history.view_of()).view_of(), ctx.theme, ctx.cols, RESUME_REDRAW_MAX)
     for l in recent.view_of() {
-        out.lines.push(vt.Line { text: l.text.clone(), err: l.err, user: l.user, table: l.table })
+        out.lines.push(vt.Line { text: l.text.clone(), err: l.err, user: l.user, table: l.table, role: l.role })
     }
 }
 
@@ -2051,10 +2052,12 @@ fn run_turn_raw(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64
 }
 
 /// Markdown 渲染行落屏：本回合第一条渲染行前加 S_MD（一次性）。
+/// T-125: 答案开始前先补一个空行（Plain，不折行不加竖条）。
 priv fn emit_md_lines(lines: Vec<vt.Line>, raw: bool, mut prefixed: bool, th: vt.Theme) needs { std.sys.Stdio, std.os.Libc } fails { std.sys.IoError } {
     if !prefixed && lines.len() > 0 {
         prefixed = true
-        let first = vt.Line { text: "${th.s_md}${lines[0].text}", err: lines[0].err, table: lines[0].table }
+        emit_lines_raw([vt.Line { text: "\n", err: false }], raw, th)?
+        let first = vt.Line { text: "${th.s_md}${lines[0].text}", err: lines[0].err, table: lines[0].table, role: lines[0].role }
         emit_lines_raw([first], raw, th)?
         if lines.len() > 1 {
             emit_lines_raw(lines.view_of()[1..lines.len()], raw, th)?

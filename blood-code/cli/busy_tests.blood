@@ -76,14 +76,15 @@ test "vt busy draft: spinner, stream, tool card and final partial line own separ
         assert !busy_feed(mut ed, "\x7f改", 4)
         screen.paint(ed, 4, true)
         let tool = std.sys.Stdio.Capture.stdout_text()?
-        assert tool.contains("\x1b[1A\r\x1b[J  未完\r\n  ╭─ codemode")
+        // T-125: flush 残行经 markdown 渲染 → Assistant 角色，也带 ▎
+        assert tool.contains("\x1b[1A\r\x1b[J▎ 未完\r\n  ╭─ codemode")
         assert tool.ends_with("❯ 草稿\x1b[K\n\r    改\x1b[K")
         screen.event(.ToolDone { id: "t", result: "结果", ms: 12 }, ed.theme)
         screen.event(.Delta { text: "收尾" }, ed.theme)
         screen.finish(ed.theme)
         let out = std.sys.Stdio.Capture.stdout_text()?
         assert out.contains("\x1b[1A\r\x1b[J  │ 结果\r\n  ╰")
-        assert out.ends_with(" Took 12ms \r\n  收尾\r\n")
+        assert out.ends_with(" Took 12ms \r\n▎ 收尾\r\n")
         assert !out.contains("blood-code: 收尾")
         assert vt.Editor.text(ed) == "草稿\n改"
     }
