@@ -83,6 +83,7 @@ test "system prompt covers the bridge face and omits unimplemented features" {
     }
     assert p.contains("text(")
     assert p.contains("本次脚本内")
+    assert p.contains("do blood check $$f; done")
     assert !p.contains("@options")
     assert !p.contains("timeout_ms")
     assert !p.contains("searchTools")
