@@ -3656,7 +3656,8 @@ layer EditorSpy(move tx: std.sync.Sink<std.sys.Command>, move seen: std.sync.Sin
         match tx.try_send(cmd.clone()) { .Ok(_) => (), .Err(_) => () }
         if cmd.args.len() > 0 {
             let path = cmd.args[cmd.args.len() - 1].clone()
-            let draft = try { std.sys.Fs.read_text(path)? } catch { std.Malformed { .. } => "", _ => ? }
+            // T-137 同款 lossy 读：任意字节草稿都能进间谍 channel（非法 UTF-8 → U+FFFD）
+            let draft = std.text.from_utf8_lossy(std.sys.Fs.read(path)?.view_of())
             match seen.try_send(draft) { .Ok(_) => (), .Err(_) => () }
             std.sys.Fs.write(path, std.bytes.of_str(content))?
         }
@@ -3687,8 +3688,7 @@ test "vt t150 raw loop step: Ctrl+G sends draft to editor, readback refills inpu
         let td = std.r#test.TempDir.with_prefix("t150a")?
         defer td.close()?
         let dir = td.join("g1")?
-        let t = slash_turn_for(dir, "sid-t150a", "fake-model")?
-        let messages = slash_messages()
+        let _t = slash_turn_for(dir, "sid-t150a", "fake-model")?
         let ctx = VtContext {}
         let ed = vt.Editor.new(80, move vt.Theme.dark())
         // 草稿两行（set_text 注入中文），Ctrl+G（legacy 0x07）→ ExternalEdit，不提交
@@ -3729,8 +3729,7 @@ test "vt t150 raw loop step: Ctrl+G editor non-zero exit keeps input unchanged" 
         let td = std.r#test.TempDir.with_prefix("t150b")?
         defer td.close()?
         let dir = td.join("g2")?
-        let t = slash_turn_for(dir, "sid-t150b", "fake-model")?
-        let messages = slash_messages()
+        let _t = slash_turn_for(dir, "sid-t150b", "fake-model")?
         let ctx = VtContext {}
         let ed = vt.Editor.new(80, move vt.Theme.dark())
         ed.line.input.set_text("保留草稿")
@@ -3742,8 +3741,9 @@ test "vt t150 raw loop step: Ctrl+G editor non-zero exit keeps input unchanged" 
         // 非 0 退出：输入不变、无 prefill
         assert vt.Editor.text(ed) == "保留草稿"
         assert ctx.prefill is .None
-        let out = std.sys.Stdio.Capture.stdout_text()?
-        assert out.contains("editor: launch failed or non-zero exit; input unchanged")
+        // 提示行是 err 行 → stderr（emit_lines_raw 语义）
+        let errout = std.sys.Stdio.Capture.stderr_text()?
+        assert errout.contains("editor: launch failed or non-zero exit; input unchanged")
     }
     }
 }
@@ -3757,8 +3757,7 @@ test "vt t150 raw loop step: Ctrl+G with blank editor result keeps draft (whites
         let td = std.r#test.TempDir.with_prefix("t150c")?
         defer td.close()?
         let dir = td.join("g3")?
-        let t = slash_turn_for(dir, "sid-t150c", "fake-model")?
-        let messages = slash_messages()
+        let _t = slash_turn_for(dir, "sid-t150c", "fake-model")?
         let ctx = VtContext {}
         let ed = vt.Editor.new(80, move vt.Theme.dark())
         ed.line.input.set_text("原草稿")
