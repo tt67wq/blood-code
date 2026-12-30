@@ -339,3 +339,110 @@ test "t85 fold_prompt: instructions, separators, every summary, empty input" {
     assert !ep.is_empty()
     assert ep.contains("高层")
 }
+
+test "t43: plan charges old images against the same keep budget" {
+    let old_images = Vec.new<str>()
+    old_images.push("/s/images/old-1.png")
+    old_images.push("/s/images/old-2.png")
+    let messages = [
+        msg("system", "s"),
+        gateway.ChatMessage { role: "user", content: repeat_a(400), images: old_images },
+        msg("assistant", repeat_a(400)),
+        msg("user", repeat_a(400)),
+    ]
+    assert estimate_tokens(messages[..]) == 2300
+    let p = plan(messages[..], 3000)
+    assert p.keep_from == 2
+    assert p.summarize_through == 2
+    let exact = plan(messages[..], 5750)
+    assert exact.keep_from == 1
+    let under = plan(messages[..], 5749)
+    assert under.keep_from == 2
+}
+
+test "t43: plan keeps text character boundary with image cost" {
+    let old_images = Vec.new<str>()
+    old_images.push("/s/images/old.png")
+    let at = [
+        msg("system", "s"),
+        gateway.ChatMessage { role: "user", content: repeat_a(800), images: old_images.clone() },
+        msg("user", ""),
+    ]
+    assert estimate_tokens(at[..]) == 1200
+    assert plan(at[..], 3000).keep_from == 1
+    let over = [
+        msg("system", "s"),
+        gateway.ChatMessage { role: "user", content: repeat_a(801), images: old_images },
+        msg("user", ""),
+    ]
+    assert estimate_tokens(over[..]) == 1200
+    assert plan(over[..], 3000).keep_from == 2
+}
+
+test "t43: image budget does not split a tool group" {
+    let old_images = Vec.new<str>()
+    old_images.push("/s/images/old.png")
+    let messages = [
+        msg("system", "s"),
+        gateway.ChatMessage { role: "user", content: repeat_a(400), images: old_images },
+        assistant_calls(repeat_a(400)),
+        tool_result("c1", repeat_a(400)),
+        tool_result("c2", repeat_a(400)),
+        msg("user", repeat_a(400)),
+    ]
+    let p = plan(messages[..], 3000)
+    assert p.keep_from == 2
+    assert p.summarize_through == 2
+    assert !messages[p.keep_from].tool_calls_json.is_empty()
+    assert plan(messages[..], 3750).keep_from == 1
+}
+
+test "t43: plan retains current image request and compacts earlier history" {
+    let new_images = Vec.new<str>()
+    new_images.push("/s/images/new.png")
+    let with_text = [
+        msg("system", "s"),
+        msg("user", repeat_a(400)),
+        gateway.ChatMessage { role: "user", content: "look", images: new_images.clone() },
+    ]
+    let tight = plan(with_text[..], 100)
+    assert tight.keep_from == 2
+    assert tight.summarize_through == 2
+    assert plan(with_text[..], 3000).keep_from == 1
+    let pure_image = [
+        msg("system", "s"),
+        msg("user", "earlier"),
+        gateway.ChatMessage { role: "user", content: "", images: new_images },
+    ]
+    assert plan(pure_image[..], 100).keep_from == 2
+}
+
+test "t43: an earlier image does not pin an oversized later tool result" {
+    let images = Vec.new<str>()
+    images.push("/s/images/old.png")
+    let messages = [
+        msg("system", "s"),
+        gateway.ChatMessage { role: "user", content: "look", images: images },
+        assistant_calls("[{}]"),
+        tool_result("c1", repeat_a(5000)),
+        msg("assistant", "done"),
+    ]
+    assert plan(messages[0..4], 2000).keep_from == 4
+    assert plan(messages[..], 2000).keep_from == 4
+}
+
+test "t43: plan keeps older images when current image leaves room" {
+    let old_images = Vec.new<str>()
+    old_images.push("/s/images/old.png")
+    let new_images = Vec.new<str>()
+    new_images.push("/s/images/new.png")
+    let messages = [
+        msg("system", "s"),
+        gateway.ChatMessage { role: "user", content: repeat_a(400), images: old_images },
+        gateway.ChatMessage { role: "user", content: "look", images: new_images },
+    ]
+    assert estimate_tokens(messages[..]) == 2101
+    assert plan(messages[..], 5250).keep_from == 2
+    assert plan(messages[..], 5252).keep_from == 2
+    assert plan(messages[..], 5253).keep_from == 1
+}
