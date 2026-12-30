@@ -47,10 +47,16 @@ pub fn parse_args(args: [str]) -> Args fails { BadArgs } {
     let effort = ""
     let model = ""
     let stdin = false
+    let cont = false
     let rest = Vec.new<str>()
     loop (i: u64 = 0) {
         if i >= args.len() { break }
         let a = args[i]
+        if a == "--continue" {
+            if cont { fail BadArgs { why: "--continue given more than once" } }
+            cont = true
+            continue(i + 1)
+        }
         if a == "--stdin" {
             if stdin { fail BadArgs { why: "--stdin given more than once" } }
             stdin = true
@@ -73,11 +79,27 @@ pub fn parse_args(args: [str]) -> Args fails { BadArgs } {
         rest.push(a.clone())
         continue(i + 1)
     }
-    return parse_mode(rest.view_of(), effort, model, stdin)?
+    return parse_mode(rest.view_of(), effort, model, stdin, cont)?
 }
 
-/// The pre-T-18 argv shapes, with extracted effort/model/stdin carried through.
-fn parse_mode(args: [str], effort: str, model: str, stdin: bool) -> Args fails { BadArgs } {
+/// The pre-T-18 argv shapes, with extracted effort/model/stdin/continue carried through.
+priv fn parse_mode(args: [str], effort: str, model: str, stdin: bool, cont: bool) -> Args fails { BadArgs } {
+    // T-143: --continue resolves the newest valid session for the current cwd
+    // in dispatch; alone it opens interactive VT, with a message it resumes one-shot.
+    if cont && stdin {
+        fail BadArgs { why: "--continue cannot be combined with --stdin" }
+    }
+    if cont {
+        if args.len() == 0u64 {
+            return Args { mode: "continue", effort: effort.clone(), model: model.clone() }
+        }
+        let first = args[0]
+        if first == "--resume" || first == "--list" || first == "--slim" {
+            fail BadArgs { why: "--continue cannot be combined with ${first}" }
+        }
+        if first.starts_with("--") { fail BadArgs { why: "unknown flag: ${first}" } }
+        return Args { mode: "continue_resume", message: first.clone(), effort: effort.clone(), model: model.clone() }
+    }
     // T-138: --stdin is the single-turn message source; it conflicts with a
     // positional message, --list/--slim, and --resume's own message slot.
     if stdin {
@@ -315,6 +337,26 @@ pub fn sessions_in_workspace(home: str, cwd: str) -> Vec<SessionInfo> needs { st
         if e.workspace == cwd { out.push(e.clone()) }
     }
     return out
+}
+
+/// T-143: newest valid session in the current cwd (mtime order from
+/// sessions_in_workspace). Valid = open_existing succeeds: corrupt/bad lines,
+/// T-140 missing trailing newline and read failures are skipped. Empty cwd or
+/// no matching session yields "".
+pub fn continue_id(home: str, cwd: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    if cwd.is_empty() { return "" }
+    for e in sessions_in_workspace(home, cwd)?.view_of() {
+        let ok = try {
+            let _ = session.Log.open_existing(resume_dir(home, e.id))?
+            true
+        } catch {
+            session.BadLine { .. } => false,
+            std.sys.IoError { .. } => false,
+            std.Malformed { .. } => false,
+        }
+        if ok { return e.id.clone() }
+    }
+    return ""
 }
 
 /// Render at most 20 rows (newest first) as a fixed-width stdout table.

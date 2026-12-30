@@ -732,7 +732,7 @@ test "t138 read_stdin_text: raw helper returns empty on empty stdin and lossy te
 }
 
 test "t138 usage documents --stdin for ask and resume" {
-    assert cli.USAGE.contains("[\"一句话\" | --stdin | --resume <id> [\"一句话\" | --stdin] | --list | --slim <id>]")
+    assert cli.USAGE.contains("[\"一句话\" | --stdin | --continue [\"一句话\"] | --resume <id> [\"一句话\" | --stdin] | --list | --slim <id>]")
 }
 
 // ---- T-141: /resume 列表优先显示已保存标题 ----
@@ -792,5 +792,100 @@ test "t141: corrupt log keeps title and preview empty, never dies" {
         assert rows.len() == 1
         assert rows[0].title == ""
         assert rows[0].preview == ""
+    }
+}
+
+// ---- T-143: #38 --continue 继续当前目录最近有效会话 ----
+
+test "t143 parse_args: --continue alone and with a message, with model/effort anywhere" {
+    let a = cli.parse_args(["--continue"])?
+    assert a.mode == "continue"
+    assert a.id == "" && a.message == "" && !a.stdin
+    assert a.effort == "" && a.model == ""
+    let b = cli.parse_args(["--continue", "继续这句"])?
+    assert b.mode == "continue_resume" && b.id == "" && b.message == "继续这句" && !b.stdin
+    let c = cli.parse_args(["--continue", "--model", "B", "--effort", "high"])?
+    assert c.mode == "continue" && c.model == "B" && c.effort == "high" && c.message == ""
+    let d = cli.parse_args(["--model", "B", "--continue", "带旗标的续写", "--effort", "high"])?
+    assert d.mode == "continue_resume" && d.message == "带旗标的续写" && d.model == "B" && d.effort == "high"
+}
+
+test "t143 parse_args: --continue rejects duplicate and flag conflicts" {
+    let dup = try { let _ = cli.parse_args(["--continue", "--continue"])?
+        ""
+    } catch { cli.BadArgs { why } => why }
+    assert dup == "--continue given more than once"
+    let with_resume = try { let _ = cli.parse_args(["--continue", "--resume", "abc"])?
+        false
+    } catch { cli.BadArgs { .. } => true }
+    assert with_resume
+    let resume_before = try { let _ = cli.parse_args(["--resume", "abc", "--continue"])?
+        false
+    } catch { cli.BadArgs { .. } => true }
+    assert resume_before
+    let with_list = try { let _ = cli.parse_args(["--continue", "--list"])?
+        false
+    } catch { cli.BadArgs { .. } => true }
+    assert with_list
+    let list_before = try { let _ = cli.parse_args(["--list", "--continue"])?
+        false
+    } catch { cli.BadArgs { .. } => true }
+    assert list_before
+    let with_slim = try { let _ = cli.parse_args(["--continue", "--slim", "abc"])?
+        false
+    } catch { cli.BadArgs { .. } => true }
+    assert with_slim
+    let with_stdin = try { let _ = cli.parse_args(["--continue", "--stdin"])?
+        false
+    } catch { cli.BadArgs { .. } => true }
+    assert with_stdin
+    let stdin_before = try { let _ = cli.parse_args(["--stdin", "--continue"])?
+        false
+    } catch { cli.BadArgs { .. } => true }
+    assert stdin_before
+    let resume_msg = try { let _ = cli.parse_args(["--continue", "--resume", "abc", "msg"])?
+        false
+    } catch { cli.BadArgs { .. } => true }
+    assert resume_msg
+}
+
+test "t143 continue_id: returns newest valid session in cwd; empty/mismatch/none yield empty" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sim.SimClockStore(), std.sim.SimClock } {
+        let _ = cli.record_turn("/home", "old_sess", "/ws/a", "旧问题", "答")?
+        std.sys.Fs.set_times("${cli.resume_dir("/home", "old_sess")}/log.jsonl", .Omit, .At { value: std.time.Timestamp { ns: 1_000 } })?
+        let _ = cli.record_turn("/home", "new_sess", "/ws/a", "新问题", "答")?
+        std.sys.Fs.set_times("${cli.resume_dir("/home", "new_sess")}/log.jsonl", .Omit, .At { value: std.time.Timestamp { ns: 2_000 } })?
+        let _ = cli.record_turn("/home", "other_ws", "/ws/b", "别目录", "答")?
+        std.sys.Fs.set_times("${cli.resume_dir("/home", "other_ws")}/log.jsonl", .Omit, .At { value: std.time.Timestamp { ns: 3_000 } })?
+        assert cli.continue_id("/home", "/ws/a")? == "new_sess"
+        assert cli.continue_id("/home", "/ws/b")? == "other_ws"
+        assert cli.continue_id("/home", "")? == ""
+        assert cli.continue_id("/home", "/ws/missing")? == ""
+        assert cli.continue_id("/no-such-home", "/ws/a")? == ""
+    }
+}
+
+test "t143 continue_id: skips newest corrupt or missing-newline logs and takes next valid" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sim.SimClockStore(), std.sim.SimClock } {
+        let _ = cli.record_turn("/home", "oldest", "/ws/a", "最早", "答")?
+        std.sys.Fs.set_times("${cli.resume_dir("/home", "oldest")}/log.jsonl", .Omit, .At { value: std.time.Timestamp { ns: 1_000 } })?
+        let _ = cli.record_turn("/home", "middle", "/ws/a", "中间", "答")?
+        std.sys.Fs.set_times("${cli.resume_dir("/home", "middle")}/log.jsonl", .Omit, .At { value: std.time.Timestamp { ns: 2_000 } })?
+        let _ = cli.record_turn("/home", "newest_trunc", "/ws/a", "最新", "答")?
+        std.sys.Fs.set_times("${cli.resume_dir("/home", "newest_trunc")}/log.jsonl", .Omit, .At { value: std.time.Timestamp { ns: 3_000 } })?
+        // 最新日志去掉末尾换行 → T-140 open_existing BadLine，必须跳过。
+        let path = "${cli.resume_dir("/home", "newest_trunc")}/log.jsonl"
+        let raw = std.sys.Fs.read_text(path)?
+        std.sys.write_text(path, raw[0u64..raw.len() - 1u64].clone())?
+        std.sys.Fs.set_times(path, .Omit, .At { value: std.time.Timestamp { ns: 3_000 } })?
+        assert cli.continue_id("/home", "/ws/a")? == "middle"
+
+        // 最新日志有坏行（crc/结构不合法）→ 同样跳过取次新。
+        let _ = cli.record_turn("/home", "newest_bad", "/ws/a", "坏行", "答")?
+        std.sys.Fs.set_times("${cli.resume_dir("/home", "newest_bad")}/log.jsonl", .Omit, .At { value: std.time.Timestamp { ns: 4_000 } })?
+        let bad_path = "${cli.resume_dir("/home", "newest_bad")}/log.jsonl"
+        std.sys.write_text(bad_path, "{\"v\":1,\"seq\":1,\"tampered\":true}\n")?
+        std.sys.Fs.set_times(bad_path, .Omit, .At { value: std.time.Timestamp { ns: 4_000 } })?
+        assert cli.continue_id("/home", "/ws/a")? == "middle"
     }
 }
