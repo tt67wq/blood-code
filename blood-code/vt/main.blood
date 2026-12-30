@@ -188,6 +188,8 @@ pub enum Edit {
     HistPrev,
     /// T-41: 空闲 Down：历史前进一条（越过最新恢复草稿/空行），调用方重绘
     HistNext,
+    /// T-150: 空闲 Ctrl+G：请求把当前草稿交 $EDITOR 编辑（调用方跑编辑器后回填，不提交）
+    ExternalEdit,
 }
 
 /// 喂一个解码后的终端事件。busy 时 Ctrl+C 置 quit_pending（回合落盘后兑现）。
@@ -229,6 +231,13 @@ pub fn LineState.feed(mut s: LineState, ev: view terminal.Event, busy: bool) -> 
         // T-28: busy 中 Tab 吞掉（不排队）；空闲请求命令补全
         if busy { return .Continue }
         return .Complete
+    }
+    // T-150: Ctrl+G（legacy 0x07 / kitty g+CTRL）：空闲请求外部编辑器；busy 吞掉不触发。
+    let is_ctrl_g = code == 7 && (mods == 0 || mods == terminal.MOD_CTRL)
+        || (mods & terminal.MOD_CTRL != 0 && (code == 'g' || code == 'G'))
+    if is_ctrl_g {
+        if busy { return .Continue }
+        return .ExternalEdit
     }
     // T-51: Shift+Enter / Ctrl+J 在光标处插换行，不提交、不退出历史。
     // legacy Ctrl+J（0x0A）被 decode 归一成 KEY_ENTER mods=0，在 Editor.feed_bytes
