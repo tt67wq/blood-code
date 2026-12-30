@@ -449,17 +449,6 @@ test "t43: plan keeps older images when current image leaves room" {
 
 // ---- T-126: 摘要 / 折叠 prompt 的任务锚点 ----
 
-// red stub: T-126 新 API 尚未实现，先保证红测试可编译。
-fn summarize_prompt_with_anchor(messages: [gateway.ChatMessage], anchor: str) -> str {
-    let _ = anchor
-    return summarize_prompt(messages)
-}
-
-fn fold_prompt_with_anchor(summaries: [str], anchor: str) -> str {
-    let _ = anchor
-    return fold_prompt(summaries)
-}
-
 test "t126 summarize_prompt_with_anchor: empty anchor byte-identical, non-empty anchored before messages" {
     let messages = [
         msg("user", "帮我修个 bug"),

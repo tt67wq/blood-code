@@ -90,13 +90,6 @@ test "t81 offload: session dir home derivation" {
     assert session.home_from_session_dir("/tmp/plain") == ""
 }
 
-// red stub: T-126 is_offloaded_form 尚未实现，先保证红测试可编译。
-fn is_offloaded_form(raw: str, content: str) -> bool {
-    let _ = raw
-    let _ = content
-    return false
-}
-
 test "t126 offload: is_offloaded_form matches only its raw offload short form" {
     provide { std.sim.SimDisk(), std.sys.SimFs } {
         let home = "/home"

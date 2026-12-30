@@ -470,9 +470,11 @@ fn maybe_compact(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, settings: 
         let m = messages[i]
         prefix.push(gateway.ChatMessage { role: m.role.clone(), content: m.content.clone(), tool_calls_json: m.tool_calls_json.clone(), tool_call_id: m.tool_call_id.clone(), images: m.images.clone() })
     }
+    // T-126: 任务锚点 = 固定保留的首条 user 原文（keeps_first_user 为真时）。
+    let anchor = if compactor.keeps_first_user(messages.view_of()) { messages[1].content.clone() } else { "" }
     let req = [
         gateway.ChatMessage { role: "system", content: "你是对话压缩器。只输出摘要本身。" },
-        gateway.ChatMessage { role: "user", content: compactor.summarize_prompt(prefix.view_of()) },
+        gateway.ChatMessage { role: "user", content: compactor.summarize_prompt_with_anchor(prefix.view_of(), anchor) },
     ]
     let summary = try {
         let reply = gateway.chat(settings.base_url, settings.model, req, { _delta => () })?
@@ -528,7 +530,7 @@ fn maybe_compact(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, settings: 
         }
         let fold_req = [
             gateway.ChatMessage { role: "system", content: "你是对话压缩器。只输出摘要本身。" },
-            gateway.ChatMessage { role: "user", content: compactor.fold_prompt(summaries.view_of()) },
+            gateway.ChatMessage { role: "user", content: compactor.fold_prompt_with_anchor(summaries.view_of(), anchor) },
         ]
         let fold_warn = "warning: summary block fold failed; keeping existing summary blocks"
         let _ = try {
@@ -620,7 +622,7 @@ fn previous_chat_frame(frames: [session.Frame], before: u64, floor: u64) -> Opti
 fn matches_message(f: view session.Frame, m: view gateway.ChatMessage) -> bool {
     if f.item_type == m.role || (m.role == "tool" && f.item_type == "tool_result") {
         let text_ok = if m.role == "tool" {
-            f.tool_call_id == m.tool_call_id && f.text == m.content
+            f.tool_call_id == m.tool_call_id && (f.text == m.content || session.is_offloaded_form(f.text, m.content))
         } else if m.role == "assistant" {
             f.text == m.content && f.tool_calls_json == m.tool_calls_json
         } else {
