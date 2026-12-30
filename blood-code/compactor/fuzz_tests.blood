@@ -1,0 +1,549 @@
+namespace compactor
+
+// T-134: compactor 纯函数性质测试（fold 预算、token 估算/校准、压缩计划、anchor prompt）。
+// 测试名一律带 t134 前缀；随机输入全部经 std.Tape 抽取（--seeds 0:32 可复现）。
+// 语义口径以 compactor/main.blood 源码为准：
+// - compact_at_tokens: usable==0 回退 DEFAULT_BUDGET；percent 不在 10..80 按 80；
+//   tokens < MIN_TOKENS 忽略；结果下限 MIN_TOKENS。注意两个语义跳变：
+//   usable 0→正数会从 DEFAULT_BUDGET 跳到 ≥MIN_TOKENS；tokens 跨过 MIN_TOKENS
+//   后取 min(point, tokens)，可能比"被忽略"时的 point 更小。因此单调性分域断言。
+// - estimate_tokens: (content 字节数 + tool_calls_json 字节数) / 4 + images.len * 1000。
+// - compact_trigger: floor(budget * 80 / 100)；should_compact 与 est > trigger 一致。
+// - calibrated_tokens / estimate_units: measured==0 或 est_at_measure==0 原样返回；
+//   否则 est * measured / est_at_measure 与 budget * est_at_measure / measured。
+// - plan: 保留最近整 unit 的 chars + images*4000 <= floor(budget*40/100)*4；
+//   最后一条带图 user 是例外，永不被压掉；不拆 tool turn；summarize_start 口径。
+// - anchor prompt: 空 anchor 与无 anchor 逐字节等价；非空 anchor 恰好插入
+//   固定 label + anchor + 两个换行这一段，删除该段后与 plain prompt 逐字节等价。
+
+fn t134_piece(mut t: std.Tape) -> str {
+    let k = t.pick(10)
+    if k == 0 { return t.utf8(6) }
+    if k == 1 { return t.ascii(8) }
+    if k == 2 { return "中文 漢字" }
+    if k == 3 { return "🙂👍🏽" }
+    if k == 4 { return "e\u{301}n\u{303}" }
+    if k == 5 { return "\n" }
+    if k == 6 { return "\t" }
+    if k == 7 { return "任务锚点（固定保留的原始请求，仅用于对齐「任务目标」，不要改写）：" }
+    if k == 8 { return "\"quoted\" \\slash" }
+    return " "
+}
+
+fn t134_text(mut t: std.Tape, max_units: u64) -> str {
+    let n = t.pick(max_units + 1)
+    let s = ""
+    let i: u64 = 0
+    while i < n {
+        s.push(t134_piece(mut t))
+        i += 1
+    }
+    return s
+}
+
+fn t134_content(mut t: std.Tape) -> str {
+    let k = t.pick(8)
+    if k == 0 { return "" }
+    if k == 1 { return std.text.repeat("a", 1 + t.pick(3)) }
+    if k == 2 { return std.text.repeat("x", 1 + t.pick(80)) }
+    if k == 3 { return std.text.repeat("汉", 1 + t.pick(200)) }
+    if k == 4 { return std.text.repeat("z", 1 + t.pick(800)) }
+    if k == 5 { return std.text.repeat("🙂", 1 + t.pick(40)) }
+    return t134_text(mut t, 8)
+}
+
+fn t134_calls(mut t: std.Tape) -> str {
+    let k = t.pick(5)
+    if k == 0 { return "" }
+    if k == 1 { return "[]" }
+    if k == 2 { return "[{\"id\":\"c1\"}]" }
+    if k == 3 { return "[{\"id\":\"c${t.pick(9)}\",\"type\":\"function\"}]" }
+    return t134_text(mut t, 2)
+}
+
+fn t134_msg(role: str, content: str, calls: str, imgs_n: u64) -> gateway.ChatMessage {
+    let imgs = Vec.new<str>()
+    let i: u64 = 0
+    while i < imgs_n {
+        imgs.push("/s/images/${i}.png")
+        i += 1
+    }
+    return gateway.ChatMessage {
+        role: role.clone(),
+        content: content.clone(),
+        tool_calls_json: calls.clone(),
+        images: imgs,
+    }
+}
+
+fn t134_messages(mut t: std.Tape) -> Vec<gateway.ChatMessage> {
+    let n = t.pick(13)
+    let force_img = t.pick(4) == 0
+    let out = Vec.new<gateway.ChatMessage>()
+    let i: u64 = 0
+    while i < n {
+        let pinned_tail = i + 1 == n && force_img && n >= 2
+        let role = if pinned_tail {
+            "user"
+        } else {
+            let rk = t.pick(10)
+            if rk <= 1 { "user" }
+            else if rk <= 4 { "assistant" }
+            else if rk <= 7 { "tool" }
+            else if rk == 8 { "system" }
+            else { "user" }
+        }
+        let content = t134_content(mut t)
+        let calls = t134_calls(mut t)
+        let imgs_n = if pinned_tail {
+            1 + t.pick(2)
+        } else if t.pick(3) == 0 {
+            1
+        } else {
+            0
+        }
+        out.push(t134_msg(role, content, calls, imgs_n))
+        i += 1
+    }
+    return out
+}
+
+// safe for compact_at_tokens 的 usable*p（p<=80）与 compact_trigger 的 budget*80。
+fn t134_usable(mut t: std.Tape) -> u64 {
+    let k = t.pick(10)
+    if k == 0 { return 0 }
+    if k == 1 { return 1 }
+    if k == 2 { return 10_000 }
+    if k == 3 { return 60_000 }
+    if k == 4 { return 1_000_000 }
+    if k == 5 { return 1_000_000_000 }
+    if k == 6 { return 1_000_000_000_000 }
+    if k == 7 { return std.u64.MAX / 80 }
+    return t.uint_span(0, std.u64.MAX / 80)
+}
+
+fn t134_tokens(mut t: std.Tape) -> u64 {
+    let k = t.pick(9)
+    if k == 0 { return 0 }
+    if k == 1 { return MIN_TOKENS - 1 }
+    if k == 2 { return MIN_TOKENS }
+    if k == 3 { return MIN_TOKENS + 1 }
+    if k == 4 { return 1_000_000_000 }
+    if k == 5 { return 1_000_000_000_000 }
+    if k == 6 { return std.u64.MAX }
+    return t.uint_span(0, 1_000_000_000)
+}
+
+fn t134_percent(mut t: std.Tape) -> u64 {
+    let k = t.pick(8)
+    if k == 0 { return 0 }
+    if k == 1 { return 9 }
+    if k == 2 { return 10 }
+    if k == 3 { return 80 }
+    if k == 4 { return 81 }
+    if k == 5 { return std.u64.MAX }
+    return t.pick(120)
+}
+
+// safe for plan 的 budget*40/100*4（budget 上界 MAX/40）。
+fn t134_budget(mut t: std.Tape) -> u64 {
+    let k = t.pick(10)
+    if k == 0 { return 0 }
+    if k == 1 { return 1 }
+    if k == 2 { return t.pick(100) }
+    if k == 3 { return 50_000 }
+    if k == 4 { return 100_000 }
+    if k == 5 { return 1_000_000 }
+    if k == 6 { return 1_000_000_000 }
+    if k == 7 { return 1_000_000_000_000 }
+    if k == 8 { return std.u64.MAX / 40 }
+    return t.uint_span(0, std.u64.MAX / 40)
+}
+
+fn t134_scale(mut t: std.Tape) -> u64 {
+    let k = t.pick(9)
+    if k == 0 { return 0 }
+    if k == 1 { return 1 }
+    if k == 2 { return 97 }
+    if k == 3 { return 100_000 }
+    if k == 4 { return 1_000_000 }
+    if k == 5 { return 100_000_000 }
+    if k == 6 { return 1_000_000_000 }
+    return t.uint_span(0, 1_000_000_000)
+}
+
+fn t134_scale_pos(mut t: std.Tape) -> u64 {
+    return 1 + t.uint_span(0, 999_999_999)
+}
+
+fn t134_cost(m: gateway.ChatMessage) -> u64 {
+    return m.content.len() + m.tool_calls_json.len() + m.images.len() * 4000
+}
+
+fn t134_is_unit_start(msgs: [gateway.ChatMessage], i: u64) -> bool {
+    if i == 1 { return true }
+    if i >= msgs.len() { return false }
+    let continues = msgs[i].role == "tool" &&
+        (!msgs[i - 1].tool_calls_json.is_empty() || msgs[i - 1].role == "tool")
+    return !continues
+}
+
+fn t134_check_plan(msgs: [gateway.ChatMessage], budget: u64) {
+    let n = msgs.len()
+    let p = plan(msgs, budget)
+    assert p.keep_from == p.summarize_through
+    assert p.keep_from <= n
+    let kfu = n >= 2 && msgs[1].role == "user" && !msgs[1].content.is_empty()
+    assert keeps_first_user(msgs) == kfu
+    if n <= 1 {
+        assert p.keep_from == n
+        assert p.summarize_through == n
+    } else {
+        assert p.keep_from >= 1
+        if p.keep_from < n {
+            // 不拆 tool turn：cut 必须落在 unit 起点。
+            assert t134_is_unit_start(msgs, p.keep_from)
+        }
+        // 与源码同序计算 room：budget*40/100*4；生成器保证不溢出。
+        let room = budget * 40 / 100 * 4
+        let kept_cost: u64 = 0
+        let j = p.keep_from
+        while j < n {
+            kept_cost += t134_cost(msgs[j])
+            j += 1
+        }
+        let pinned = p.keep_from == n - 1 &&
+            msgs[n - 1].role == "user" && !msgs[n - 1].images.is_empty()
+        assert kept_cost <= room || pinned
+        if kept_cost > room {
+            // 超 room 只能是 T-43 的 pinned 末条带图 user。
+            assert pinned
+        }
+        if msgs[n - 1].role == "user" && !msgs[n - 1].images.is_empty() {
+            assert p.keep_from <= n - 1
+        }
+    }
+    let ss = summarize_start(msgs, p)
+    assert ss <= p.summarize_through
+    if p.summarize_through <= 1 {
+        assert ss == p.summarize_through
+    } else if kfu {
+        assert ss == 2
+    } else {
+        assert ss == 1
+    }
+}
+
+// ---- 1) compact_at_tokens ----
+
+test "compactor t134: compact_at_tokens fallback, percent clamp, token cap and floor" (seed: u64, mut t: std.Tape) {
+    let trials = 24 + seed % 16
+    assert trials >= 1
+    assert compact_at_tokens(0, 0, 0) == DEFAULT_BUDGET
+    assert compact_at_tokens(0, 100, std.u64.MAX) == DEFAULT_BUDGET
+    assert compact_at_tokens(1_000_000, 0, 0) == 800_000
+    assert compact_at_tokens(1_000_000, 9, 0) == compact_at_tokens(1_000_000, 80, 0)
+    assert compact_at_tokens(1_000_000, 81, 0) == compact_at_tokens(1_000_000, 80, 0)
+    assert compact_at_tokens(1_000_000, 10, 0) == 100_000
+    assert compact_at_tokens(1_000_000, 80, MIN_TOKENS - 1) == 800_000
+    assert compact_at_tokens(1_000_000, 80, MIN_TOKENS) == MIN_TOKENS
+    assert compact_at_tokens(10_000, 80, 0) == MIN_TOKENS
+    let i: u64 = 0
+    while i < trials {
+        let usable = t134_usable(mut t)
+        let percent = t134_percent(mut t)
+        let tokens = t134_tokens(mut t)
+        let got = compact_at_tokens(usable, percent, tokens)
+        if usable == 0 {
+            assert got == DEFAULT_BUDGET
+        } else {
+            let p = if percent >= 10 && percent <= 80 { percent } else { 80 }
+            let point = usable * p / 100
+            let base = if tokens >= MIN_TOKENS { std.num.min(point, tokens) } else { point }
+            let want = std.num.max(base, MIN_TOKENS)
+            assert got == want
+            assert got >= MIN_TOKENS
+        }
+        i += 1
+    }
+    assert i == trials
+}
+
+test "compactor t134: compact_at_tokens monotone in positive usable and effective tokens" (seed: u64, mut t: std.Tape) {
+    let trials = 32 + seed % 16
+    assert trials >= 1
+    let i: u64 = 0
+    while i < trials {
+        let percent = t134_percent(mut t)
+        let tokens = t134_tokens(mut t)
+        // usable==0 是 DEFAULT_BUDGET 回退（语义跳变），正数域才断言单调。
+        let u1 = t.uint_span(1, std.u64.MAX / 80)
+        let u2 = t.uint_span(1, std.u64.MAX / 80)
+        let ulo = std.num.min(u1, u2)
+        let uhi = std.num.max(u1, u2)
+        assert compact_at_tokens(ulo, percent, tokens) <= compact_at_tokens(uhi, percent, tokens)
+        // tokens < MIN_TOKENS 全被忽略（常数）；>= MIN_TOKENS 是 cap，单调不减。
+        let t1 = t.uint_span(0, MIN_TOKENS - 1)
+        let t2 = t.uint_span(0, MIN_TOKENS - 1)
+        assert compact_at_tokens(1_000_000, percent, t1) == compact_at_tokens(1_000_000, percent, t2)
+        let e1 = t.uint_span(MIN_TOKENS, std.u64.MAX)
+        let e2 = t.uint_span(MIN_TOKENS, std.u64.MAX)
+        let elo = std.num.min(e1, e2)
+        let ehi = std.num.max(e1, e2)
+        assert compact_at_tokens(1_000_000, percent, elo) <= compact_at_tokens(1_000_000, percent, ehi)
+        i += 1
+    }
+    assert i == trials
+}
+
+// ---- 2) estimate_tokens ----
+
+test "compactor t134: estimate_tokens formula, prefix growth and flat image cost" (seed: u64, mut t: std.Tape) {
+    let trials = 24 + seed % 12
+    assert trials >= 1
+    let empty: [gateway.ChatMessage] = []
+    assert estimate_tokens(empty[..]) == 0
+    let zero_msg = [t134_msg("user", "", "", 0)]
+    assert estimate_tokens(zero_msg[..]) == 0
+    let i: u64 = 0
+    while i < trials {
+        let msgs = t134_messages(mut t)
+        let n = msgs.len()
+        // 参考公式：字节长度，不是字符数。
+        let total_chars: u64 = 0
+        let total_imgs: u64 = 0
+        for m in msgs.view_of() {
+            total_chars += m.content.len() + m.tool_calls_json.len()
+            total_imgs += m.images.len()
+        }
+        let want = total_chars / 4 + total_imgs * 1000
+        assert estimate_tokens(msgs.view_of()) == want
+        // 加消息只会不减（单调），前缀序列逐点成立。
+        let prev: u64 = 0
+        let k: u64 = 0
+        while k <= n {
+            let cur = estimate_tokens(msgs[0..k])
+            assert cur >= prev
+            prev = cur
+            k += 1
+        }
+        assert prev == want
+        // 加文本字符同样不减，且增量符合除以 4 的取整误差。
+        let base = t134_text(mut t, 6)
+        let extra = t134_text(mut t, 4)
+        let a = [t134_msg("user", base, "", 0)]
+        let b = [t134_msg("user", "${base}${extra}", "", 0)]
+        let ea = estimate_tokens(a[..])
+        let eb = estimate_tokens(b[..])
+        assert eb >= ea
+        let delta = eb - ea
+        let extra_bytes = extra.len()
+        assert delta >= extra_bytes / 4
+        assert delta <= (extra_bytes + 3) / 4
+        // 每张图恰好 +1000，且与内容/工具调用无关。
+        let calls = t134_calls(mut t)
+        let k_imgs = t.pick(3)
+        let m0 = [t134_msg("assistant", base, calls, k_imgs)]
+        let m1 = [t134_msg("assistant", base, calls, k_imgs + 1)]
+        let m2 = [t134_msg("assistant", base, calls, k_imgs + 2)]
+        assert estimate_tokens(m1[..]) == estimate_tokens(m0[..]) + 1000
+        assert estimate_tokens(m2[..]) == estimate_tokens(m0[..]) + 2000
+        i += 1
+    }
+    assert i == trials
+}
+
+// ---- 3) compact_trigger / should_compact ----
+
+test "compactor t134: compact_trigger exact and should_compact agrees with estimate > trigger" (seed: u64, mut t: std.Tape) {
+    let trials = 24 + seed % 12
+    assert trials >= 1
+    let at = [t134_msg("user", std.text.repeat("a", 320), "", 0)]
+    assert estimate_tokens(at[..]) == 80
+    assert compact_trigger(100) == 80
+    assert !should_compact(at[..], 100)
+    let over = [t134_msg("user", std.text.repeat("a", 324), "", 0)]
+    assert estimate_tokens(over[..]) == 81
+    assert should_compact(over[..], 100)
+    let i: u64 = 0
+    while i < trials {
+        // 上界取 MAX/80，保证源码 budget*80 不溢出；0 与极大值都在样本里。
+        let b = std.num.min(t134_budget(mut t), std.u64.MAX / 80)
+        assert compact_trigger(b) == b * 80 / 100
+        let msgs = t134_messages(mut t)
+        let est = estimate_tokens(msgs.view_of())
+        let trig = compact_trigger(b)
+        assert should_compact(msgs.view_of(), b) == (est > trig)
+        i += 1
+    }
+    assert i == trials
+}
+
+// ---- 4) calibrated_tokens / estimate_units ----
+
+test "compactor t134: calibrated_tokens and estimate_units identity, round-trip and monotone" (seed: u64, mut t: std.Tape) {
+    let trials = 32 + seed % 16
+    assert trials >= 1
+    assert calibrated_tokens(12_345, 100, 0) == 12_345
+    assert calibrated_tokens(12_345, 0, 999) == 12_345
+    assert estimate_units(12_345, 100, 0) == 12_345
+    assert estimate_units(12_345, 0, 999) == 12_345
+    let i: u64 = 0
+    while i < trials {
+        let est = t134_scale(mut t)
+        let a = t134_scale(mut t)
+        let m = t134_scale(mut t)
+        if a == 0 || m == 0 {
+            assert calibrated_tokens(est, a, m) == est
+            assert estimate_units(est, a, m) == est
+        } else {
+            // est(预算) -> estimate_units -> calibrated_tokens：不超过原值，
+            // 误差严格小于 1 + m/a（即 (est-back)*a < m+a）。
+            let u = estimate_units(est, a, m)
+            let back = calibrated_tokens(u, a, m)
+            assert back <= est
+            assert (est - back) * a < m + a
+            // est -> calibrated_tokens -> estimate_units：同样不超过原值，
+            // 误差严格小于 1 + a/m（即 (est-back2)*m < a+m）。
+            let c = calibrated_tokens(est, a, m)
+            let back2 = estimate_units(c, a, m)
+            assert back2 <= est
+            assert (est - back2) * m < a + m
+            // 对第一个参数单调不减。
+            let x1 = t134_scale(mut t)
+            let x2 = t134_scale(mut t)
+            let xlo = std.num.min(x1, x2)
+            let xhi = std.num.max(x1, x2)
+            assert calibrated_tokens(xlo, a, m) <= calibrated_tokens(xhi, a, m)
+            assert estimate_units(xlo, a, m) <= estimate_units(xhi, a, m)
+            // 对 est_at_measure：calibrated 非增，estimate_units 非减。
+            let a2 = t134_scale_pos(mut t)
+            let alo = std.num.min(a, a2)
+            let ahi = std.num.max(a, a2)
+            assert calibrated_tokens(est, ahi, m) <= calibrated_tokens(est, alo, m)
+            assert estimate_units(est, alo, m) <= estimate_units(est, ahi, m)
+            // 对 measured：calibrated 非减，estimate_units 非增。
+            let m2 = t134_scale_pos(mut t)
+            let mlo = std.num.min(m, m2)
+            let mhi = std.num.max(m, m2)
+            assert calibrated_tokens(est, a, mlo) <= calibrated_tokens(est, a, mhi)
+            assert estimate_units(est, a, mhi) <= estimate_units(est, a, mlo)
+        }
+        i += 1
+    }
+    assert i == trials
+}
+
+// ---- 5) plan / keeps_first_user / summarize_start ----
+
+test "compactor t134: plan invariants on random message streams" (seed: u64, mut t: std.Tape) {
+    let trials = 24 + seed % 12
+    assert trials >= 1
+    let empty: [gateway.ChatMessage] = []
+    t134_check_plan(empty[..], 0)
+    t134_check_plan(empty[..], 1_000_000)
+    let one = [t134_msg("user", "hi", "", 1)]
+    t134_check_plan(one[..], 0)
+    t134_check_plan(one[..], 100_000)
+    // 首条 user 空内容不算 keeps_first_user，但仍按 unit 规则处理。
+    let two = [t134_msg("system", "sys", "", 0), t134_msg("user", "", "", 1)]
+    t134_check_plan(two[..], 0)
+    t134_check_plan(two[..], 100_000)
+    // keeps_first_user 真/假边界与 summarize_start（through > 1 时分别 ==2 / ==1）。
+    let keep_first = [
+        t134_msg("system", "sys", "", 0),
+        t134_msg("user", "第一条", "", 0),
+        t134_msg("user", "第二条", "", 0),
+    ]
+    assert keeps_first_user(keep_first[..])
+    t134_check_plan(keep_first[..], 0)
+    t134_check_plan(keep_first[..], 100)
+    let no_first = [
+        t134_msg("system", "sys", "", 0),
+        t134_msg("assistant", "先说话", "", 0),
+        t134_msg("user", "后来", "", 0),
+    ]
+    assert !keeps_first_user(no_first[..])
+    t134_check_plan(no_first[..], 0)
+    t134_check_plan(no_first[..], 100)
+    // 工具 turn：assistant calls + 两个 tool result 必须整体保留或整体切走。
+    let tool_turn = [
+        t134_msg("system", "sys", "", 0),
+        t134_msg("user", "任务", "", 0),
+        t134_msg("assistant", "", "[{\"id\":\"c1\"}]", 0),
+        t134_msg("tool", "r1", "", 0),
+        t134_msg("tool", "r2", "", 0),
+        t134_msg("user", "最新", "", 0),
+    ]
+    t134_check_plan(tool_turn[..], 1_000)
+    t134_check_plan(tool_turn[..], 0)
+    let i: u64 = 0
+    while i < trials {
+        let msgs = t134_messages(mut t)
+        let budget = t134_budget(mut t)
+        t134_check_plan(msgs.view_of(), budget)
+        i += 1
+    }
+    assert i == trials
+}
+
+// ---- 6) anchor prompts ----
+
+test "compactor t134: anchor prompts strip back to plain byte-for-byte" (seed: u64, mut t: std.Tape) {
+    let trials = 16 + seed % 12
+    assert trials >= 1
+    let label = "任务锚点（固定保留的原始请求，仅用于对齐「任务目标」，不要改写）：\n"
+    let label_len = label.len()
+    let fixed_summary = [t134_msg("system", "sys", "", 0), t134_msg("user", "保留首条 user\n第二行", "", 0), t134_msg("assistant", "ok", "[{\"id\":\"c1\"}]", 0), t134_msg("tool", "结果", "", 0)]
+    let plain_fixed = summarize_prompt(fixed_summary[..])
+    // anchor 自身包含 label 文本：仍只剥离最先注入的那一段。
+    let anchor_fixed = "任务锚点（固定保留的原始请求，仅用于对齐「任务目标」，不要改写）：\n原始请求\n"
+    let with_fixed = summarize_prompt_with_anchor(fixed_summary[..], anchor_fixed)
+    let at_fixed = with_fixed.find(label)?
+    assert with_fixed[at_fixed + label_len..at_fixed + label_len + anchor_fixed.len()] == anchor_fixed
+    let seg_fixed = label_len + anchor_fixed.len() + 2
+    let stripped_fixed = "${with_fixed[0..at_fixed]}${with_fixed[at_fixed + seg_fixed..with_fixed.len()]}"
+    assert stripped_fixed == plain_fixed
+    assert summarize_prompt_with_anchor(fixed_summary[..], "") == plain_fixed
+    let i: u64 = 0
+    while i < trials {
+        let msgs = t134_messages(mut t)
+        let ns = t.pick(5)
+        let summaries = Vec.new<str>()
+        let j: u64 = 0
+        while j < ns {
+            summaries.push(t134_text(mut t, 3))
+            j += 1
+        }
+        let anchor = if t.pick(4) == 0 { "" } else { t134_text(mut t, 4) }
+        let plain = summarize_prompt(msgs.view_of())
+        assert summarize_prompt_with_anchor(msgs.view_of(), "") == plain
+        let with_anchor = summarize_prompt_with_anchor(msgs.view_of(), anchor)
+        if anchor.is_empty() {
+            assert with_anchor == plain
+        } else {
+            let at = with_anchor.find(label)?
+            assert with_anchor[at + label_len..at + label_len + anchor.len()] == anchor
+            assert with_anchor.contains(anchor)
+            let seg = label_len + anchor.len() + 2
+            let stripped = "${with_anchor[0..at]}${with_anchor[at + seg..with_anchor.len()]}"
+            assert stripped == plain
+        }
+        let fplain = fold_prompt(summaries.view_of())
+        assert fold_prompt_with_anchor(summaries.view_of(), "") == fplain
+        let fanchor = fold_prompt_with_anchor(summaries.view_of(), anchor)
+        if anchor.is_empty() {
+            assert fanchor == fplain
+        } else {
+            let fat = fanchor.find(label)?
+            assert fanchor[fat + label_len..fat + label_len + anchor.len()] == anchor
+            assert fanchor.contains(anchor)
+            let fseg = label_len + anchor.len() + 2
+            let fstripped = "${fanchor[0..fat]}${fanchor[fat + fseg..fanchor.len()]}"
+            assert fstripped == fplain
+        }
+        i += 1
+    }
+    assert i == trials
+}
+
