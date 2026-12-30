@@ -2,7 +2,7 @@
 WS := blood-code
 BIN := bin
 
-.PHONY: test check lint build tui run resume list clean probe probe-test
+.PHONY: test check lint build tui run resume list clean probe probe-test tui-golden
 
 test:            ## 全量测试
 	cd $(WS) && blood test
@@ -37,3 +37,6 @@ probe:           ## 复测盘：跑一次固定任务并写 .agents/probes/<UTC>
 
 probe-test:      ## probe 脚本单测
 	python3 scripts/test_probe.py
+
+tui-golden:      ## 真终端 pty 渲染网格 golden 比对（--update 重写）
+	python3 scripts/tui_golden.py
