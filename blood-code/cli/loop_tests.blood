@@ -143,7 +143,7 @@ test "list_sessions prints a table on stdout" {
         let code = cli.list_sessions()?
         assert code == 0
         let out = std.sys.Stdio.Capture.stdout_text()?
-        let header = "${t102_pad_right("ID", 18u64)}  ${t102_pad_right("WORKSPACE", 30u64)}  ${t102_pad_right("MTIME (UTC)", 20u64)}  FIRST USER MESSAGE\n"
+        let header = "${t102_pad_right("ID", 18u64)}  ${t102_pad_right("WORKSPACE", 30u64)}  ${t102_pad_right("MTIME (UTC)", 20u64)}  TITLE\n"
         assert out.starts_with(header)
         assert out.contains("${t102_pad_right("/ws", 30u64)}  ")
         assert !out.contains("~/.blood-code/sessions/v2")

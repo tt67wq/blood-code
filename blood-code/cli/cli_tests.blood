@@ -734,3 +734,63 @@ test "t138 read_stdin_text: raw helper returns empty on empty stdin and lossy te
 test "t138 usage documents --stdin for ask and resume" {
     assert cli.USAGE.contains("[\"一句话\" | --stdin | --resume <id> [\"一句话\" | --stdin] | --list | --slim <id>]")
 }
+
+// ---- T-141: /resume 列表优先显示已保存标题 ----
+
+test "t141: recent_sessions prefers saved title over first-user preview" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sim.SimClockStore(), std.sim.SimClock } {
+        let dir = cli.resume_dir("/home", "t141a")
+        std.sys.Fs.make_dir_all(dir)?
+        let log = session.Log.create(dir, "t141a", "/ws")?
+        log.append_user(1, "第一条用户消息甲")?
+        log.append_title("已保存标题甲")?
+        let rows = cli.recent_sessions("/home")?
+        assert rows.len() == 1
+        assert rows[0].title == "已保存标题甲"
+        // preview 仍是首条 user（字段语义不变）
+        assert rows[0].preview.contains("第一条用户消息甲")
+        // 展示列取 title
+        let out = cli.session_rows(rows)
+        assert out[0].contains("已保存标题甲")
+        assert !out[0].contains("第一条用户消息甲")
+    }
+}
+
+test "t141: no title frame falls back to first-user preview" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sim.SimClockStore(), std.sim.SimClock } {
+        let _ = cli.record_turn("/home", "t141b", "/ws", "老日志首问", "答")?
+        let rows = cli.recent_sessions("/home")?
+        assert rows.len() == 1
+        assert rows[0].title == ""
+        let out = cli.session_rows(rows)
+        assert out[0].contains("老日志首问")
+    }
+}
+
+test "t141: newest non-empty title frame wins" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sim.SimClockStore(), std.sim.SimClock } {
+        let dir = cli.resume_dir("/home", "t141c")
+        std.sys.Fs.make_dir_all(dir)?
+        let log = session.Log.create(dir, "t141c", "/ws")?
+        log.append_user(1, "问")?
+        log.append_title("旧标题")?
+        log.append_title("新标题")?
+        let rows = cli.recent_sessions("/home")?
+        assert rows[0].title == "新标题"
+        let out = cli.session_rows(rows)
+        assert out[0].contains("新标题")
+        assert !out[0].contains("旧标题")
+    }
+}
+
+test "t141: corrupt log keeps title and preview empty, never dies" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sim.SimClockStore(), std.sim.SimClock } {
+        let dir = cli.resume_dir("/home", "t141bad")
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.write_text("${dir}/log.jsonl", "not a sealed line\n")?
+        let rows = cli.recent_sessions("/home")?
+        assert rows.len() == 1
+        assert rows[0].title == ""
+        assert rows[0].preview == ""
+    }
+}
