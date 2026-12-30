@@ -717,16 +717,6 @@ fn img_split_token(raw: str) -> Option<(u64, str)> {
     return .Some((start + end, path))
 }
 
-/// 前 8 字节像图片魔数（PNG/JPEG/GIF/WebP）。只读文件头，不整文件读。
-fn img_magic(head: [u8]) -> bool {
-    if head.len() < 8 { return false }
-    if head[0] == 0x89 && head[1] == 'P' && head[2] == 'N' && head[3] == 'G' { return true }
-    if head[0] == 0xff && head[1] == 0xd8 { return true }
-    if head[0] == 'G' && head[1] == 'I' && head[2] == 'F' && head[3] == '8' { return true }
-    if head.len() >= 12 && head[0] == 'R' && head[1] == 'I' && head[2] == 'F' && head[3] == 'F' && head[8] == 'W' && head[9] == 'E' && head[10] == 'B' && head[11] == 'P' { return true }
-    return false
-}
-
 /// 图片文件校验：存在 + 普通文件 + ≥8 字节 + 魔数命中（读头 8 字节即可）。
 /// 任何 IoError（不存在/无权限/目录）都按不是图片处理，不 fail。
 pub fn is_image_file(path: str) -> bool needs { std.sys.Fs } {
@@ -742,7 +732,7 @@ pub fn is_image_file(path: str) -> bool needs { std.sys.Fs } {
         },
     }
     std.sys.Fs.close_quiet(move fd)
-    return img_magic(head.view_of())
+    return gateway.image_mime(head.view_of()) is .Some(_)
 }
 
 /// token 命中判定：先整 token；不中再试「非空白前缀 + 路径尾段」
