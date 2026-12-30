@@ -2,7 +2,7 @@
 WS := blood-code
 BIN := bin
 
-.PHONY: test check lint build tui run resume list clean
+.PHONY: test check lint build tui run resume list clean probe probe-test
 
 test:            ## 全量测试
 	cd $(WS) && blood test
@@ -31,3 +31,9 @@ list:            ## 会话列表
 
 clean:           ## 删产物
 	rm -rf $(BIN)
+
+probe:           ## 复测盘：跑一次固定任务并写 .agents/probes/<UTC>/json（PROMPT="..." 可覆盖）
+	python3 scripts/probe.py run $(if $(PROMPT),--prompt "$(PROMPT)",)
+
+probe-test:      ## probe 脚本单测
+	python3 scripts/test_probe.py
