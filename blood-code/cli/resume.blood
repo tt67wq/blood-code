@@ -215,6 +215,8 @@ pub struct SessionInfo {
     pub preview: str,
     /// T-49: launch cwd from the session_created frame ("" for old/corrupt logs).
     pub workspace: str = "",
+    /// T-141: newest saved title frame ("" when none/corrupt); display wins over preview.
+    pub title: str = "",
 }
 
 /// First `limit` characters of s (character-safe, never splits utf8).
@@ -234,19 +236,22 @@ pub fn preview_of(s: str) -> str {
     preview_n(s, 60u64)
 }
 
-fn first_user_text(path: str) -> str needs { std.sys.Fs } {
-    // A corrupt/unreadable log yields an empty preview; --list must not die on it.
+/// T-141: one replay feeds both the first-user preview and the saved title
+/// (no second full-log read). Corrupt/unreadable logs yield both empty.
+fn preview_and_title(path: str) -> (str, str) needs { std.sys.Fs } {
     let frames = try { session.replay(path)? } catch {
-        session.BadLine { .. } => return "",
-        std.sys.IoError { .. } => return "",
-        std.Malformed { .. } => return "",
+        session.BadLine { .. } => return ("", ""),
+        std.sys.IoError { .. } => return ("", ""),
+        std.Malformed { .. } => return ("", ""),
     }
+    let first = ""
     for f in frames.view_of() {
         if f.kind == "item" && f.item_type == "user" {
-            return f.text.clone()
+            first = f.text.clone()
+            break
         }
     }
-    return ""
+    return (first, session.title_of(frames.view_of()))
 }
 
 /// T-49: workspace from the first log line only (session_created is frame 1).
@@ -289,7 +294,8 @@ pub fn recent_sessions(home: str) -> Vec<SessionInfo> needs { std.sys.Fs } fails
         let log_path = "${root}/${e.name}/log.jsonl"
         if !std.sys.Fs.exists(log_path)? { continue }
         let st = std.sys.Fs.stat(log_path)?
-        out.push(SessionInfo { id: e.name.clone(), mtime_ns: st.modified.ns, preview: preview_of(first_user_text(log_path)), workspace: first_line_workspace(log_path) })
+        let (first, title) = preview_and_title(log_path)
+        out.push(SessionInfo { id: e.name.clone(), mtime_ns: st.modified.ns, preview: preview_of(first), workspace: first_line_workspace(log_path), title: title })
     }
     // Newest first; equal mtimes (e.g. SimFs) fall back to the id, which is
     // the creation-time ns in hex, so a later session still sorts first.
@@ -317,7 +323,9 @@ pub fn session_rows(entries: [SessionInfo]) -> Vec<str> {
     let n = std.num.min(entries.len(), 20u64)
     for i in 0..n {
         let e = entries[i]
-        rows.push("${pad_right(e.id, 18u64)}  ${pad_right(e.workspace, 30u64)}  ${pad_right(mtime_text(e.mtime_ns), 20u64)}  ${e.preview}")
+        // T-141: 已保存标题优先，无标题回落首条 user 预览
+        let display = if e.title.is_empty() { e.preview } else { e.title }
+        rows.push("${pad_right(e.id, 18u64)}  ${pad_right(e.workspace, 30u64)}  ${pad_right(mtime_text(e.mtime_ns), 20u64)}  ${display}")
     }
     return rows
 }
@@ -339,7 +347,7 @@ fn mtime_text(ns: i64) -> str {
 pub fn list_sessions() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
     let home = std.sys.Env.var_non_empty("HOME") ?? ""
     let entries = recent_sessions(home)?
-    std.sys.Stdio.write_out("${pad_right("ID", 18u64)}  ${pad_right("WORKSPACE", 30u64)}  ${pad_right("MTIME (UTC)", 20u64)}  FIRST USER MESSAGE\n")?
+    std.sys.Stdio.write_out("${pad_right("ID", 18u64)}  ${pad_right("WORKSPACE", 30u64)}  ${pad_right("MTIME (UTC)", 20u64)}  TITLE\n")?
     for row in session_rows(entries.view_of()) {
         std.sys.Stdio.write_out("${row}\n")?
     }
