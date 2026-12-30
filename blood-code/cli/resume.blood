@@ -46,10 +46,16 @@ pub fn parse_args(args: [str]) -> Args fails { BadArgs } {
     // level/model 合法性由 check_effort / check_model 在进模式前校验。
     let effort = ""
     let model = ""
+    let stdin = false
     let rest = Vec.new<str>()
     loop (i: u64 = 0) {
         if i >= args.len() { break }
         let a = args[i]
+        if a == "--stdin" {
+            if stdin { fail BadArgs { why: "--stdin given more than once" } }
+            stdin = true
+            continue(i + 1)
+        }
         if a == "--effort" {
             if !effort.is_empty() { fail BadArgs { why: "--effort given more than once" } }
             if i + 1 >= args.len() { fail BadArgs { why: "--effort needs <level>" } }
@@ -67,11 +73,30 @@ pub fn parse_args(args: [str]) -> Args fails { BadArgs } {
         rest.push(a.clone())
         continue(i + 1)
     }
-    return parse_mode(rest.view_of(), effort, model)?
+    return parse_mode(rest.view_of(), effort, model, stdin)?
 }
 
-/// The pre-T-18 argv shapes, with extracted effort/model carried through.
-fn parse_mode(args: [str], effort: str, model: str) -> Args fails { BadArgs } {
+/// The pre-T-18 argv shapes, with extracted effort/model/stdin carried through.
+fn parse_mode(args: [str], effort: str, model: str, stdin: bool) -> Args fails { BadArgs } {
+    // T-138: --stdin is the single-turn message source; it conflicts with a
+    // positional message, --list/--slim, and --resume's own message slot.
+    if stdin {
+        if args.len() == 0u64 {
+            return Args { mode: "ask", message: "", stdin: true, effort: effort.clone(), model: model.clone() }
+        }
+        let first = args[0]
+        if first == "--list" || first == "--slim" {
+            fail BadArgs { why: "--stdin cannot be combined with ${first}" }
+        }
+        if first == "--resume" {
+            if args.len() == 2u64 {
+                return Args { mode: "resume", id: args[1].clone(), message: "", stdin: true, effort: effort.clone(), model: model.clone() }
+            }
+            fail BadArgs { why: "--stdin --resume needs <id> and takes no message" }
+        }
+        if first.starts_with("--") { fail BadArgs { why: "unknown flag: ${first}" } }
+        fail BadArgs { why: "--stdin cannot be combined with a positional message" }
+    }
     // T-16: 无参进 VT 交互（非 TTY 由入口拒进，报 usage）
     if args.len() == 0u64 { return Args { mode: "vt", effort: effort.clone(), model: model.clone() } }
     let first = args[0]
