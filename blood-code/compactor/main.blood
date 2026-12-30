@@ -48,6 +48,14 @@ priv fn message_chars(m: gateway.ChatMessage) -> u64 {
 /// (otherwise compaction would treat a huge screenshot as free context).
 priv const IMAGE_TOKENS: u64 = 1000
 
+/// Rough chars-per-token ratio used to convert a token budget into chars.
+priv const BYTES_PER_TOKEN: u64 = 4
+
+/// T-43: tokens charged for one message's attachments (kept-segment cost).
+priv fn attachment_tokens(m: gateway.ChatMessage) -> u64 {
+    return m.images.len() * IMAGE_TOKENS
+}
+
 /// Rough token estimate over content and tool_calls_json, plus a flat
 /// IMAGE_TOKENS per attached image (T-43).
 // contract wrote `view [T]`; toolchain 0.0.23 lowers view slices to invalid_bir,
@@ -105,7 +113,7 @@ pub fn plan(messages: [gateway.ChatMessage], budget: u64) -> Plan {
             starts.push(i)
         }
     }
-    let room = budget * KEPT_PERCENT / 100 * 4
+    let room = budget * KEPT_PERCENT / 100 * BYTES_PER_TOKEN
     loop (k: u64 = starts.len(), acc: u64 = 0, boundary: u64 = n) {
         if k == 0 {
             break Plan { keep_from: boundary, summarize_through: boundary }
@@ -114,9 +122,14 @@ pub fn plan(messages: [gateway.ChatMessage], budget: u64) -> Plan {
         let end = if k < starts.len() { starts[k] } else { n }
         let unit_chars: u64 = 0
         for j in start..end {
-            unit_chars += message_chars(messages[j])
+            unit_chars += message_chars(messages[j]) + attachment_tokens(messages[j]) * BYTES_PER_TOKEN
         }
         if acc + unit_chars > room {
+            // T-43: the last user message carrying images is the request still
+            // to be sent; it is never summarized away even over budget.
+            if start == n - 1 && messages[start].role == "user" && !messages[start].images.is_empty() {
+                continue(k - 1, acc + unit_chars, start)
+            }
             break Plan { keep_from: boundary, summarize_through: boundary }
         }
         continue(k - 1, acc + unit_chars, start)

@@ -105,7 +105,7 @@ pub fn messages_with_history(system: str, history: [gateway.ChatMessage]) -> Vec
     let messages = Vec.new<gateway.ChatMessage>()
     messages.push(gateway.ChatMessage { role: "system", content: system.clone() })
     for m in history {
-        messages.push(gateway.ChatMessage { role: m.role.clone(), content: m.content.clone(), tool_calls_json: m.tool_calls_json.clone(), tool_call_id: m.tool_call_id.clone() })
+        messages.push(m.clone())
     }
     return messages
 }
@@ -117,11 +117,7 @@ pub fn ask_resume(id: str, args: [str]) -> u8
     fails { NoMessage, BadArgs, config.MissingSettings, config.BadSettings, std.sys.IoError, std.Malformed, std.json.Bad, http.ClientError, session.BadLine }
 {
     let t = prepare_resume(id, args)?
-    let messages = Vec.new<gateway.ChatMessage>()
-    messages.push(gateway.ChatMessage { role: "system", content: system_prompt() })
-    for m in t.history.view_of() {
-        messages.push(gateway.ChatMessage { role: m.role.clone(), content: m.content.clone(), tool_calls_json: m.tool_calls_json.clone(), tool_call_id: m.tool_call_id.clone() })
-    }
+    let messages = messages_with_history(system_prompt(), t.history.view_of())
     messages.push(gateway.ChatMessage { role: "user", content: t.msg.clone() })
     return stdout_turn(mut t, mut messages)?
 }
