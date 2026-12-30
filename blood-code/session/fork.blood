@@ -1,0 +1,19 @@
+namespace session
+
+@derive(Copy)
+pub struct ForkStats {
+    pub frames: u64,
+    pub turns: u64,
+}
+
+/// T-146 red stub: fork not implemented yet.
+pub fn fork(root: str, id: str, new_id: str, through_turn: u64 = 0) -> ForkStats
+    needs { std.sys.Fs }
+    fails { CopyError, BadLine, std.sys.IoError, std.Malformed, std.json.Bad }
+{
+    let _ = root
+    let _ = id
+    let _ = new_id
+    let _ = through_turn
+    return ForkStats { frames: 0, turns: 0 }
+}

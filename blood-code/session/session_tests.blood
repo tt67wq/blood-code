@@ -623,3 +623,117 @@ test "t140 open_existing: missing-newline log is blocked from append until repai
         assert frames.len() == 3 && frames[2].seq == 3 && frames[2].text == "again"
     }
 }
+
+// ---- T-146: #36 --fork <id> [--turn <n>] 复制已完成轮次为新会话 ----
+
+test "t146 fork: whole session copies all frames, title, workspace and reopens" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sim.SimClockStore(), std.sim.SimClock } {
+        let root = "/s/v2"
+        let dir = "${root}/src"
+        std.sys.Fs.make_dir_all(dir)?
+        let log = session.Log.create(dir, "src", "/ws")?
+        log.append_title("标题甲")?
+        log.append_user(1, "第一问")?
+        log.append_assistant(1, "第一答")?
+        log.append_user(2, "第二问")?
+        log.append_assistant(2, "第二答")?
+        let stats = session.fork(root, "src", "dst")?
+        assert stats.frames == 6 && stats.turns == 2
+        let frames = session.replay("${root}/dst/log.jsonl")?
+        assert frames.len() == 6
+        assert frames[0].kind == "session_created" && frames[0].workspace == "/ws"
+        assert frames[1].item_type == "title" && frames[1].text == "标题甲"
+        assert frames[5].turn == 2 && frames[5].item_type == "assistant" && frames[5].text == "第二答"
+        assert session.title_of(frames.view_of()) == "标题甲"
+        let reopened = session.Log.open_existing("${root}/dst")?
+        assert session.Log.seq_now(reopened) == 6
+        let raw = std.sys.Fs.read_text("${root}/dst/log.jsonl")?
+        assert raw.contains("\"id\":\"dst\"")
+    }
+}
+
+test "t146 fork: through turn 1 keeps only turn <= 1 frames and the title" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sim.SimClockStore(), std.sim.SimClock } {
+        let root = "/s/v2"
+        let dir = "${root}/src"
+        std.sys.Fs.make_dir_all(dir)?
+        let log = session.Log.create(dir, "src", "/ws")?
+        log.append_title("标题甲")?
+        log.append_user(1, "第一问")?
+        log.append_assistant(1, "第一答")?
+        log.append_user(2, "第二问")?
+        log.append_assistant(2, "第二答")?
+        let stats = session.fork(root, "src", "dst1", 1)?
+        assert stats.frames == 4 && stats.turns == 1
+        let frames = session.replay("${root}/dst1/log.jsonl")?
+        assert frames.len() == 4
+        assert frames[1].item_type == "title" && frames[1].text == "标题甲"
+        assert frames[2].turn == 1 && frames[2].item_type == "user" && frames[2].text == "第一问"
+        assert frames[3].turn == 1 && frames[3].item_type == "assistant" && frames[3].text == "第一答"
+        assert frames[3].tool_calls_json.is_empty()
+        assert !std.sys.Fs.read_text("${root}/dst1/log.jsonl")?.contains("第二问")
+        assert session.Log.seq_now(session.Log.open_existing("${root}/dst1")?) == 4
+    }
+}
+
+test "t146 fork: incomplete or out-of-range turn fails CopyError without publishing" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sim.SimClockStore(), std.sim.SimClock } {
+        let root = "/s/v2"
+        let dir = "${root}/src"
+        std.sys.Fs.make_dir_all(dir)?
+        let log = session.Log.create(dir, "src", "/ws")?
+        log.append_user(1, "q")?
+        log.append_assistant_tools(1, "[{\"id\":\"c1\"}]")?
+        // 末帧是 assistant tool_calls（轮次未完成）→ CopyError，不发布。
+        let a: Option<session.ForkStats> = try session.fork(root, "src", "d1", 1)
+        assert a is .None
+        assert !std.sys.Fs.exists("${root}/d1")?
+        assert std.sys.Fs.list(root)?.len() == 1
+        // 末帧是 tool_result 仍不算完成。
+        log.append_tool_result(1, "c1", "result")?
+        let b: Option<session.ForkStats> = try session.fork(root, "src", "d2", 1)
+        assert b is .None
+        assert !std.sys.Fs.exists("${root}/d2")?
+        // 补上 assistant 文本帧后 turn1 完成；n=2 超过日志最大 turn → CopyError。
+        log.append_assistant(1, "done")?
+        let c: Option<session.ForkStats> = try session.fork(root, "src", "d3", 2)
+        assert c is .None
+        assert !std.sys.Fs.exists("${root}/d3")?
+        let ok = session.fork(root, "src", "d4", 1)?
+        assert ok.frames == 5 && ok.turns == 1
+        assert std.sys.Fs.list(root)?.len() == 2
+        // turn2 只有进行中的 tool_calls：--turn 1 仍可 fork，--turn 2 失败；整条 fork 原样复制。
+        log.append_user(2, "q2")?
+        log.append_assistant_tools(2, "[{\"id\":\"c2\"}]")?
+        let ok1 = session.fork(root, "src", "d5", 1)?
+        assert ok1.frames == 5 && ok1.turns == 1
+        let bad: Option<session.ForkStats> = try session.fork(root, "src", "d6", 2)
+        assert bad is .None
+        let whole = session.fork(root, "src", "d7", 0)?
+        assert whole.frames == 7 && whole.turns == 2
+    }
+}
+
+test "t146 fork: existing destination fails CopyError and leaves source untouched" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sim.SimClockStore(), std.sim.SimClock } {
+        let root = "/s/v2"
+        let dir = "${root}/src"
+        std.sys.Fs.make_dir_all(dir)?
+        let log = session.Log.create(dir, "src", "/ws")?
+        log.append_title("标题")?
+        log.append_user(1, "q")?
+        log.append_assistant(1, "a")?
+        let before = std.sys.Fs.read_text("${root}/src/log.jsonl")?
+        std.sys.Fs.make_dir_all("${root}/dst")?
+        std.sys.write_text("${root}/dst/marker.txt", "keep")?
+        let r: Option<session.ForkStats> = try session.fork(root, "src", "dst", 0)
+        assert r is .None
+        assert std.sys.Fs.read_text("${root}/src/log.jsonl")? == before
+        assert std.sys.Fs.read_text("${root}/dst/marker.txt")? == "keep"
+        assert std.sys.Fs.list(root)?.len() == 2
+        let missing: Option<session.ForkStats> = try session.fork(root, "nosuch", "new1", 0)
+        assert missing is .None
+        let bad_id: Option<session.ForkStats> = try session.fork(root, "src", "../bad", 0)
+        assert bad_id is .None
+    }
+}
