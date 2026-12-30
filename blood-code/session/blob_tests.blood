@@ -89,3 +89,32 @@ test "t81 offload: session dir home derivation" {
     assert session.home_from_session_dir("") == ""
     assert session.home_from_session_dir("/tmp/plain") == ""
 }
+
+// red stub: T-126 is_offloaded_form 尚未实现，先保证红测试可编译。
+fn is_offloaded_form(raw: str, content: str) -> bool {
+    let _ = raw
+    let _ = content
+    return false
+}
+
+test "t126 offload: is_offloaded_form matches only its raw offload short form" {
+    provide { std.sim.SimDisk(), std.sys.SimFs } {
+        let home = "/home"
+        let big = std.text.repeat("x", 16_385u64)
+        let live = session.offload_tool_result(home, big)
+        assert session.is_offloaded_form(big, live) == true
+        assert session.is_offloaded_form(big, big) == false
+        // 阈值内的 raw：即使传入同形状串也 false（raw.len() <= 16384 直接 false）
+        let at_threshold = std.text.repeat("x", 16_384u64)
+        let same_shape = session.format_offloaded_tool_result(at_threshold, session.blob_path(home, "deadbeef"))
+        assert session.is_offloaded_form(at_threshold, same_shape) == false
+        // 另一个长串的 offload 形式（字节数不符）→ false
+        let other = std.text.repeat("y", 16_385u64)
+        let other_path = session.blob_path(home, "deadbeef")
+        assert session.is_offloaded_form(big, session.format_offloaded_tool_result(other, other_path)) == false
+        // 去掉末尾 ] 或追加字符 → false
+        let no_bracket = live[0u64..live.len() - 1u64].clone()
+        assert session.is_offloaded_form(big, no_bracket) == false
+        assert session.is_offloaded_form(big, "${live}x") == false
+    }
+}

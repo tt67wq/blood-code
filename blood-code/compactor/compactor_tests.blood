@@ -446,3 +446,60 @@ test "t43: plan keeps older images when current image leaves room" {
     assert plan(messages[..], 5252).keep_from == 2
     assert plan(messages[..], 5253).keep_from == 1
 }
+
+// ---- T-126: 摘要 / 折叠 prompt 的任务锚点 ----
+
+// red stub: T-126 新 API 尚未实现，先保证红测试可编译。
+fn summarize_prompt_with_anchor(messages: [gateway.ChatMessage], anchor: str) -> str {
+    let _ = anchor
+    return summarize_prompt(messages)
+}
+
+fn fold_prompt_with_anchor(summaries: [str], anchor: str) -> str {
+    let _ = anchor
+    return fold_prompt(summaries)
+}
+
+test "t126 summarize_prompt_with_anchor: empty anchor byte-identical, non-empty anchored before messages" {
+    let messages = [
+        msg("user", "帮我修个 bug"),
+        assistant_calls("[{\"id\":\"c1\"}]"),
+        tool_result("c1", "修好了"),
+    ]
+    let plain = summarize_prompt(messages[..])
+    assert summarize_prompt_with_anchor(messages[..], "") == plain
+    let anchor = "任务：修复 T-126 压缩链"
+    let p = summarize_prompt_with_anchor(messages[..], anchor)
+    let label = "任务锚点（固定保留的原始请求，仅用于对齐「任务目标」，不要改写）："
+    assert p.contains(label)
+    assert p.contains(anchor)
+    assert p.contains("${label}\n${anchor}\n\n")
+    let anchor_at = p.find(anchor)?
+    let user_at = p.find("[user]")?
+    let assistant_at = p.find("[assistant]")?
+    assert anchor_at < user_at
+    assert anchor_at < assistant_at
+    assert p.contains("## 任务目标")
+    assert p.contains("## 已定决策")
+    assert p.contains("## 关键事实与路径")
+    assert p.contains("## 未完成事项")
+    assert p.contains("## 关键错误与修复")
+    assert p.contains("1200")
+}
+
+test "t126 fold_prompt_with_anchor: empty anchor byte-identical, non-empty anchored before summaries" {
+    let summaries = ["早期摘要 alpha", "早期摘要 beta"]
+    let plain = compactor.fold_prompt(summaries[..])
+    assert compactor.fold_prompt_with_anchor(summaries[..], "") == plain
+    let anchor = "任务：修复 T-126 压缩链"
+    let p = compactor.fold_prompt_with_anchor(summaries[..], anchor)
+    let label = "任务锚点（固定保留的原始请求，仅用于对齐「任务目标」，不要改写）："
+    assert p.contains(label)
+    assert p.contains(anchor)
+    assert p.contains("${label}\n${anchor}\n\n")
+    let anchor_at = p.find(anchor)?
+    let first_at = p.find("[summary 1]")?
+    assert anchor_at < first_at
+    assert p.contains("[summary 1]")
+    assert p.contains("[summary 2]")
+}

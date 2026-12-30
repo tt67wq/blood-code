@@ -306,14 +306,23 @@ test "budget_for_settings: env override wins, else settings, else default" {
     assert cli.budget_for_settings(.None, s) == 300_000
     let sp = config.Settings { provider: "p", base_url: "http://x/v1", model: "m", context_window: 1_000_000, auto_compact_percent: 60 }
     assert cli.budget_for_settings(.None, sp) == 600_000
-    // 仅有 auto_compact_*、无 context_window：仍回退 DEFAULT_BUDGET
+    // 仅有 auto_compact_tokens、无 context_window：拿 tokens 当预算
     let sw = config.Settings { provider: "p", base_url: "http://x/v1", model: "m", auto_compact_tokens: 300_000 }
-    assert cli.budget_for_settings(.None, sw) == compactor.DEFAULT_BUDGET
-    // env 有效 → 覆盖 settings；junk → 忽略 env 走 settings；空 → 同 junk
+    assert cli.budget_for_settings(.None, sw) == 300_000
+    // T-126: 无 window 时的 tokens 下限边界、有效 256k、仅 percent 回退
+    let sw_below = config.Settings { provider: "p", base_url: "http://x/v1", model: "m", auto_compact_tokens: 49_999 }
+    assert cli.budget_for_settings(.None, sw_below) == compactor.DEFAULT_BUDGET
+    let sw_256 = config.Settings { provider: "p", base_url: "http://x/v1", model: "m", auto_compact_tokens: 256_000 }
+    assert cli.budget_for_settings(.None, sw_256) == 256_000
+    let sw_percent = config.Settings { provider: "p", base_url: "http://x/v1", model: "m", auto_compact_percent: 60 }
+    assert cli.budget_for_settings(.None, sw_percent) == compactor.DEFAULT_BUDGET
+    // env 有效 → 覆盖 settings（含无 window 的 tokens）；junk → 忽略 env 走 settings；空 → 同 junk
     assert cli.budget_for_settings(.Some("300"), s) == 300
     assert cli.budget_for_settings(.Some("junk"), s) == 300_000
     assert cli.budget_for_settings(.Some(""), s) == 300_000
     assert cli.budget_for_settings(.Some("junk"), base) == compactor.DEFAULT_BUDGET
+    assert cli.budget_for_settings(.Some("300"), sw_256) == 300
+    assert cli.budget_for_settings(.Some("junk"), sw_256) == 256_000
 }
 
 

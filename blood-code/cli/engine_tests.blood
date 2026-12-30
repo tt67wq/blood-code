@@ -290,6 +290,35 @@ test "engine: covered_seq includes the anchor frame itself when it is safe" {
     assert c == 3u64
 }
 
+test "t126 covered_seq: offloaded tool result matches its raw frame" {
+    let big = std.text.repeat("x", 16_385u64)
+    let off = session.format_offloaded_tool_result(big, "/home/.blood-code/blobs/deadbeef")
+    let f = Vec.new<session.Frame>()
+    f.push(session.Frame { kind: "session_created", seq: 1u64, turn: 0u64, item_type: "", text: "" })
+    f.push(session.Frame { kind: "item", seq: 2u64, turn: 1u64, item_type: "user", text: "q" })
+    f.push(session.Frame { kind: "item", seq: 3u64, turn: 1u64, item_type: "assistant", text: "", tool_calls_json: "[{\"id\":\"c1\"}]" })
+    f.push(session.Frame { kind: "item", seq: 4u64, turn: 1u64, item_type: "tool_result", text: big.clone(), tool_call_id: "c1" })
+    f.push(session.Frame { kind: "item", seq: 5u64, turn: 1u64, item_type: "assistant", text: "done" })
+    f.push(session.Frame { kind: "item", seq: 6u64, turn: 1u64, item_type: "user", text: "next" })
+    let messages = Vec.new<gateway.ChatMessage>()
+    messages.push(gateway.ChatMessage { role: "system", content: "sys" })
+    messages.push(gateway.ChatMessage { role: "user", content: "q" })
+    messages.push(gateway.ChatMessage { role: "assistant", content: "", tool_calls_json: "[{\"id\":\"c1\"}]" })
+    messages.push(gateway.ChatMessage { role: "tool", content: off.clone(), tool_call_id: "c1" })
+    messages.push(gateway.ChatMessage { role: "assistant", content: "done" })
+    messages.push(gateway.ChatMessage { role: "user", content: "next" })
+    assert covered_seq(f.view_of(), messages.view_of(), 3u64) == 2u64
+    // 负例：tool_call_id 不一致 → 对不上 → 退回 floor=0
+    let bad = Vec.new<gateway.ChatMessage>()
+    bad.push(gateway.ChatMessage { role: "system", content: "sys" })
+    bad.push(gateway.ChatMessage { role: "user", content: "q" })
+    bad.push(gateway.ChatMessage { role: "assistant", content: "", tool_calls_json: "[{\"id\":\"c1\"}]" })
+    bad.push(gateway.ChatMessage { role: "tool", content: off.clone(), tool_call_id: "c2" })
+    bad.push(gateway.ChatMessage { role: "assistant", content: "done" })
+    bad.push(gateway.ChatMessage { role: "user", content: "next" })
+    assert covered_seq(f.view_of(), bad.view_of(), 3u64) == 0u64
+}
+
 test "engine: summary prompt excludes the fixed first user message" {
     // 压缩升级 A 的引擎端到端断言（review 建议 3）：摘要请求的 prompt 里不该有
     // 首条 user 的文本。用 compactor.summarize_start 直接验证 prefix 边界 +
@@ -825,6 +854,8 @@ test "engine t83: second compaction appends block, summary prompt skips old bloc
         assert !prompt2.contains("[conversation summary]")
         assert prompt2.contains("第二次提问")
         assert prompt2.contains("第一次压缩后回答")
+        assert prompt2.contains("任务锚点")
+        assert prompt2.contains(long)
 
         let frames = session.replay("${dir}/log.jsonl")?
         // created+user+assistant+user2 + cp1+final1 + user3 + cp2+final2
