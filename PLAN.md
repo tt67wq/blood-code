@@ -53,7 +53,7 @@ blood-code/            # 仓库根：PLAN.md fixtures/ Makefile bin/(gitignore)
 
 ## 7. 里程碑台账
 
-M0–M5 + T-16..T-121 全部完成（详情见 git log 与 .agents/tasks/）；当前 701 测试绿，blood 0.0.26。
+M0–M5 + T-16..T-122 全部完成（详情见 git log 与 .agents/tasks/）；当前 715 测试绿，blood 0.0.26。
 已完成项见 §8 留档。
 
 ### 未完成
@@ -61,10 +61,7 @@ M0–M5 + T-16..T-121 全部完成（详情见 git log 与 .agents/tasks/）；�
 **高价值**
 
 **中价值**
-- [ ] #4 启动续聊保留历史消息图片（S/低）
-- [ ] #5 压缩保留范围计入图片开销（S/低）
 - [ ] #29 按附件文件头声明图片 MIME（S/低）
-- [ ] #48 命令输出超限时保留失败诊断（S/低）
 - [ ] #24 续写前拒绝缺末尾换行的日志（M/低，#38 依赖）
 - [ ] #17 可取消命令边等边读输出管道（M/中）
 - [ ] #28 写入前拒绝替换末端软链接（S/低）
@@ -73,7 +70,6 @@ M0–M5 + T-16..T-121 全部完成（详情见 git log 与 .agents/tasks/）；�
 - [ ] #41 Ctrl+G 外部编辑器编辑当前草稿（M/低）
 - [ ] #8 /resume 列表优先显示已保存标题（M/低）
 - [ ] #38 `--continue` 继续当前目录最近有效会话（M/中，依赖 #24/#35）
-- [ ] #2 会话首帧 cwd/id 正确 JSON 转义（S/低）
 - [ ] #11 摘要材料保留 tool_call_id 与任务进展（S/低）
 - [ ] #49 `--stdin` 管道作为单轮消息（S/低）
 
@@ -100,6 +96,7 @@ M0–M5 + T-16..T-121 全部完成（详情见 git log 与 .agents/tasks/）；�
 ### PR 台账（tt67wq/blood-code，2026-12-29）
 
 - 已合入 main（672 测试绿）：#53 HistoryCut、#14 slim（含 #36）、#55+#56 草稿/排队（含 #39）、#43/#51/#57（`reset_through_seq`、切词、`/context --source`）。
+- 已合入 main（T-122，715 测试绿）：#48 失败尾段、#4 续聊图片、#5 图片计入保留预算、#2 首帧 JSON 转义（PR 单未关）。
 - 已关（已被 main 取代）：#54（重复 B/T-81）、#52（重复 theme）、#20（重复窄表格）；#54 的 hardlink 防 TOCTOU / compactor 工具 ID 校验留作未来可选加固。
 - 2026-12-29 巡检（T-89，表 `.agents/tasks/T-89/triage.md`）：关闭已在 main 的 8 个；高/中价值候选 23+存疑 2 已录入「未完成」；低价值/不收 9 个不入 PLAN。未 push、未关单。
 
@@ -110,6 +107,7 @@ M0–M5 + T-16..T-121 全部完成（详情见 git log 与 .agents/tasks/）；�
 MITM 代理与 20+ 客户端适配、SQLite/MySQL 会话仓储、四个顶层工具（破坏 codemode 唯一工具）、模型主动 nudge 压缩（先不做）、多代 LSM 全量实现（先块化后按需高层折叠）；MIT 代码若照抄需评估署名条款。
 
 ### 已完成（留档）
+- #48 + #4 + #5 + #2 四项（T-122，merge `c7e6996`，715 测试绿）：`bridge.shape_output` 超限才写 `truncated:true`，失败（非 0/信号/Unknown）时头+`\n...\n`+尾段（stderr 非空取 stderr 尾、否则 stdout 尾，≤8192B 两处 UTF-8 边界）总长 ≤1 MiB，成功超限仍只留前缀；`cli.messages_with_history(system, history)` 统一 `ask_resume`/`vt_session`/`resume_into` 三处（克隆 ChatMessage，images/tool_calls 保留）；`compactor.plan` 的 `room` 与候选组 `unit_chars` 计入 `IMAGE_TOKENS*4`（`BYTES_PER_TOKEN`），最后一条带图 user 消息不因超预算被摘要；`session.Log.create` 的 `id`/`workspace` 走 `std.json.encode`（旧日志读取不变）。
 - #6 read_file 末尾完整 UTF-8（T-120，merge `4e4c43c`，701 测试绿）：`bridge/main.blood` `utf8_prefix` 区分「被 1 MiB 上限截断」与「真 EOF」——`end < xs.len()` 时 `std.bytes.utf8_rewind_incomplete(xs, end)` 回退到字符边界；真 EOF 直接整段解码（坏编码仍 `std.Malformed`）；`café`/`中文`/`ok🙂` 结尾无换行、恰好 1 MiB、切在完整字符/字符中间均正确。
 - 压缩触发校准到实测 token + footer compact@ 真实触发点（T-118，merge `7a55c29`，698 测试绿）：`compactor.compact_trigger(budget)=budget*80/100`；`calibrated_tokens(est_now, est_at, measured)` / `estimate_units(budget, est_at, measured)`；`Turn.last_prompt_tokens/last_estimate_tokens`（`run_turn` 在有 usage 时与当次请求粗估一起落值）；`maybe_compact` 未校准走旧 `should_compact`，校准后 `calibrated > compact_trigger(budget)`，plan 的 room 用 `estimate_units` 换回粗估口径；`vt.status_line(used, budget, compact_at, window, th)` 的 `compact@` 显示真实触发点（256k budget → `compact@204k`）。
 - #30 取消工具批次补齐未执行结果（T-116，merge `fd83eae`，690 测试绿）：`run_turn` 用 `executed` 记已进入执行路径的调用数；取消时给 `executed..len` 每个未执行调用按声明顺序补 `tool call cancelled before execution`（messages 的 role:tool + 日志 tool_result 帧），不重复补已执行/被中断的调用，不执行剩余脚本、不发下一轮。
