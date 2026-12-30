@@ -1,0 +1,8 @@
+{"v": 1, "seq": 1, "ts": 1000, "kind": "session_created", "id": "probe-sample", "workspace": "/repo", "role": "root", "host": "app", "crc": "00000000"}
+{"v": 1, "seq": 2, "ts": 1100, "kind": "item", "turn": 1, "type": "user", "data": {"text": "请检查三个子目录", "images": [], "work_id": null}, "crc": "00000000"}
+{"v": 1, "seq": 3, "ts": 1200, "kind": "item", "turn": 1, "type": "assistant", "data": {"text": "好的，先看目录。"}, "crc": "00000000"}
+{"v": 1, "seq": 4, "ts": 1300, "kind": "item", "turn": 1, "type": "assistant", "data": {"text": "调用工具中", "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "read_file", "arguments": "{}"}}, {"id": "c2", "type": "function", "function": {"name": "glob_files", "arguments": "{}"}}]}, "crc": "00000000"}
+{"v": 1, "seq": 5, "ts": 1400, "kind": "item", "turn": 1, "type": "tool_result", "data": {"tool_call_id": "c1", "content": "目录一"}, "crc": "00000000"}
+{"v": 1, "seq": 6, "ts": 1600, "kind": "item", "turn": 2, "type": "user", "data": {"text": "继续", "images": [], "work_id": null}, "crc": "00000000"}
+{"v": 1, "seq": 7, "ts": 1700, "kind": "item", "turn": 2, "type": "assistant", "data": {"text": "完成🙂"}, "crc": "00000000"}
+{"v": 1, "seq": 8, "ts": 1800, "kind": "item", "turn": 2, "type": "context_checkpoint", "data": {"covers_through_seq": 6, "summary": "阶段摘要"}, "crc": "00000000"}
