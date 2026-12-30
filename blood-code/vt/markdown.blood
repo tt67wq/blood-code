@@ -81,7 +81,7 @@ fn render_line(mut s: MarkdownStream, line: str, mut out: Vec<Line>) {
         if s.in_fence {
             // 闭围栏 → 卡片尾行
             s.in_fence = false
-            out.push(Line { text: "${s.theme.dim}╰${std.text.repeat("─", MD_WIDTH - 1)}${s.theme.reset}\n", err: false })
+            out.push(Line { text: "${s.theme.dim}╰${std.text.repeat("─", MD_WIDTH - 1)}${s.theme.reset}\n", err: false, role: .Assistant })
         } else {
             // 开围栏 → 卡片头行（信息串 trim，空则 code；可见宽 MD_WIDTH 列）
             s.in_fence = true
@@ -90,13 +90,13 @@ fn render_line(mut s: MarkdownStream, line: str, mut out: Vec<Line>) {
             let head = "╭─ ${lang} "
             let hw = std.text.str_width(head)
             let fill = if hw >= MD_WIDTH { 0u64 } else { MD_WIDTH - hw }
-            out.push(Line { text: "${s.theme.dim}${head}${std.text.repeat("─", fill)}${s.theme.reset}\n", err: false })
+            out.push(Line { text: "${s.theme.dim}${head}${std.text.repeat("─", fill)}${s.theme.reset}\n", err: false, role: .Assistant })
         }
         return
     }
     if s.in_fence {
         // 围栏内不做行内 markdown 解析，只做最简语法高亮
-        out.push(Line { text: "${s.theme.dim}│${s.theme.reset} ${highlight(line, s.theme)}\n", err: false })
+        out.push(Line { text: "${s.theme.dim}│${s.theme.reset} ${highlight(line, s.theme)}\n", err: false, role: .Assistant })
         return
     }
     if line.starts_with("|") {
@@ -108,13 +108,13 @@ fn render_line(mut s: MarkdownStream, line: str, mut out: Vec<Line>) {
     let basic = render_basic(line, s.theme)
     match basic {
         .Some(text) => {
-            out.push(Line { text: "${text}\n", err: false })
+            out.push(Line { text: "${text}\n", err: false, role: .Assistant })
             return
         },
         .None => (),
     }
     let rendered = render_inline(line, s.theme)
-    out.push(Line { text: "${rendered}\n", err: false })
+    out.push(Line { text: "${rendered}\n", err: false, role: .Assistant })
 }
 
 /// 块级构造：分隔线 / 标题分级 / 无序·有序列表 / 引用；非块级返回 .None。
@@ -343,7 +343,7 @@ fn table_end(mut s: MarkdownStream, mut out: Vec<Line>) {
     if rows.len() < 2 || !is_table_sep(rows[1]) {
         for r in rows.view_of() {
             // 回退按普通行渲染（不走 render_line，避免 | 行再次入表格缓冲）
-            out.push(Line { text: "${render_inline(r, s.theme)}\n", err: false })
+            out.push(Line { text: "${render_inline(r, s.theme)}\n", err: false, role: .Assistant })
         }
         return
     }
@@ -358,7 +358,7 @@ fn table_end(mut s: MarkdownStream, mut out: Vec<Line>) {
     if bad {
         for r in rows.view_of() {
             // 回退按普通行渲染（不走 render_line，避免 | 行再次入表格缓冲）
-            out.push(Line { text: "${render_inline(r, s.theme)}\n", err: false })
+            out.push(Line { text: "${render_inline(r, s.theme)}\n", err: false, role: .Assistant })
         }
         return
     }
@@ -587,15 +587,15 @@ fn emit_table(cells: Vec<Vec<str>>, aligns: Vec<u64>, th: Theme, cols_arg: u64, 
         emit_table_list(rendered, th, max_total, mut out)
         return
     }
-    out.push(Line { text: "${table_border(widths, "┌", "┬", "┐")}\n", err: false, table: true })
-    out.push(Line { text: "${table_row(rendered[0], widths, aligns, th)}\n", err: false, table: true })
-    out.push(Line { text: "${table_border(widths, "├", "┼", "┤")}\n", err: false, table: true })
+    out.push(Line { text: "${table_border(widths, "┌", "┬", "┐")}\n", err: false, table: true, role: .Assistant })
+    out.push(Line { text: "${table_row(rendered[0], widths, aligns, th)}\n", err: false, table: true, role: .Assistant })
+    out.push(Line { text: "${table_border(widths, "├", "┼", "┤")}\n", err: false, table: true, role: .Assistant })
     let i = 2
     while i < rendered.len() {
-        out.push(Line { text: "${table_row(rendered[i], widths, aligns, th)}\n", err: false, table: true })
+        out.push(Line { text: "${table_row(rendered[i], widths, aligns, th)}\n", err: false, table: true, role: .Assistant })
         i += 1
     }
-    out.push(Line { text: "${table_border(widths, "└", "┴", "┘")}\n", err: false, table: true })
+    out.push(Line { text: "${table_border(widths, "└", "┴", "┘")}\n", err: false, table: true, role: .Assistant })
 }
 
 /// 表格可用内容宽（与 vt/main.blood 的 usable_cols 同口径：GUTTER=2、RIGHT=2、下限 10）。
@@ -638,11 +638,11 @@ fn emit_table_list(rendered: Vec<Vec<str>>, th: Theme, limit: u64, mut out: Vec<
 
 fn push_list_line(line: str, limit: u64, th: Theme, mut out: Vec<Line>) {
     if limit == 0 {
-        out.push(Line { text: "${line}\n", err: false, table: true })
+        out.push(Line { text: "${line}\n", err: false, table: true, role: .Assistant })
         return
     }
     for part in wrap_vis(line, limit, th).view_of() {
-        out.push(Line { text: "${part}\n", err: false, table: true })
+        out.push(Line { text: "${part}\n", err: false, table: true, role: .Assistant })
     }
 }
 

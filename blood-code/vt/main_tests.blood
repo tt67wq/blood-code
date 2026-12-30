@@ -119,7 +119,7 @@ test "vt: event_lines maps all five events append-only" {
     assert t.len() == 2
     assert t[0].text == "\u{1b}[38;5;245m│\u{1b}[0m ok\n" && !t[0].err
     assert t[1].text == "\u{1b}[38;5;245m╰${std.text.repeat("─", 29)} Took 0ms \u{1b}[0m\n"
-    // 多行工具结果只取前 5 行预览 + 省略提示
+    // 多行工具结果只取前 4 行预览 + 省略提示（T-125）
     let tm = event_lines(Ev.ToolDone { id: "c2", result: "first\nsecond" }, Theme.dark())
     assert tm.len() == 3
     assert tm[0].text == "\u{1b}[38;5;245m│\u{1b}[0m first\n" && tm[1].text == "\u{1b}[38;5;245m│\u{1b}[0m second\n"
@@ -138,11 +138,11 @@ test "vt t34: codemode left-bar card shows header, previews, nested calls and To
     assert s[0].text == "\u{1b}[38;5;245m╭─ \u{1b}[1;38;5;255mcodemode\u{1b}[0m \u{1b}[38;5;245m${std.text.repeat("─", 28)}\u{1b}[0m\n"
     assert s[1].text == "\u{1b}[38;5;245m│\u{1b}[0m local a = 1\n"
     assert s[2].text == "\u{1b}[38;5;245m│\u{1b}[0m return a\n"
-    // 超过 10 行折叠成暗色提示
+    // T-125: 超过 4 行折叠成暗色提示（12 行 → 4 预览 + 8 more）
     let long = std.text.repeat("x\n", 12)
     let sl = event_lines(Ev.ToolStart { name: "codemode", id: "c2", script: long }, Theme.dark())
-    assert sl.len() == 12
-    assert sl[11].text == "\u{1b}[38;5;245m│ … (2 more lines)\u{1b}[0m\n"
+    assert sl.len() == 6
+    assert sl[5].text == "\u{1b}[38;5;245m│ … (8 more lines)\u{1b}[0m\n"
     // 嵌套调用行：绿 ✓ + 粗体名 + 参数 + 暗色耗时；输出预览带竖线
     let calls = Vec.new<NestedCall>()
     calls.push(NestedCall { name: "read_file", args: "{\"path\":\"a.md\"}", ok: true, ms: 3 })
@@ -179,7 +179,7 @@ test "vt: prefill_lines prints summary + user/assistant rows, skips tools" {
     assert rows[0].text == "\u{1b}[38;5;245m· [conversation summary] 前两轮要点\u{1b}[0m\n"
     // T-64: user 行 = OSC133 A + rail + 反色 you #N + OSC133 B + 正文
     assert rows[1].text == "\u{1b}]133;A\u{7}\u{1b}[38;5;255m▌\u{1b}[0m \u{1b}[1;7;38;5;255m you #1 \u{1b}[0m\u{1b}]133;B\u{7}第三问\n"
-    assert rows[2].text == "\u{1b}[38;5;245mblood-code:\u{1b}[0m 第三答\n"
+    assert rows[2].text == "\u{1b}[1;38;5;255mblood-code:\u{1b}[0m 第三答\n"
     assert !joined.contains("工具结果不上屏")
     // 空 assistant（tool_calls 帧）不成行
     for r in rows.view_of() {
@@ -195,7 +195,7 @@ test "vt t45: prefill renders assistant markdown (heading/bold/inline code/fence
     let rows = prefill_lines(hist, Theme.dark())
     // T-56: 首行 = dim 前缀 + H1（粗+下划线+蓝）；围栏卡片化出 头/│/尾 三行
     assert rows.len() == 6
-    assert rows[0].text == "\u{1b}[38;5;245mblood-code:\u{1b}[0m \u{1b}[1;4;38;5;255m标题\u{1b}[0m\n"
+    assert rows[0].text == "\u{1b}[1;38;5;255mblood-code:\u{1b}[0m \u{1b}[1;4;38;5;255m标题\u{1b}[0m\n"
     // 后续渲染行不再加前缀（择一：只首行加前缀，测试锁定）
     assert rows[1].text == "\u{1b}[1m粗\u{1b}[0m 和 \u{1b}[38;5;255mcode\u{1b}[0m\n"
     assert rows[2].text == "\u{1b}[38;5;245m╭─ json ${std.text.repeat("─", 16)}\u{1b}[0m\n"
@@ -209,7 +209,7 @@ test "vt t45: user_line cyan bold prefix shared by realtime and prefill; style c
     let th = Theme.dark()
     // T-64: OSC133 A + rail + 反色 you #N 徽标 + OSC133 B + 正文
     assert user_line("hi", 1, th) == "\u{1b}]133;A\u{7}\u{1b}[38;5;255m▌\u{1b}[0m \u{1b}[1;7;38;5;255m you #1 \u{1b}[0m\u{1b}]133;B\u{7}hi\n"
-    assert th.s_md == "\u{1b}[38;5;245mblood-code:\u{1b}[0m "
+    assert th.s_md == "\u{1b}[1;38;5;255mblood-code:\u{1b}[0m "
     // prefill 与实时 user 行同一形式
     let rows = prefill_lines([HistMsg { role: "user", content: "hi" }], Theme.dark())
     assert rows.len() == 1
@@ -383,21 +383,21 @@ test "vt t59: ThinkingView label on first thinking, preview up to 3 lines" {
     // 空思考不出行
     assert tv_text(tv.feed("")) == ""
     // 首个非空思考 → 标签行 + 第一行预览（跨 chunk 行缓冲：无 \n 不出预览）
-    assert tv_text(tv.feed("先比较")) == "\u{1b}[38;5;245m⋯ thinking\u{1b}[0m\n"
+    assert tv_text(tv.feed("先比较")) == "\u{1b}[38;5;245mthinking\u{1b}[0m\n"
     assert tv_text(tv.feed("整数部分\n")) == "\u{1b}[3;38;5;245m先比较整数部分\u{1b}[0m\n"
     // 第 2、3 行预览
     assert tv_text(tv.feed("第二行\n第三行\n")) == "\u{1b}[3;38;5;245m第二行\u{1b}[0m\n\u{1b}[3;38;5;245m第三行\u{1b}[0m\n"
     // 第 4 行起不显示
     assert tv_text(tv.feed("第四行\n第五行\n")) == ""
     // 结算：残行计入总行数（5 完整 + 1 残余 = 6 → 折叠 3）
-    assert tv_text(tv.finish("残余")) == "\u{1b}[38;5;245m  … 已折叠 3 行思考\u{1b}[0m\n"
+    assert tv_text(tv.finish("残余")) == "\u{1b}[38;5;245m… 已折叠 3 行思考\u{1b}[0m\n"
     // 结算后复位：可复用（下一回合）
     assert tv_text(tv.finish("")) == ""
 }
 
 test "vt t59: ThinkingView finish flushes residual preview, <=3 lines no fold note" {
     let tv = ThinkingView.new(move Theme.dark())
-    assert tv_text(tv.feed("一行\n二行")) == "\u{1b}[38;5;245m⋯ thinking\u{1b}[0m\n\u{1b}[3;38;5;245m一行\u{1b}[0m\n"
+    assert tv_text(tv.feed("一行\n二行")) == "\u{1b}[38;5;245mthinking\u{1b}[0m\n\u{1b}[3;38;5;245m一行\u{1b}[0m\n"
     // finish 吐残行预览（第 2 行 ≤3）；≤3 行不补折叠注
     assert tv_text(tv.finish("")) == "\u{1b}[3;38;5;245m二行\u{1b}[0m\n"
     // 空思考全程不出行
@@ -414,7 +414,7 @@ test "vt t59: ThinkingView fold count counts all lines beyond preview" {
     let tv = ThinkingView.new(move Theme.dark())
     let _ = tv.feed("1\n2\n3\n4\n5\n6\n7\n")
     // 7 行 → 折叠 4
-    assert tv_text(tv.finish("")) == "\u{1b}[38;5;245m  … 已折叠 4 行思考\u{1b}[0m\n"
+    assert tv_text(tv.finish("")) == "\u{1b}[38;5;245m… 已折叠 4 行思考\u{1b}[0m\n"
 }
 
 test "vt t59: spinner frame cycles braille, elapsed formats tenths" {
@@ -944,9 +944,9 @@ test "vt t57: semantic 256-color palette (Theme.dark slots)" {
     assert th.red == "\u{1b}[38;5;252m"
     assert th.yellow == "\u{1b}[38;5;252m"
     assert th.reset == "\u{1b}[0m"
-    // T-75: fx_dark 对齐：s_you 用 user_card_accent（+bold），s_md 用 statusline
+    // T-75: fx_dark 对齐：s_you 用 user_card_accent（+bold）；T-125: s_md 升 bold+accent
     assert th.s_you == "\u{1b}[1;38;5;252myou:\u{1b}[0m "
-    assert th.s_md == "\u{1b}[38;5;245mblood-code:\u{1b}[0m "
+    assert th.s_md == "\u{1b}[1;38;5;255mblood-code:\u{1b}[0m "
 }
 
 test "vt t57: tool card width adapts to content, clamped 40..72" {
@@ -955,10 +955,11 @@ test "vt t57: tool card width adapts to content, clamped 40..72" {
     let s = event_lines(Ev.ToolStart { name: "codemode", id: "c1", script: long.clone() }, Theme.dark())
     assert s[0].text == "\u{1b}[38;5;245m╭─ \u{1b}[1;38;5;255mcodemode\u{1b}[0m \u{1b}[38;5;245m${std.text.repeat("─", 40)}\u{1b}[0m\n"
     assert s[1].text == "\u{1b}[38;5;245m│\u{1b}[0m ${long}\n"
-    // 超过 72 clamp：80 y 行内容原样（不截断），头尾 72
+    // 超过 72 clamp：80 y 行截到可见宽 70（69 y + …），头尾 72
     let huge = std.text.repeat("y", 80)
     let sh = event_lines(Ev.ToolStart { name: "codemode", id: "c2", script: huge }, Theme.dark())
     assert sh[0].text == "\u{1b}[38;5;245m╭─ \u{1b}[1;38;5;255mcodemode\u{1b}[0m \u{1b}[38;5;245m${std.text.repeat("─", 60)}\u{1b}[0m\n"
+    assert sh[1].text == "\u{1b}[38;5;245m│\u{1b}[0m ${std.text.repeat("y", 69)}…\n"
     // ToolDone 长输出行同样撑宽；尾行 dim、Took 右对齐到 52
     let t = event_lines(Ev.ToolDone { id: "c1", result: long.clone(), ms: 7 }, Theme.dark())
     assert t[1].text == "\u{1b}[38;5;245m╰${std.text.repeat("─", 41)} Took 7ms \u{1b}[0m\n"
@@ -1142,7 +1143,7 @@ test "vt t60: Theme.dark matches legacy constants; plain empties all styles" {
     assert d.reset == "\u{1b}[0m"
     assert d.prompt == "\u{1b}[1;38;5;255m❯\u{1b}[0m "
     assert d.s_you == "\u{1b}[1;38;5;252myou:\u{1b}[0m "
-    assert d.s_md == "\u{1b}[38;5;245mblood-code:\u{1b}[0m "
+    assert d.s_md == "\u{1b}[1;38;5;255mblood-code:\u{1b}[0m "
     assert d.h1 == "\u{1b}[1;4;38;5;255m"
     assert d.h2 == "\u{1b}[1;38;5;255m"
     assert d.bullet == "\u{1b}[1;38;5;255m"
@@ -1732,7 +1733,7 @@ test "vt t75: Theme.light matches fx_light palette and builtins have no backgrou
     assert l.think_preview == "\u{1b}[3;38;5;247m"
     assert l.prompt == "\u{1b}[1;38;5;235m❯\u{1b}[0m "
     assert l.s_you == "\u{1b}[1;38;5;238myou:\u{1b}[0m "
-    assert l.s_md == "\u{1b}[38;5;241mblood-code:\u{1b}[0m "
+    assert l.s_md == "\u{1b}[1;38;5;235mblood-code:\u{1b}[0m "
     assert l.rail == "\u{1b}[38;5;235m"
     assert l.chip == "\u{1b}[1;7;38;5;235m"
     let d = Theme.dark()
@@ -1842,4 +1843,205 @@ test "vt t113: tool name width 68 boundary fills zero, width 20 fills 16" {
     // 短名字 codemode 保持原样：head 宽 12、w 40 → 28 个 ─
     let sc = event_lines(Ev.ToolStart { name: "codemode", id: "c3" }, Theme.dark())
     assert sc[0].text == "\u{1b}[38;5;245m╭─ \u{1b}[1;38;5;255mcodemode\u{1b}[0m \u{1b}[38;5;245m${std.text.repeat("─", 28)}\u{1b}[0m\n"
+}
+
+// ---- T-125: 视觉分层（▎/┊ 角色竖条 + blood-code 提亮 + 预览收紧）----
+
+test "vt t125: wrap_role assistant short line gets accent rail pad" {
+    let th = Theme.dark()
+    let a = wrap_role("short\n", 20, th, .Assistant, false)
+    assert a.len() == 1
+    assert a[0] == "\u{1b}[38;5;255m▎\u{1b}[0m short\n"
+}
+
+test "vt t125: wrap_role assistant wraps at usable, every physical row keeps rail" {
+    let th = Theme.dark()
+    let pad = "\u{1b}[38;5;255m▎\u{1b}[0m "
+    let rows = wrap_role("${std.text.repeat("x", 20)}\n", 20, th, .Assistant, false)
+    assert rows.len() == 2
+    assert rows[0] == "${pad}${std.text.repeat("x", 16)}\n"
+    assert rows[1] == "${pad}xxxx\n"
+    for r in rows.view_of() { assert r.starts_with(pad) }
+}
+
+test "vt t125: wrap_role thinking uses dim rail" {
+    let th = Theme.dark()
+    let rows = wrap_role("想\n", 20, th, .Thinking, false)
+    assert rows.len() == 1
+    assert rows[0] == "\u{1b}[38;5;245m┊\u{1b}[0m 想\n"
+    let long = wrap_role("${std.text.repeat("t", 20)}\n", 20, th, .Thinking, false)
+    assert long.len() == 2
+    for r in long.view_of() { assert r.starts_with("\u{1b}[38;5;245m┊\u{1b}[0m ") }
+}
+
+test "vt t125: wrap_role blank line emits bare rail without trailing space" {
+    let th = Theme.dark()
+    let a = wrap_role("\n", 20, th, .Assistant, false)
+    assert a.len() == 1
+    assert a[0] == "\u{1b}[38;5;255m▎\u{1b}[0m\n"
+    let t = wrap_role("\n", 20, th, .Thinking, false)
+    assert t.len() == 1
+    assert t[0] == "\u{1b}[38;5;245m┊\u{1b}[0m\n"
+    let p = wrap_role("\n", 20, th, .Plain, false)
+    assert p.len() == 1
+    assert p[0] == "\n"
+}
+
+test "vt t125: wrap_role partial residual passes through without rail" {
+    let th = Theme.dark()
+    let a = wrap_role("partial", 20, th, .Assistant, false)
+    assert a.len() == 1
+    assert a[0] == "partial"
+    let t = wrap_role("partial", 20, th, .Thinking, false)
+    assert t.len() == 1
+    assert t[0] == "partial"
+}
+
+test "vt t125: wrap_role cols=0 adds rail without wrapping" {
+    let th = Theme.dark()
+    let a = wrap_role("${std.text.repeat("x", 40)}\n", 0, th, .Assistant, false)
+    assert a.len() == 1
+    assert a[0] == "\u{1b}[38;5;255m▎\u{1b}[0m ${std.text.repeat("x", 40)}\n"
+}
+
+test "vt t125: wrap_role table short row direct out keeps rail" {
+    let th = Theme.dark()
+    let a = wrap_role("│ 项目 │ 值 │\n", 20, th, .Assistant, true)
+    assert a.len() == 1
+    assert a[0] == "\u{1b}[38;5;255m▎\u{1b}[0m │ 项目 │ 值 │\n"
+}
+
+test "vt t125: wrap_role plain theme keeps structure chars without SGR" {
+    let rows = wrap_role("x\n", 20, Theme.plain(), .Assistant, false)
+    assert rows.len() == 1
+    assert rows[0] == "▎ x\n"
+    let t = wrap_role("x\n", 20, Theme.plain(), .Thinking, false)
+    assert t[0] == "┊ x\n"
+}
+
+test "vt t125: wrap_role embedded newlines recurse with same rail, SGR reopens" {
+    let th = Theme.dark()
+    let rows = wrap_role("甲\n乙\n", 20, th, .Assistant, false)
+    assert rows.len() == 2
+    assert rows[0] == "\u{1b}[38;5;255m▎\u{1b}[0m 甲\n"
+    assert rows[1] == "\u{1b}[38;5;255m▎\u{1b}[0m 乙\n"
+    // 活跃 SGR：断行补 reset、续行 rail 后重开
+    let sgr = wrap_role("\u{1b}[1m${std.text.repeat("x", 20)}\u{1b}[0m\n", 20, th, .Assistant, false)
+    assert sgr.len() == 2
+    assert sgr[0] == "\u{1b}[38;5;255m▎\u{1b}[0m \u{1b}[1m${std.text.repeat("x", 16)}\u{1b}[0m\n"
+    assert sgr[1] == "\u{1b}[38;5;255m▎\u{1b}[0m \u{1b}[1mxxxx\u{1b}[0m\n"
+}
+
+test "vt t125: ThinkingView label drops ⋯, all lines role Thinking" {
+    let tv = ThinkingView.new(move Theme.dark())
+    let label = tv.feed("先想")
+    assert label.len() == 1
+    assert label[0].text == "\u{1b}[38;5;245mthinking\u{1b}[0m\n"
+    assert label[0].role == .Thinking
+    let preview = tv.feed("第一行\n第二行\n第三行\n第四行\n")
+    assert preview.len() == 3
+    for l in preview.view_of() { assert l.role == .Thinking }
+    let folded = tv.finish("")
+    assert folded.len() == 1
+    assert folded[0].text == "\u{1b}[38;5;245m… 已折叠 1 行思考\u{1b}[0m\n"
+    assert folded[0].role == .Thinking
+    // finish 吐残行预览也是 Thinking
+    let tv2 = ThinkingView.new(move Theme.dark())
+    let _ = tv2.feed("残")
+    let tail = tv2.finish("余")
+    assert tail.len() == 1
+    assert tail[0].role == .Thinking
+    assert tail[0].text == "\u{1b}[3;38;5;245m残余\u{1b}[0m\n"
+}
+
+test "vt t125: builtin themes lock s_md bold accent and rail slot values" {
+    let d = Theme.dark()
+    assert d.s_md == "\u{1b}[1;38;5;255mblood-code:\u{1b}[0m "
+    assert d.ans_rail == "\u{1b}[38;5;255m"
+    assert d.think_rail == "\u{1b}[38;5;245m"
+    let l = Theme.light()
+    assert l.s_md == "\u{1b}[1;38;5;235mblood-code:\u{1b}[0m "
+    assert l.ans_rail == "\u{1b}[38;5;235m"
+    assert l.think_rail == "\u{1b}[38;5;247m"
+    let p = Theme.plain()
+    assert p.s_md == "blood-code: "
+    assert p.ans_rail == ""
+    assert p.think_rail == ""
+}
+
+test "vt t125: ToolStart preview caps at 4 lines, more-count uses original lines" {
+    let th = Theme.dark()
+    let s = event_lines(Ev.ToolStart { name: "codemode", id: "c1", script: "l1\nl2\nl3\nl4\nl5\nl6\n" }, th)
+    assert s.len() == 6
+    assert s[1].text == "\u{1b}[38;5;245m│\u{1b}[0m l1\n"
+    assert s[4].text == "\u{1b}[38;5;245m│\u{1b}[0m l4\n"
+    assert s[5].text == "\u{1b}[38;5;245m│ … (2 more lines)\u{1b}[0m\n"
+    // 恰 4 行不出折叠注
+    let exact = event_lines(Ev.ToolStart { name: "codemode", id: "c2", script: "a\nb\nc\nd\n" }, th)
+    assert exact.len() == 5
+}
+
+test "vt t125: ToolStart long script line clipped to visible 70 with ellipsis" {
+    let th = Theme.dark()
+    let s = event_lines(Ev.ToolStart { name: "codemode", id: "c1", script: std.text.repeat("x", 80) }, th)
+    assert s.len() == 2
+    assert s[1].text == "\u{1b}[38;5;245m│\u{1b}[0m ${std.text.repeat("x", 69)}…\n"
+    assert vis_width(s[1].text) == 72
+    // 恰 70 列原样不截
+    let fit = event_lines(Ev.ToolStart { name: "codemode", id: "c2", script: std.text.repeat("y", 70) }, th)
+    assert fit[1].text == "\u{1b}[38;5;245m│\u{1b}[0m ${std.text.repeat("y", 70)}\n"
+}
+
+test "vt t125: ToolDone preview caps at 4 lines and clips long output" {
+    let th = Theme.dark()
+    let t = event_lines(Ev.ToolDone { id: "c1", result: "o1\no2\no3\no4\no5\no6\n", ms: 1 }, th)
+    assert t.len() == 6
+    assert t[0].text == "\u{1b}[38;5;245m│\u{1b}[0m o1\n"
+    assert t[3].text == "\u{1b}[38;5;245m│\u{1b}[0m o4\n"
+    assert t[4].text == "\u{1b}[38;5;245m│ … (2 more lines)\u{1b}[0m\n"
+    let long = event_lines(Ev.ToolDone { id: "c2", result: std.text.repeat("z", 80), ms: 1 }, th)
+    assert long[0].text == "\u{1b}[38;5;245m│\u{1b}[0m ${std.text.repeat("z", 69)}…\n"
+}
+
+test "vt t125: CJK clip never splits a wide char, ANSI zero-width preserved" {
+    let th = Theme.dark()
+    // 40 汉 = 80 列 > 70：取 34 汉（68 列）+ …（69 列），不劈半
+    let s = event_lines(Ev.ToolStart { name: "codemode", id: "c1", script: std.text.repeat("汉", 40) }, th)
+    assert s[1].text == "\u{1b}[38;5;245m│\u{1b}[0m ${std.text.repeat("汉", 34)}…\n"
+    assert vis_width(s[1].text) <= 72
+    // ANSI 零宽整体保留；活跃 SGR 截断处补 reset
+    let styled = clip_vis("\u{1b}[1m${std.text.repeat("x", 80)}", 70)
+    assert styled == "\u{1b}[1m${std.text.repeat("x", 69)}…\u{1b}[0m"
+    // 已 reset 的不补
+    let closed = clip_vis("\u{1b}[1m${std.text.repeat("x", 80)}\u{1b}[0m", 70)
+    assert closed == "\u{1b}[1m${std.text.repeat("x", 69)}…\u{1b}[0m"
+    // 不超宽原样返回；max 0 → 空串
+    assert clip_vis("短\u{1b}[0m", 70) == "短\u{1b}[0m"
+    assert clip_vis("abc", 0) == ""
+}
+
+test "vt t125: assistant rendering lines carry Assistant role through prefill/startup" {
+    let th = Theme.dark()
+    let hist = [HistMsg { role: "assistant", content: "首行\n次行" }]
+    let rows = prefill_lines(hist, th)
+    assert rows.len() == 2
+    assert rows[0].role == .Assistant
+    assert rows[1].role == .Assistant
+    assert rows[0].text.starts_with("\u{1b}[1;38;5;255mblood-code:\u{1b}[0m ")
+    let recent = prefill_recent_lines(hist, th, 80, std.u64.MAX)
+    for r in recent.view_of() { assert r.role == .Assistant }
+    let startup = startup_lines("sid", hist, th, 80)
+    assert startup[0].role == .Plain
+    assert startup[1].role == .Plain
+    assert startup[2].role == .Assistant
+    assert startup[3].role == .Assistant
+    // 渲染零行兜底也是 Assistant
+    let empty = prefill_lines([HistMsg { role: "assistant", content: "```" }], th)
+    assert empty.len() >= 1
+    assert empty[0].role == .Assistant
+    // 事件帧（Delta/Warning）保持 Plain
+    let d = event_lines(Ev.Delta { text: "x" }, th)
+    assert d[0].role == .Plain
+    let w = event_lines(Ev.Warning { text: "w" }, th)
+    assert w[0].role == .Plain
 }

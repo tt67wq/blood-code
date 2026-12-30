@@ -330,6 +330,8 @@ fn apply_slots(theme: Theme, slots: NativeSlots, truecolor: bool) -> Theme {
     if slots.dim is .Some(s) {
         out.dim = slot_style(s, truecolor, false, false)
         out.think_preview = build_style(s.fg, .None, false, true, false, false, truecolor)
+        // T-125: thinking 竖条跟 dim 同色
+        out.think_rail = out.dim.clone()
     }
     if slots.divider is .Some(s) { out.hr = slot_style(s, truecolor, false, false) }
     if slots.tag is .Some(s) {
@@ -337,6 +339,8 @@ fn apply_slots(theme: Theme, slots: NativeSlots, truecolor: bool) -> Theme {
         out.accent = st.clone()
         out.bullet = st.clone()
         out.prompt = "${st}❯${reset} "
+        // T-125: blood-code 标签升 bold + accent（tag 槽位）
+        out.s_md = "${st}blood-code:${reset} "
     }
     if slots.subtitle is .Some(s) {
         out.h2 = slot_style(s, truecolor, false, true)
@@ -346,12 +350,10 @@ fn apply_slots(theme: Theme, slots: NativeSlots, truecolor: bool) -> Theme {
     if slots.green is .Some(s) { out.green = slot_style(s, truecolor, false, false) }
     if slots.red is .Some(s) { out.red = slot_style(s, truecolor, false, false) }
     if slots.link is .Some(s) { out.link = slot_style(s, truecolor, true, false) }
-    if slots.statusline is .Some(s) {
-        let st = slot_style(s, truecolor, false, false)
-        out.s_md = "${st}blood-code:${reset} "
-    }
     if slots.marker is .Some(s) {
         out.rail = slot_style(s, truecolor, false, false)
+        // T-125: 正式回复竖条跟 user rail 同色（marker 槽位）
+        out.ans_rail = out.rail.clone()
         if s.fg is .Some(rgb) {
             out.chip = build_style(.Some(rgb), .None, true, false, false, true, truecolor)
         } else {

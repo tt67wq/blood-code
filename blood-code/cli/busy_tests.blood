@@ -69,21 +69,22 @@ test "vt busy draft: spinner, stream, tool card and final partial line own separ
         screen.event(.Delta { text: "式\n未完" }, ed.theme)
         screen.paint(ed, 2, false)
         let streamed = std.sys.Stdio.Capture.stdout_text()?
-        assert streamed.contains("\x1b[2A\r\x1b[J  blood-code: 流式\r\n\r  ❯ 草稿")
+        assert streamed.contains("\x1b[2A\r\x1b[J\r\n▎ blood-code: 流式\r\n\r  ❯ 草稿")
         assert !streamed.contains("未完")
         screen.event(.ToolStart { name: "codemode", id: "t", script: "脚本" }, ed.theme)
         screen.paint(ed, 3, false)
         assert !busy_feed(mut ed, "\x7f改", 4)
         screen.paint(ed, 4, true)
         let tool = std.sys.Stdio.Capture.stdout_text()?
-        assert tool.contains("\x1b[1A\r\x1b[J  未完\r\n  ╭─ codemode")
+        // T-125: flush 残行经 markdown 渲染 → Assistant 角色，也带 ▎
+        assert tool.contains("\x1b[1A\r\x1b[J▎ 未完\r\n  ╭─ codemode")
         assert tool.ends_with("❯ 草稿\x1b[K\n\r    改\x1b[K")
         screen.event(.ToolDone { id: "t", result: "结果", ms: 12 }, ed.theme)
         screen.event(.Delta { text: "收尾" }, ed.theme)
         screen.finish(ed.theme)
         let out = std.sys.Stdio.Capture.stdout_text()?
         assert out.contains("\x1b[1A\r\x1b[J  │ 结果\r\n  ╰")
-        assert out.ends_with(" Took 12ms \r\n  收尾\r\n")
+        assert out.ends_with(" Took 12ms \r\n▎ 收尾\r\n")
         assert !out.contains("blood-code: 收尾")
         assert vt.Editor.text(ed) == "草稿\n改"
     }
@@ -110,7 +111,7 @@ test "vt busy draft: real pump drains events before join and returns edits witho
             assert !done.quit_pending && !cancel.token().is_cancelled()
             assert vt.Editor.text(idle) == "中文"
             let out = std.sys.Stdio.Capture.stdout_text()?
-            assert out == "  blood-code: 流式\r\n\r  ❯ 中文\x1b[K\r\x1b[J"
+            assert out == "\r\n▎ blood-code: 流式\r\n\r  ❯ 中文\x1b[K\r\x1b[J"
         }
     }
 }
@@ -136,7 +137,7 @@ test "vt busy draft: cancellation reaches the engine token and final events stil
             let _ = vt.Editor.feed_bytes(mut idle, b"", std.perf.now_ns() + 60_000_000)
             assert vt.Editor.text(idle) == "保留"
             assert vt.Editor.take_edits(mut idle).is_empty()
-            assert std.sys.Stdio.Capture.stdout_text()? == "  blood-code: 残行\r\n"
+            assert std.sys.Stdio.Capture.stdout_text()? == "\r\n▎ blood-code: 残行\r\n"
         }
     }
 }
@@ -151,7 +152,7 @@ test "vt busy draft: wide draft wraps before the edge and clears only rows it ac
         assert !out.contains("thinking…")
         assert out.ends_with("❯ 一二三四五\x1b[K\n\r    六\x1b[K")
         screen.event(.Delta { text: "正文\n" }, ed.theme)
-        assert std.sys.Stdio.Capture.stdout_text()?.ends_with("\x1b[2A\r\x1b[J  blood-code: 正文\r\n")
+        assert std.sys.Stdio.Capture.stdout_text()?.ends_with("\x1b[2A\r\x1b[J\r\n▎ blood-code: 正文\r\n")
         assert vt.Editor.text(ed) == "一二三四五六"
     }
 }
@@ -188,7 +189,7 @@ test "vt busy draft: cooked fallback still normalizes CR, keeps type-ahead and s
         } })
         assert keys.ahead.to_str()? == "一\n二"
         assert !keys.quit_pending && keys.draft is .None
-        assert std.sys.Stdio.Capture.stdout_text()? == "  ⋯ thinking\n  想法\n"
+        assert std.sys.Stdio.Capture.stdout_text()? == "┊ thinking\n┊ 想法\n"
         assert std.sys.Stdio.Capture.stderr_text()? == "  ⚠ 提醒\n"
     }
 }
@@ -222,7 +223,7 @@ test "vt busy draft: stop before the first poll drains queued events once withou
         stop.cancel()
         let keys = keyboard_pump(events, cancel.share(), stop.token(), true, .Some(vt.Editor.new(80, vt.Theme.plain())), vt.Theme.plain(), { mut chunk => chunk.push_str("\x03") })
         assert !keys.quit_pending && events.len() == 0
-        assert std.sys.Stdio.Capture.stdout_text()? == "  blood-code: 第一行\r\n  最后一行\r\n"
+        assert std.sys.Stdio.Capture.stdout_text()? == "\r\n▎ blood-code: 第一行\r\n▎ 最后一行\r\n"
     }
 }
 
@@ -258,7 +259,7 @@ test "vt busy draft: temporary raw spinner clears only its own line" {
         screen.paint(ed, 0, false)
         screen.event(.Delta { text: "确认\n" }, ed.theme)
         screen.finish(ed.theme)
-        assert std.sys.Stdio.Capture.stdout_text()? == "${vt.spinner_line(0, 0, ed.theme)}${vt.spinner_clear()}  blood-code: 确认\r\n"
+        assert std.sys.Stdio.Capture.stdout_text()? == "${vt.spinner_line(0, 0, ed.theme)}${vt.spinner_clear()}\r\n▎ blood-code: 确认\r\n"
     }
 }
 
