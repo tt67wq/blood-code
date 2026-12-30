@@ -1,0 +1,99 @@
+namespace cli
+
+// ---- T-155: VtOut 单一输出口（红阶段先行）----
+// capture 不碰 Stdio（内部 buffer 断言字节）；live 逐字节写 Stdio，
+// 借 std.sys.Stdio.Capture 验证与旧直写等价。vt 侧写点（status_write/
+// title_write/emit_lines）经可选 out 参数注入同一口。
+
+test "vt_out t155: capture collects stdout bytes verbatim without Stdio" {
+    let out = VtOut.capture()
+    out.write_bytes(b"ab\x1b[0m")?
+    out.write_str("中文\r\n")?
+    assert out.stdout_text()? == "ab\x1b[0m中文\r\n"
+    assert out.stderr_text()? == ""
+}
+
+test "vt_out t155: capture collects stderr bytes separately" {
+    let out = VtOut.capture()
+    out.write_err_bytes(b"warn\x00\x7f")?
+    out.write_str("ok")?
+    assert out.stderr_bytes() == b"warn\x00\x7f"
+    assert out.stdout_text()? == "ok"
+}
+
+test "vt_out t155: capture ignores errors by default (?? () sites keep semantics)" {
+    let out = VtOut.capture()
+    out.write_str_ignore("x")
+    out.write_bytes_ignore(b"y")
+    assert out.stdout_text()? == "xy"
+}
+
+test "vt_out t155: live writes stdout and stderr to Stdio byte-for-byte" {
+    provide { std.sys.Stdio.Capture } {
+        let out = VtOut.live()
+        out.write_str("直写\x1b]2;t\x07")?
+        out.write_err_bytes(b"err\n")?
+        out.write_bytes_ignore(b"tail")
+        assert std.sys.Stdio.Capture.stdout_text()? == "直写\x1b]2;t\x07tail"
+        assert std.sys.Stdio.Capture.stderr_text()? == "err\n"
+    }
+}
+
+test "vt_out t155: default VtOut {} is live" {
+    provide { std.sys.Stdio.Capture } {
+        let out = VtOut {}
+        out.write_str("live-default")?
+        assert std.sys.Stdio.Capture.stdout_text()? == "live-default"
+    }
+}
+
+test "vt_out t155: status_write routes OSC 7501 into injected capture, keeps tty gate" {
+    provide { std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.set_tty(true)
+        let out = VtOut.capture()
+        status_write(vt.report("working"), mut out)
+        assert out.stdout_text()? == "\u{1b}]7501;state=working:app=blood-code\u{1b}\\"
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+        std.sys.Stdio.Capture.set_tty(false)
+        status_write(vt.report("done"), mut out)
+        assert !out.stdout_text()?.contains("state=done")
+    }
+}
+
+test "vt_out t155: title_write routes OSC 2 into injected capture, non-tty silent" {
+    provide { std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.set_tty(true)
+        let out = VtOut.capture()
+        title_write("标题", mut out)
+        assert out.stdout_text()? == vt.title_seq("标题")
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+        std.sys.Stdio.Capture.set_tty(false)
+        title_write("不该写", mut out)
+        assert !out.stdout_text()?.contains("不该写")
+    }
+}
+
+test "vt_out t155: emit_lines splits stdout/stderr into injected capture" {
+    provide { std.sys.Stdio.Capture, std.os.Libc } {
+        std.sys.Stdio.Capture.set_tty(false)
+        let out = VtOut.capture()
+        emit_lines([vt.Line { text: "普通行\n", err: false }, vt.Line { text: "警告行\n", err: true }], vt.Theme.plain(), mut out)?
+        assert out.stdout_text()?.contains("普通行")
+        assert out.stderr_text()?.contains("警告行")
+        assert !out.stdout_text()?.contains("警告行")
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+    }
+}
+
+test "vt_out t155: emit_lines default out keeps Stdio bytes identical" {
+    provide { std.sys.Stdio.Capture, std.os.Libc } {
+        std.sys.Stdio.Capture.set_tty(false)
+        let lines = [vt.Line { text: "旧路径\n", err: false }, vt.Line { text: "旧警告\n", err: true }]
+        emit_lines(lines, vt.Theme.plain())?
+        let out = VtOut.capture()
+        emit_lines(lines, vt.Theme.plain(), mut out)?
+        assert out.stdout_text()? == std.sys.Stdio.Capture.stdout_text()?
+        assert out.stderr_text()? == std.sys.Stdio.Capture.stderr_text()?
+    }
+}
