@@ -51,7 +51,7 @@ blood-code/            # 仓库根：PLAN.md fixtures/ Makefile bin/(gitignore)
 
 ## 7. 里程碑台账
 
-M0–M5 + T-16..T-141 全部完成（详情见 git log 与 .agents/tasks/）；当前 816 测试绿，blood 0.0.26。
+M0–M5 + T-16..T-142 全部完成（详情见 git log 与 .agents/tasks/）；当前 817 测试绿，blood 0.0.26。
 已完成项见 §8 留档。
 
 ### 未完成
@@ -102,6 +102,7 @@ M0–M5 + T-16..T-141 全部完成（详情见 git log 与 .agents/tasks/）；�
 
 - T-138 `a58ba4a`（808）：#49 `--stdin` 单轮消息（`Args.stdin`；与位置消息/`--list`/`--slim` 冲突 BadArgs，可与 `--resume <id>` 组合；stdin `from_utf8_lossy`，空白→NoMessage；usage 抽 `USAGE`）+8 测试。
 - T-140 `6f6d857`（816）：#24 `Log.open_existing` 单读字节，非空且末字节非 `\n` → `BadLine{line=完整行数+1}`（`replay` 只读路径不变）+4 测试。
+- T-142 `77bf371`（817）：#8 补完：VT `/resume` 候选行 title 优先、回落 preview（同 `session_rows` 规则）+1 测试。
 - T-141 `2de869f`（812）：#8 `SessionInfo.title`；`preview_and_title` 单次 replay 同取首问+标题；`session_rows`/`--list` 表头 → `TITLE`，标题优先回落 preview +4 测试。
 - T-139 `2545e72`（800）：#11 摘要材料 tool 消息带 `tool_call_id:` 行；模板加 `## 任务进展`（五→六小节）；`push_summary_template`/`push_summary_materials` 抽公共 helper 消掉 T-126 两处 prompt 复制。
 - T-137 `73d7f77`（800）：静默失败审计（`audit.md` 80 处逐条定性 S=74/F=6/X=0）；6 处 T-130 类 `?? ""` 吞非法 UTF-8 改 `from_utf8_lossy`（take_line/cooked EOF×2/busy 粘贴/Editor 粘贴/overflow_400）+5 回归；20 处 `catch { _ =>` 加注。高价值区清空。
