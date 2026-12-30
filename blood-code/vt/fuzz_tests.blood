@@ -242,10 +242,36 @@ fn t131_check_wrapped(rows: [str], line: str, cols: u64, pad: str, blank: str) {
     assert chunks == t131_visible_no_nl(line)
 }
 
+fn t131_no_blanks(s: str) -> str {
+    let out = ""
+    let n = s.len()
+    let i: u64 = 0
+    while i < n {
+        let d = std.text.decode_char(s, i)
+        let b = s.byte(i)
+        if b != 32 && b != 9 {
+            out.push(s[i..i + d.len])
+        }
+        i += d.len
+    }
+    return out
+}
+
+fn t131_trim_tail_ws(s: str) -> str {
+    let v = s.clone()
+    while v.len() > 0 && (v.byte(v.len() - 1) == 32 || v.byte(v.len() - 1) == 9) {
+        v = v[0..v.len() - 1].clone()
+    }
+    return v
+}
+
 fn t131_check_user_rows(rows: [str], text: str, n: u64, cols: u64) {
     assert rows.len() >= 1
     let bounds = GUTTER + usable_cols(cols)
-    let prefix = "▌  you #${n} "
+    // T-136 后首行前缀可见宽 11 列（▌+2 空格+chip 8）。usable=10 的极窄
+    // 列会把徽标自身折行，逐行剥前缀不再可靠：只锁宽度/UTF-8/换行与
+    // 全文可见字符守恒（正文一字不丢，允许折行插入空白与重复徽标）。
+    let narrow = cols > 0 && usable_cols(cols) < 11
     let chunks = ""
     let first = true
     for r in rows {
@@ -253,19 +279,76 @@ fn t131_check_user_rows(rows: [str], text: str, n: u64, cols: u64) {
         assert r.ends_with("\n")
         let content = r[0..r.len() - 1]
         if cols > 0 { assert t131_width(content) <= bounds }
-        let body = t131_strip_ansi(content)
+        let raw_body = t131_strip_ansi(content)
+        // 尾部空逻辑段（text 以 \n 结尾）只出 "\n"，不是内容行
+        if content.is_empty() {
+            continue
+        }
+        // wrap 路径的续段 pad 是 2 空格（GUTTER），换成 rail 后是
+        // "▌ " + 原内容（可能含前导空格）；保留前导空格（正文的一部分），
+        // 只在剥 "▌ " 前缀时按 3 字节 rail + 1 空格切
+        let body = raw_body
+        if narrow {
+            // 空逻辑行仍出空行（无 rail）；其余行行首 rail
+            assert body.trim().is_empty() || body.starts_with("▌")
+            continue
+        }
         if first {
-            assert body.starts_with(prefix)
-            chunks.push(body[prefix.len()..body.len()])
+            // 空正文（text 以 \n 开头）时徽标尾空格被 trim：锁到 " you #N"
+            let head = "▌   you #${n}"
+            assert body.starts_with(head)
+            let rest = body[head.len()..body.len()]
+            assert rest == "" || rest.starts_with(" ")
+            let tail = if rest.is_empty() { "" } else { rest[1..rest.len()].clone() }
+            chunks.push(if cols == 0 { tail } else { t131_trim_tail_ws(tail) })
             first = false
-        } else if body.is_empty() {
-            // 空续行不带 rail（wrap_margined 空行语义）
+        } else if body.trim().is_empty() {
+            // 空续行只出竖条（T-125 语义：无尾随空格）；wrap_margined
+            // 的空行也可能带 pad 空格，两者都不计内容
+        } else if body.starts_with("▌  you #") == false && body.starts_with("▌  ") && body.trim() == "▌" {
+            // 首行恰满时徽标尾空格独占一续行（pad 1 + chip 前导 1 = 2 空格）
         } else {
             assert body.starts_with("▌ ")
-            chunks.push(body["▌ ".len()..body.len()])
+            let rest = body["▌ ".len()..body.len()].clone()
+            // cols=0 只加 rail 不折行（原样含尾随空白）；折行路径清行尾空白。
+            // 续段前导空格是正文的一部分，保留。
+            chunks.push(if cols == 0 { rest } else { t131_trim_tail_ws(rest) })
         }
     }
-    assert chunks == t131_visible_no_nl(text)
+    if narrow {
+        // 全文拼接后正文可见字符全部保留（徽标折行只插入空白与重复徽标）
+        let all = ""
+        for r in rows { all.push(r) }
+        let vis = t131_strip_ansi(all)
+        let want = t131_visible_no_nl(text)
+        // 逐字符按序在 vis 中找（允许中间插入空白/徽标字符）
+        let pos: u64 = 0
+        let wlen = want.len()
+        let wi: u64 = 0
+        while wi < wlen {
+            let d = std.text.decode_char(want, wi)
+            let ch = want[wi..wi + d.len].clone()
+            let found = vis.find_from(ch, pos) ?? std.u64.MAX
+            assert found != std.u64.MAX
+            pos = found + ch.len()
+            wi += d.len
+        }
+    } else {
+        let want = ""
+        for part in text.split("\n").view_of() {
+            let v = t131_strip_ansi(part)
+            want.push(if cols == 0 { v } else { t131_trim_tail_ws(v) })
+        }
+        if cols == 0 {
+            // 不折行：逐字节相等（含空白）
+            assert chunks == want
+        } else {
+            // 物理折行会清行尾空白，逻辑行的前导空格若恰落在行尾也被清：
+            // 非空白可见字符必须逐一守恒，空白只要求不无中生有
+            assert t131_no_blanks(chunks) == t131_no_blanks(want)
+            assert t131_width(chunks) <= t131_width(want)
+        }
+    }
 }
 
 fn t131_check_clip(s: str, max_cols: u64) {

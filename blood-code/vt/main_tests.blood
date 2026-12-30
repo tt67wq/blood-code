@@ -178,7 +178,7 @@ test "vt: prefill_lines prints summary + user/assistant rows, skips tools" {
     assert rows.len() == 3
     assert rows[0].text == "\u{1b}[38;5;245m· [conversation summary] 前两轮要点\u{1b}[0m\n"
     // T-64: user 行 = OSC133 A + rail + 反色 you #N + OSC133 B + 正文
-    assert rows[1].text == "\u{1b}]133;A\u{7}\u{1b}[38;5;255m▌\u{1b}[0m \u{1b}[1;7;38;5;255m you #1 \u{1b}[0m\u{1b}]133;B\u{7}第三问\n"
+    assert rows[1].text == "\u{1b}]133;A\u{7}\u{1b}[38;5;255m▌\u{1b}[0m  \u{1b}[1;7;38;5;255m you #1 \u{1b}[0m\u{1b}]133;B\u{7}第三问\n"
     assert rows[2].text == "\u{1b}[1;38;5;255mblood-code:\u{1b}[0m 第三答\n"
     assert !joined.contains("工具结果不上屏")
     // 空 assistant（tool_calls 帧）不成行
@@ -208,7 +208,7 @@ test "vt t45: prefill renders assistant markdown (heading/bold/inline code/fence
 test "vt t45: user_line cyan bold prefix shared by realtime and prefill; style consts" {
     let th = Theme.dark()
     // T-64: OSC133 A + rail + 反色 you #N 徽标 + OSC133 B + 正文
-    assert user_line("hi", 1, th) == "\u{1b}]133;A\u{7}\u{1b}[38;5;255m▌\u{1b}[0m \u{1b}[1;7;38;5;255m you #1 \u{1b}[0m\u{1b}]133;B\u{7}hi\n"
+    assert user_line("hi", 1, th) == "\u{1b}]133;A\u{7}\u{1b}[38;5;255m▌\u{1b}[0m  \u{1b}[1;7;38;5;255m you #1 \u{1b}[0m\u{1b}]133;B\u{7}hi\n"
     assert th.s_md == "\u{1b}[1;38;5;255mblood-code:\u{1b}[0m "
     // prefill 与实时 user 行同一形式
     let rows = prefill_lines([HistMsg { role: "user", content: "hi" }], Theme.dark())
@@ -1436,7 +1436,7 @@ test "vt t63: ghost clips to usable-2 display width, no wrap" {
 test "vt t64: user_line first line = OSC133 A + rail + reversed chip you #N + OSC133 B + text" {
     let th = Theme.dark()
     let line = user_line("你好", 3, th)
-    let want = "\u{1b}]133;A\u{7}${th.rail}▌${th.reset} ${th.chip} you #3 ${th.reset}\u{1b}]133;B\u{7}你好\n"
+    let want = "\u{1b}]133;A\u{7}${th.rail}▌${th.reset}  ${th.chip} you #3 ${th.reset}\u{1b}]133;B\u{7}你好\n"
     assert line == want
     // 不发 OSC 1337 SetMark
     assert !line.contains("]1337")
@@ -1465,7 +1465,7 @@ test "vt t64: plain user_line keeps rail/chip structure + OSC133, zero SGR" {
 
 test "vt t64: wrap_user long CJK — every physical row starts with rail, right margin kept, no lost chars" {
     let th = Theme.dark()
-    // cols=20 → usable=16；首行 chip " you #1 " 占 9 列（内容列），rail 2 列另计
+    // cols=20 → usable=16；首行两空格+chip " you #1 " 占 10 列（内容列），rail 1 列另计
     let text = std.text.repeat("汉", 20)
     let rows = wrap_user(user_line(text, 1, th), 1, 20, th)
     assert rows.len() > 1
@@ -1478,7 +1478,7 @@ test "vt t64: wrap_user long CJK — every physical row starts with rail, right 
     // 每物理行行首 rail（▌ 只染自身，内容 col2 起）；首行 OSC A 在 rail 前
     let idx: u64 = 0
     for r in rows.view_of() {
-        let head = if idx == 0 { "\u{1b}]133;A\u{7}${th.rail}▌${th.reset} " } else { "${th.rail}▌${th.reset} " }
+        let head = if idx == 0 { "\u{1b}]133;A\u{7}${th.rail}▌${th.reset}  " } else { "${th.rail}▌${th.reset} " }
         assert r.starts_with(head)
         assert r.ends_with("\n")
         idx += 1
@@ -1493,7 +1493,7 @@ test "vt t64: wrap_user multiline input — each embedded-newline row gets rail"
     let th = Theme.dark()
     let rows = wrap_user(user_line("甲\n乙", 1, th), 1, 80, th)
     assert rows.len() == 2
-    assert rows[0].starts_with("\u{1b}]133;A\u{7}${th.rail}▌${th.reset} ")
+    assert rows[0].starts_with("\u{1b}]133;A\u{7}${th.rail}▌${th.reset}  ")
     assert rows[1].starts_with("${th.rail}▌${th.reset} ")
     assert rows[1].contains("乙")
     // OSC133 只在首行
@@ -1503,9 +1503,9 @@ test "vt t64: wrap_user multiline input — each embedded-newline row gets rail"
 
 test "vt t64: wrap_user OSC133 zero-width — not counted in wrap width, survives wrap path" {
     let th = Theme.dark()
-    // cols=20 usable=16：首行 chip 9 列 + 3 个汉字(6) = 15 恰好一行
+    // cols=21 usable=17：首行 rail+两空格+chip 11 列 + 3 个汉字(6) = 17 恰好一行
     let text = std.text.repeat("汉", 3)
-    let rows = wrap_user(user_line(text, 1, th), 1, 20, th)
+    let rows = wrap_user(user_line(text, 1, th), 1, 21, th)
     assert rows.len() == 1
     assert rows[0].contains("\u{1b}]133;A\u{7}")
     assert rows[0].contains("\u{1b}]133;B\u{7}")

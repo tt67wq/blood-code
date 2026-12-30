@@ -1196,11 +1196,11 @@ fn card_width(edge: str, lines: [str], shown: u64, total: u64) -> u64 {
 /// T-64: OSC133 A（行首）+ rail ▌ + 反色 you #N 徽标 + OSC133 B（正文前）。
 /// OSC 零宽不占列；plain 零 SGR 但结构字符与 OSC133 保留。
 pub fn user_line(text: str, n: u64, th: Theme) -> str {
-    return "\u{1b}]133;A\u{7}${th.rail}▌${th.reset} ${th.chip} you #${n} ${th.reset}\u{1b}]133;B\u{7}${text}\n"
+    return "\u{1b}]133;A\u{7}${th.rail}▌${th.reset}  ${th.chip} you #${n} ${th.reset}\u{1b}]133;B\u{7}${text}\n"
 }
 
 /// T-64: user 行折行——每物理行行首 rail（▌ 只染自身，内容 col2 起）；
-/// 首行徽标占宽（ you #N + 尾空格），续行同 usable 右缘留白；OSC133 零宽
+/// 首行徽标占宽（rail 后两空格 + " you #N "），续行同 usable 右缘留白；OSC133 零宽
 /// 经 wrap 路径保留（只在首行）。cols=0 只加 rail 不折行。
 pub fn wrap_user(line: str, n: u64, cols: u64, th: Theme) -> Vec<str> {
     let out = Vec.new<str>()
