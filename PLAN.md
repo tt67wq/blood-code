@@ -51,7 +51,7 @@ blood-code/            # 仓库根：PLAN.md fixtures/ Makefile bin/(gitignore)
 
 ## 7. 里程碑台账
 
-M0–M5 + T-16..T-145 全部完成（详情见 git log 与 .agents/tasks/）；当前 825 测试绿，blood 0.0.26。
+M0–M5 + T-16..T-147 全部完成（详情见 git log 与 .agents/tasks/）；当前 838 测试绿，blood 0.0.26。
 已完成项见 §8 留档。
 
 ### 未完成
@@ -64,8 +64,6 @@ M0–M5 + T-16..T-145 全部完成（详情见 git log 与 .agents/tasks/）；�
 - [ ] 真终端 golden 截图：固定 TERM/cols 的 pty 渲染网格比对（T-125 视觉层至今无实机验证）（M/低）
 
 **存疑（部分已在 main，未关闭，待确认）**
-- [ ] #36 `--fork <id> [--turn <n>]` 复制已完成轮次为新会话（中/M）：仅 SessionCopy 已随 #14 入 main
-- [ ] #51 `/resume --find <词>` 按标题/首问筛当前目录会话（中/M）：仅切词前置已入 main
 
 ## 8. 速查与活页
 
@@ -99,6 +97,8 @@ M0–M5 + T-16..T-145 全部完成（详情见 git log 与 .agents/tasks/）；�
 
 - T-138 `a58ba4a`（808）：#49 `--stdin` 单轮消息（`Args.stdin`；与位置消息/`--list`/`--slim` 冲突 BadArgs，可与 `--resume <id>` 组合；stdin `from_utf8_lossy`，空白→NoMessage；usage 抽 `USAGE`）+8 测试。
 - T-140 `6f6d857`（816）：#24 `Log.open_existing` 单读字节，非空且末字节非 `\n` → `BadLine{line=完整行数+1}`（`replay` 只读路径不变）+4 测试。
+- T-147 `a4ce050`（829）：#51 `/resume --find <词>` 按标题/首问筛（ASCII 大小写不敏感、中文原样、取前 20、pick 只含命中）；`resume_list_rows` 抽出复用；+4 测试。
+- T-146 `cbdedfc`（838）：#36 `--fork <id> [--turn <n>]`（`session/fork.blood` 走 SessionCopy；turn n 须末帧为 assistant 文本；stdout 只打新 id）；+9 测试。
 - T-144 `1e3760e`（825）：#50 `/compact <说明>`：`Action.Compact{focus}`；`summarize_prompt_with_anchor(..., focus="")` 锚点后材料前插「本次保留重点」块（focus 空逐字节不变）；`compact_now`/`maybe_compact` 透传；+4 测试。
 - T-145 `4e776fd`（821）：`make probe` 复测盘：`scripts/probe.py`（parse 指标 / run 跑固定任务写 `.agents/probes/`）+ `scripts/test_probe.py` 7 条 + `make probe/probe-test`（无图：单轮 CLI 不支持附图）。
 - T-143 `f177e49`（821）：#38 `--continue ["一句话"]`；`continue_id(home,cwd)` 取 cwd 下 mtime 最新且 `open_existing` 通过的会话（跳过坏行/缺换行）；冲突 `--resume/--list/--slim/--stdin` → BadArgs；+4 测试。
