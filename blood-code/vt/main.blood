@@ -397,6 +397,14 @@ pub fn leave_seq() -> std.bytes.Bytes {
     return b
 }
 
+/// T-125: 行角色——折行层按角色选 gutter（Plain 2 空格 / Assistant ▎ / Thinking ┊）。
+@derive(std.Eq, std.Show, Copy)
+pub enum LineRole {
+    Plain,
+    Assistant,
+    Thinking,
+}
+
 /// 一条输出行。
 @derive(std.Eq, std.Show)
 pub struct Line {
@@ -407,6 +415,8 @@ pub struct Line {
     pub user: u64 = 0,
     /// T-71: 表格层已按列宽预排（仅在不超宽时跳过重折）
     pub table: bool = false,
+    /// T-125: 行角色（默认 Plain；assistant 渲染行 / thinking 行各自标记）
+    pub role: LineRole = .Plain,
 }
 
 // ---- T-59: Thinking 折叠 + 等待 spinner ----
@@ -592,6 +602,10 @@ pub struct Theme {
     pub rail: str = "",
     /// T-64: user 徽标反色（fx user_card_marker + reverse；plain 空）
     pub chip: str = "",
+    /// T-125: 正式回复每物理行 ▎ 竖条色（dark/light = accent 色值；plain 空）
+    pub ans_rail: str = "",
+    /// T-125: thinking 每物理行 ┊ 竖条色（dark/light = dim 色值；plain 空）
+    pub think_rail: str = "",
     pub dim: str,
     pub bold: str,
     pub italic: str,
@@ -1065,6 +1079,16 @@ pub fn wrap_margined_with(line: str, cols: u64, th: Theme, table: bool) -> Vec<s
     return out
 }
 
+/// T-125: 预览行可见宽上限（= CARD_WIDTH_MAX - 2；│+空格 前缀 2 列）。
+const PREVIEW_LINE_COLS: u64 = 70
+
+/// T-125: 按显示宽截断（ANSI 零宽整体保留、宽字符不劈半；超长补 …，
+/// 截断处 SGR 活跃则末尾补 reset）。（red stub: 原样返回不截断）
+fn clip_vis(s: str, max_cols: u64) -> str {
+    let _ = max_cols
+    return s.clone()
+}
+
 /// T-57: 卡片宽度 = clamp(max(头/尾可见宽, 各预览行 │+空格 前缀宽), 40, 72)。
 fn card_width(edge: str, lines: [str], shown: u64, total: u64) -> u64 {
     let w = std.text.str_width(edge)
@@ -1189,6 +1213,13 @@ pub fn wrap_user(line: str, n: u64, cols: u64, th: Theme) -> Vec<str> {
 /// 普通非表格输出行的折行入口（table=false）。
 pub fn wrap_margined(line: str, cols: u64, th: Theme) -> Vec<str> {
     return wrap_margined_with(line, cols, th, false)
+}
+
+/// T-125: 按行角色折行——Assistant 每物理行 ▎、Thinking ┊、Plain 2 空格。
+/// （red stub: 一律走 wrap_margined_with，角色不生效）
+pub fn wrap_role(line: str, cols: u64, th: Theme, role: LineRole, table: bool) -> Vec<str> {
+    let _ = role
+    return wrap_margined_with(line, cols, th, table)
 }
 
 /// T-64: user 续段（内嵌 \n 的后续逻辑行）：只 rail 无徽标/OSC。

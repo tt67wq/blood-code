@@ -86,7 +86,9 @@ test "vt t75: fx-paper-light fixture parses truecolor with fx mapping" {
     assert th.green == "\u{1b}[38;2;46;125;50m"
     assert th.red == "\u{1b}[38;2;198;40;40m"
     assert th.link == "\u{1b}[4;38;2;52;84;209m"
-    assert th.s_md == "\u{1b}[38;2;138;133;120mblood-code:\u{1b}[0m "
+    assert th.s_md == "\u{1b}[1;38;2;52;84;209mblood-code:\u{1b}[0m "
+    assert th.ans_rail == th.rail
+    assert th.think_rail == th.dim
     assert th.rail == "\u{1b}[38;2;52;84;209m"
     assert th.chip == "\u{1b}[1;7;38;2;52;84;209m"
     assert th.s_you == "\u{1b}[1;38;2;107;79;187myou:\u{1b}[0m "
@@ -114,7 +116,9 @@ test "vt t75: fx-paper-light fixture parses 256 fallback with fx mapping" {
     assert th.green == "\u{1b}[38;5;238m"
     assert th.red == "\u{1b}[38;5;160m"
     assert th.link == "\u{1b}[4;38;5;62m"
-    assert th.s_md == "\u{1b}[38;5;244mblood-code:\u{1b}[0m "
+    assert th.s_md == "\u{1b}[1;38;5;62mblood-code:\u{1b}[0m "
+    assert th.ans_rail == th.rail
+    assert th.think_rail == th.dim
     assert th.rail == "\u{1b}[38;5;62m"
     assert th.chip == "\u{1b}[1;7;38;5;62m"
     assert th.s_you == "\u{1b}[1;38;5;61myou:\u{1b}[0m "
@@ -154,8 +158,15 @@ test "vt t75: native parser handles type/base/partial/unknown/bad input" {
     let .Some(partial) = parse_theme_json("{\"type\":\"light\",\"colors\":{\"dim\":\"#abc\"}}", true) else { fail std.NotFound {} }
     assert partial.dim == "\u{1b}[38;2;170;187;204m"
     assert partial.code == Theme.light().code
+    // T-125: dim slot 同步 think_rail；未配置 slot 回退内置初值
+    assert partial.think_rail == "\u{1b}[38;2;170;187;204m"
+    assert partial.ans_rail == Theme.light().ans_rail
+    assert partial.s_md == Theme.light().s_md
     let .Some(syn_off) = parse_theme_json("{\"type\":\"light\",\"syntax\":false,\"colors\":{\"unknown\":{\"fg\":\"#102030\",\"bg\":\"#ffffff\"}}}", true) else { fail std.NotFound {} }
     assert syn_off.code == Theme.light().code
+    // T-125: statusline 不再参与 s_md（只配 statusline 时 s_md 仍是内置初值）
+    let .Some(sl_only) = parse_theme_json("{\"colors\":{\"statusline\":\"#8a8578\"}}", true) else { fail std.NotFound {} }
+    assert sl_only.s_md == Theme.dark().s_md
     let .Some(code_only) = parse_theme_json("{\"colors\":{\"inline_code\":{\"fg\":\"#9a3412\",\"bg\":\"#ffffff\",\"bold\":true,\"italic\":true}}}", true) else { fail std.NotFound {} }
     assert code_only.code == "\u{1b}[38;2;154;52;18m"
     assert parse_theme_json("not json", true) is .None

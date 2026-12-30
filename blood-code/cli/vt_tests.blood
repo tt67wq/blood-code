@@ -127,7 +127,7 @@ test "vt wiring: real engine turn streams append-only lines + status into Stdio"
                 assert out.contains("  \u{1b}[38;5;245m╭─ \u{1b}[1;38;5;255mcodemode\u{1b}[0m ")
                 assert out.contains("  \u{1b}[38;5;245m│\u{1b}[0m vt-e2e-ok\n")
                 assert out.contains(" Took ")
-                assert out.contains("  \u{1b}[38;5;245mblood-code:\u{1b}[0m 最终回答\n")
+                assert out.contains("\n\u{1b}[38;5;255m▎\u{1b}[0m \u{1b}[1;38;5;255mblood-code:\u{1b}[0m 最终回答\n")
                 assert out.contains("ctx ")
                 // settings_for 无 context_window（0）→ 回退分母=budget（现行为）
                 assert out.contains("/128k (")
@@ -1046,7 +1046,7 @@ test "vt t35 markdown: vt_turn renders **bold** delta as ANSI and flushes at tur
                 let out = std.sys.Stdio.Capture.stdout_text()?
                 // T-45: user 行 cyan+bold 前缀；assistant 正文仍走 Markdown 渲染
                 assert out.contains("\u{1b}]133;A\u{7}\u{1b}[38;5;255m▌\u{1b}[0m \u{1b}[1;7;38;5;255m you #1 \u{1b}[0m\u{1b}]133;B\u{7}渲染我\n")
-                assert out.contains("  \u{1b}[38;5;245mblood-code:\u{1b}[0m \u{1b}[1mb\u{1b}[0m\n")
+                assert out.contains("\n\u{1b}[38;5;255m▎\u{1b}[0m \u{1b}[1;38;5;255mblood-code:\u{1b}[0m \u{1b}[1mb\u{1b}[0m\n")
                 assert !out.contains("**b**")
                 assert out.contains("ctx ")
                 let err = std.sys.Stdio.Capture.stderr_text()?
@@ -3615,7 +3615,7 @@ test "vt t57 wiring: turn prints leading blank line and S_MD prefix on first bod
                 // E: you: 行前有空行（回合留白）
                 assert out.contains("\n\u{1b}]133;A\u{7}\u{1b}[38;5;255m▌\u{1b}[0m \u{1b}[1;7;38;5;255m you #1 \u{1b}[0m\u{1b}]133;B\u{7}问\n")
                 // E: 首条正文首行加 S_MD，后续行不加
-                assert out.contains("  \u{1b}[38;5;245mblood-code:\u{1b}[0m 首行\n  次行\n")
+                assert out.contains("\n\u{1b}[38;5;255m▎\u{1b}[0m \u{1b}[1;38;5;255mblood-code:\u{1b}[0m 首行\n\u{1b}[38;5;255m▎\u{1b}[0m 次行\n")
                 let err = std.sys.Stdio.Capture.stderr_text()?
                 assert err.is_empty()
             } catch { e => { src.cancel(); fail e } }
@@ -3653,7 +3653,7 @@ test "vt t57 wiring: tool card before body — prefix lands on first body line, 
                 // 工具卡头行不带 S_MD；前缀只加在首条正文首行
                 assert out.contains("  \u{1b}[38;5;245m╭─ \u{1b}[1;38;5;255mcodemode")
                 assert !out.contains("blood-code:\u{1b}[0m \u{1b}[38;5;245m╭")
-                assert out.contains("  \u{1b}[38;5;245mblood-code:\u{1b}[0m 正文来了\n")
+                assert out.contains("\n\u{1b}[38;5;255m▎\u{1b}[0m \u{1b}[1;38;5;255mblood-code:\u{1b}[0m 正文来了\n")
             } catch { e => { src.cancel(); fail e } }
         }
     }
@@ -3749,12 +3749,12 @@ test "vt t59 wiring: thinking collapses to label + 3 preview lines + fold note b
                 let served = server.join()?
                 assert served == 1
                 let out = std.sys.Stdio.Capture.stdout_text()?
-                assert out.contains("  \u{1b}[38;5;245m⋯ thinking\u{1b}[0m\n")
-                assert out.contains("  \u{1b}[3;38;5;245ml1\u{1b}[0m\n")
-                assert out.contains("  \u{1b}[3;38;5;245ml3\u{1b}[0m\n")
+                assert out.contains("\u{1b}[38;5;245m┊\u{1b}[0m \u{1b}[38;5;245mthinking\u{1b}[0m\n")
+                assert out.contains("\u{1b}[38;5;245m┊\u{1b}[0m \u{1b}[3;38;5;245ml1\u{1b}[0m\n")
+                assert out.contains("\u{1b}[38;5;245m┊\u{1b}[0m \u{1b}[3;38;5;245ml3\u{1b}[0m\n")
                 assert !out.contains("l4")
-                assert out.contains("  \u{1b}[38;5;245m  … 已折叠 2 行思考\u{1b}[0m\n")
-                assert out.contains("  \u{1b}[38;5;245mblood-code:\u{1b}[0m 答案\n")
+                assert out.contains("\u{1b}[38;5;245m┊\u{1b}[0m \u{1b}[38;5;245m… 已折叠 2 行思考\u{1b}[0m\n")
+                assert out.contains("\n\u{1b}[38;5;255m▎\u{1b}[0m \u{1b}[1;38;5;255mblood-code:\u{1b}[0m 答案\n")
                 // 折叠注在正文之前
                 let fold_at = out.find("已折叠")?
                 let body_at = out.find("blood-code:")?
@@ -3791,7 +3791,7 @@ test "vt t59 wiring: short thinking (<=3 lines) has no fold note; thinking-only 
                 let served = server.join()?
                 assert served == 1
                 let out = std.sys.Stdio.Capture.stdout_text()?
-                assert out.contains("⋯ thinking")
+                assert out.contains("┊\u{1b}[0m \u{1b}[38;5;245mthinking")
                 assert out.contains("只想不答")
                 assert !out.contains("已折叠")
             } catch { e => { src.cancel(); fail e } }
@@ -4702,5 +4702,52 @@ test "vt t124 image mime: replayed attachments declare per-file MIME in data URL
         assert body.contains("data:image/webp;base64,UklGRi4uLi5XRUJQVlA4IA==")
         assert body.contains("data:image/png;base64,iVBORw0KGgo=")
         assert body.contains("data:image/png;base64,dW5rbm93biE=")
+    }
+}
+
+// ---- T-125: 集成锁——┊ thinking + 折叠 + 答案前空行 + ▎ bold 标签 + ▎ 续行 ----
+
+test "vt t125 wiring: thinking rail, fold note, blank line, bold label and wrapped rail rows" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+    provide { std.sys.Stdio.Capture } {
+        let port: u16 = 39885
+        let replies = [
+            sse_reply([reasoning_chunk("t1\nt2\nt3\nt4\nt5\n"), delta_chunk("答案首行\n次行")], true),
+        ]
+        let td = std.r#test.TempDir.with_prefix("t125w1")?
+        defer td.close()?
+        let dir = td.join("w1")?
+        let t0 = turn_with_log(dir, "w1")?
+        let t = Turn { msg: "", settings: settings_for(port), home: t0.home, id: t0.id, dir: t0.dir, log: t0.log }
+        let messages = Vec.new<gateway.ChatMessage>()
+        messages.push(gateway.ChatMessage { role: "system", content: "sys" })
+        let src = std.tasks.CancelSource.new()
+        defer src.close()
+        scope {
+            let server = fork { fake_gateway(port, replies, src.token())? }
+            try {
+                vt_turn(mut t, mut messages, 128_000, "问", mut BusyKeys.cooked(), mut VtContext {})
+                src.cancel()
+                let served = server.join()?
+                assert served == 1
+                let out = std.sys.Stdio.Capture.stdout_text()?
+                let trail = "\u{1b}[38;5;245m┊\u{1b}[0m "
+                let arail = "\u{1b}[38;5;255m▎\u{1b}[0m "
+                // thinking 标签/预览/折叠：每行 ┊（dim），无 ⋯、无前导双空格
+                assert out.contains("${trail}\u{1b}[38;5;245mthinking\u{1b}[0m\n")
+                assert out.contains("${trail}\u{1b}[3;38;5;245mt1\u{1b}[0m\n")
+                assert out.contains("${trail}\u{1b}[3;38;5;245mt3\u{1b}[0m\n")
+                assert !out.contains("t4")
+                assert !out.contains("⋯")
+                assert out.contains("${trail}\u{1b}[38;5;245m… 已折叠 2 行思考\u{1b}[0m\n")
+                // 答案前空行（Plain \n）+ 首行 ▎ + bold blood-code 标签；续行 ▎ 次行
+                assert out.contains("\n${arail}\u{1b}[1;38;5;255mblood-code:\u{1b}[0m 答案首行\n${arail}次行\n")
+                // 旧形态不残留
+                assert !out.contains("  \u{1b}[38;5;245mblood-code:")
+                let err = std.sys.Stdio.Capture.stderr_text()?
+                assert err.is_empty()
+            } catch { e => { src.cancel(); fail e } }
+        }
+    }
     }
 }
