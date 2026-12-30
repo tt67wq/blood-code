@@ -1,0 +1,21 @@
+  /reset               reset the current session context
+  /resume [number|id]  resume a saved session
+  /status              show runtime configuration, session
+   ID and context usage or inspect summary sources with --
+  source [keyword]
+  /expand <block id|keyword>  expand original frames from
+  a summary block or keyword
+  /effort [level]      choose the reasoning effort for the
+   current model
+  /skills              list available skills
+  /copy                write the last reply to a temp .md
+  file and copy its path
+  /paste               attach a clipboard image to the nex
+  t message
+  /image <path>        attach an image by path
+  /compact [说明]        summarize context into a fresh wi
+  ndow
+  /rename <title>      rename tab
+  /editor              edit input in $EDITOR
+  /quit                exit the interactive shell
+  ❯   Continue session with: blood-code --resume <SESSION_ID>
