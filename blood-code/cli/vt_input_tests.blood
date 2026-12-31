@@ -2,7 +2,7 @@ namespace cli
 
 // ---- T-156 P2：纯 input_step 的红阶段测试 ----
 // 只断言数据决策（InputState + InputEvent -> Vec<InputCmd>），
-// 不碰 Stdio/Env/Clock，不跑 pty。引用未定义的类型/函数 → 本阶段编译失败。
+// 不碰 Stdio/Env/Clock，不跑 pty。
 
 test "vt t156 step: line submit dispatches SubmitText with trimmed text" {
     let st = InputState {}
@@ -15,11 +15,11 @@ test "vt t156 step: blank line ignores (redraw only in suggest mode), q and eof 
     let st = InputState {}
     let blank = input_step(st, .Line { text: "   " })
     assert blank.len() == 1 && blank[0] == .Redraw
-    let bare = input_step(InputState { suggest: false }, .Line { text: "   " })
+    let bare = input_step(InputState { mode: .Bare }, .Line { text: "   " })
     assert bare.len() == 0
     let q = input_step(st, .Line { text: "q" })
     assert q.len() == 1 && q[0] == .Exit { code: 0 }
-    let eof = input_step(st, .Line { text: "" , eof: true })
+    let eof = input_step(st, .Line { text: "", eof: true })
     assert eof.len() == 1 && eof[0] == .Exit { code: 0 }
 }
 
@@ -31,7 +31,7 @@ test "vt t156 step: edit submit clears prompt block then submits; ignore redraws
     assert cmds[1] == .SubmitText { text: "一句话" }
     let ign = input_step(st, .Edit { edit: .Submit { text: "  " } })
     assert ign.len() == 1 && ign[0] == .Redraw
-    let ign_bare = input_step(InputState { suggest: false }, .Edit { edit: .Submit { text: "  " } })
+    let ign_bare = input_step(InputState { mode: .Bare }, .Edit { edit: .Submit { text: "  " } })
     assert ign_bare.len() == 0
 }
 
@@ -46,19 +46,22 @@ test "vt t156 step: tab completion fills command name, cycles across candidates"
     let second = input_step(st2, .Edit { edit: .Complete })
     assert second.len() == 2
     assert second[0] == .CompleteTo { text: "/effort " }
-    // idx 2 → 回到 /expand（2 个命中取模轮换）
+    // /e 命中 expand/effort/editor/exit 4 个：idx 2 → /editor，idx 4 取模回 /expand
     let st3 = InputState { text: "/effort ", complete_idx: 2, complete_origin: "/e" }
     let third = input_step(st3, .Edit { edit: .Complete })
-    assert third[0] == .CompleteTo { text: "/expand " }
+    assert third[0] == .CompleteTo { text: "/editor" }
+    let st4 = InputState { text: "/editor", complete_idx: 4, complete_origin: "/e" }
+    let fourth = input_step(st4, .Edit { edit: .Complete })
+    assert fourth[0] == .CompleteTo { text: "/expand " }
 }
 
 test "vt t156 step: tab completion skill args use injected names" {
-    let st = InputState { text: "/skills blo", complete_idx: 0, complete_origin: "", skill_names: ["blood", "bls"] }
+    let st = InputState { text: "/skills blo", complete_idx: 0, complete_origin: "", skill_names: ["blood", "block"] }
     let cmds = input_step(st, .Edit { edit: .Complete })
     assert cmds[0] == .CompleteTo { text: "/skills blood" }
-    let st2 = InputState { text: "/skills blood", complete_idx: 1, complete_origin: "/skills blo", skill_names: ["blood", "bls"] }
+    let st2 = InputState { text: "/skills blood", complete_idx: 1, complete_origin: "/skills blo", skill_names: ["blood", "block"] }
     let cmds2 = input_step(st2, .Edit { edit: .Complete })
-    assert cmds2[0] == .CompleteTo { text: "/skills bls" }
+    assert cmds2[0] == .CompleteTo { text: "/skills block" }
 }
 
 test "vt t156 step: hist prev/next redraw in suggest mode, no-op otherwise" {
@@ -67,7 +70,7 @@ test "vt t156 step: hist prev/next redraw in suggest mode, no-op otherwise" {
     assert prev.len() == 1 && prev[0] == .Redraw
     let next = input_step(st, .Edit { edit: .HistNext })
     assert next.len() == 1 && next[0] == .Redraw
-    let bare = InputState { suggest: false }
+    let bare = InputState { mode: .Bare }
     assert input_step(bare, .Edit { edit: .HistPrev }).len() == 0
     assert input_step(bare, .Edit { edit: .HistNext }).len() == 0
 }
@@ -78,7 +81,7 @@ test "vt t156 step: quit edit exits, clear redraws only in suggest mode" {
     assert quit.len() == 1 && quit[0] == .Exit { code: 0 }
     let clear = input_step(st, .Edit { edit: .Clear })
     assert clear.len() == 1 && clear[0] == .Redraw
-    assert input_step(InputState { suggest: false }, .Edit { edit: .Clear }).len() == 0
+    assert input_step(InputState { mode: .Bare }, .Edit { edit: .Clear }).len() == 0
 }
 
 test "vt t156 step: external edit and continue are data decisions" {
@@ -86,7 +89,7 @@ test "vt t156 step: external edit and continue are data decisions" {
     let ext = input_step(st, .Edit { edit: .ExternalEdit })
     assert ext.len() == 1 && ext[0] == .ExternalEdit
     // 无 suggest 面（raw_edit_loop 镜像）吞掉不崩
-    assert input_step(InputState { suggest: false }, .Edit { edit: .ExternalEdit }).len() == 0
+    assert input_step(InputState { mode: .Bare }, .Edit { edit: .ExternalEdit }).len() == 0
     let cont = input_step(st, .Edit { edit: .Continue })
     assert cont.len() == 0
 }
@@ -110,5 +113,29 @@ test "vt t156 step: state advance — typed bytes reset rotation, submit resets,
     let sub = InputState { text: "", complete_idx: 4, complete_origin: "/e" }
     let after_sub = input_advance(sub, .Edit { edit: .Submit { text: "x" } })
     assert after_sub.complete_idx == 0 && after_sub.complete_origin == ""
+}
+
+test "vt t156 step: eof residual line records history then submits then exits" {
+    let st = InputState {}
+    let cmds = input_step(st, .Line { text: "残行", eof: true })
+    assert cmds.len() == 4
+    assert cmds[0] == .RecordHistory { text: "残行" }
+    assert cmds[1] == .ClearPrompt { text: "残行" }
+    assert cmds[2] == .SubmitText { text: "残行" }
+    assert cmds[3] == .Exit { code: 0 }
+    // cooked 面：无 ClearPrompt（终端自己管行）
+    let all = input_step(InputState { mode: .Cooked }, .Line { text: "残行", eof: true })
+    assert all.len() == 3
+    assert all[0] == .RecordHistory { text: "残行" }
+    assert all[1] == .SubmitText { text: "残行" }
+    assert all[2] == .Exit { code: 0 }
+}
+
+test "vt t156 step: ghost suggestion tab accepts before slash completion" {
+    let st = InputState { text: "", suggestion: .Some("git status"), complete_idx: 0 }
+    let cmds = input_step(st, .Edit { edit: .Complete })
+    assert cmds.len() == 2
+    assert cmds[0] == .CompleteTo { text: "git status" }
+    assert cmds[1] == .Redraw
 }
 
