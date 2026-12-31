@@ -189,6 +189,17 @@ pub fn input_advance(st: InputState, ev: InputEvent) -> InputState {
     return next
 }
 
+/// T-165: 字节批次到达后、处理编辑前收口 Tab 轮换（T-28 语义：有新键入 →
+/// 结束本轮轮换）。`feed_bytes` 只把非 Continue 决策入 ed.edits，普通字符键入
+/// 是 .Continue、不产生编辑事件，所以 driver 必须按字节批次判一次——否则
+/// stale origin 会在下一次 Tab 把新键入整行覆盖（/skills con<Tab> → "/skills "）。
+/// typed = 本批有「非 Tab 的新键入」（有字节且同批无 .Complete）；空批、纯 Tab
+/// 批都不算，保留轮换。
+pub fn rotation_after_bytes(idx: u64, origin: str, typed: bool) -> (u64, str) {
+    if typed { return (0u64, "") }
+    return (idx, origin.clone())
+}
+
 /// driver 的编辑器快照 → 纯状态（skill 名由调用方注入，step 不查盘）。
 fn input_state_of(ed: view vt.Editor, mode: InputMode, had_bytes: bool, complete_idx: u64, complete_origin: str, names: [str]) -> InputState {
     return InputState { mode: mode, text: vt.Editor.text(ed), complete_idx: complete_idx, complete_origin: complete_origin.clone(), had_bytes: had_bytes, skill_names: names.to_vec(), suggestion: vt.Editor.visible_suggestion(ed) }
@@ -285,7 +296,15 @@ fn bare_drive(mut ed: vt.Editor, on_submit: str -> (), now_ns: u64, mut out: VtO
         let now = if injected { clock } else { std.perf.now_ns() }
         let _ = vt.Editor.feed_bytes(mut ed, chunk.view_of(), now)
         let edits = vt.Editor.take_edits(mut ed)
+        let has_complete = false
+        for e in edits.view_of() {
+            if e == .Complete { has_complete = true }
+        }
         let had_bytes = chunk.len() > 0
+        // T-165: 普通键入没有编辑事件（.Continue 不入 edits）→ 按字节批次收口轮换
+        let (rot_idx, rot_origin) = rotation_after_bytes(complete_idx, complete_origin, had_bytes && !has_complete)
+        complete_idx = rot_idx
+        complete_origin = rot_origin
         let quit = false
         for e in edits.view_of() {
             let ev = InputEvent.Edit { edit: e.clone() }
@@ -485,6 +504,11 @@ fn suggest_drive(mut ed: vt.Editor, mut t: Turn, mut messages: Vec<gateway.ChatM
             if e == .Complete { has_complete = true }
         }
         let had_bytes = chunk.len() > 0 && !has_complete
+        // T-165: 普通键入没有编辑事件（.Continue 不入 edits）→ 按字节批次收口轮换
+        let (rot_idx, rot_origin) = rotation_after_bytes(complete_idx, complete_origin.to_str() ?? "", had_bytes)
+        complete_idx = rot_idx
+        complete_origin.clear()
+        complete_origin.push_str(rot_origin)
         // skill 名候选每次按键后注入（纯 step 不查盘）
         let names = skill_names(t.home)
         for e in edits.view_of() {

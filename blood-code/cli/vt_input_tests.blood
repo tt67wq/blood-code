@@ -144,20 +144,15 @@ test "vt t156 step: ghost suggestion tab accepts before slash completion" {
 // driver 必须按字节批次收口，否则 stale origin 会在下一次 Tab 覆盖新键入
 // （/skills co<Tab> 被回退成 "/skills "）。
 
-test "vt t165 rotation: typed bytes close Tab rotation, batched Tab and empty batches keep it" {
-    let (idx, origin) = cli.rotation_after_bytes(3u64, "/skills", true, false)
+test "vt t165 rotation: typed bytes close Tab rotation, empty and Tab batches keep it" {
+    let (idx, origin) = cli.rotation_after_bytes(3u64, "/skills", true)
     assert idx == 0
     assert origin == ""
-    // 同批带 Tab（.Complete）：保留轮换
-    let (idx2, origin2) = cli.rotation_after_bytes(3u64, "/skills", false, true)
+    // 空批（poll 超时 / 消歧到期空转）与同批带 Tab（.Complete）都不算新键入
+    let (idx2, origin2) = cli.rotation_after_bytes(3u64, "/skills", false)
     assert idx2 == 3
     assert origin2 == "/skills"
-    // 空批（poll 超时 / 消歧到期空转）：不动
-    let (idx3, origin3) = cli.rotation_after_bytes(2u64, "/co", false, false)
+    let (idx3, origin3) = cli.rotation_after_bytes(2u64, "/co", false)
     assert idx3 == 2
     assert origin3 == "/co"
-    // 有字节但同批含 Tab：has_complete 优先，不改
-    let (idx4, origin4) = cli.rotation_after_bytes(1u64, "/skills", true, true)
-    assert idx4 == 1
-    assert origin4 == "/skills"
 }
