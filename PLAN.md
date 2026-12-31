@@ -51,13 +51,11 @@ blood-code/            # 仓库根：PLAN.md fixtures/ Makefile bin/(gitignore)
 
 ## 7. 里程碑台账
 
-M0–M5 + T-16..T-159 完成；当前 883 测试绿，blood 0.0.26。逐条留档（sha + 测试数）见 `PLAN-archive.md`。
+M0–M5 + T-16..T-160 完成；当前 886 测试绿，blood 0.0.26。逐条留档（sha + 测试数）见 `PLAN-archive.md`。
 
 ### 未完成
 
-- [ ] T-160 vt/main.blood 几何纯搬家：wrap（~380 行）+ block_geom（~270 行）→ vt/wrap.blood、vt/block_geom.blood（`blood-code/vt/`；S/低）
-
-（新项来源：issues/ 与 PR 巡检；派发走 `.agents/tasks/T-<n>/` 契约 + manifest。）
+（当前无。新项来源：issues/ 与 PR 巡检；派发走 `.agents/tasks/T-<n>/` 契约 + manifest。）
 
 ### vt.blood 结构优化（T-153..T-159，已完成，详版见 PLAN-archive.md）
 
@@ -69,6 +67,7 @@ M0–M5 + T-16..T-159 完成；当前 883 测试绿，blood 0.0.26。逐条留�
 - P2 输入循环合一：纯 `input_step`/`input_advance` + `run_input_loop` 一个 driver（bare/cooked/suggest 三面）。
 - P3 `dispatch_slash` 268→46 行 + 15 个 `slash_*` handler。
 - P4 拆 5 同包模块（`vt_session`/`vt_slash`/`vt_render`/`vt_editor_x`/`vt_resume`；`vt.blood` 2848→99 行，守卫测试 ≤400 行）；VtContext 字段不拆。
+- T-160 二次搬家（`vt` 包）：`vt/main.blood` 1898→1230 行——wrap 组 → `vt/wrap.blood`（399）、block_geom 组 → `vt/block_geom.blood`（279）；守卫 `vt/structure_tests.blood` 3 条（main ≤1400、两新文件存在且含关键函数、main 不留重复定义）。
 - P5 帧差绘制 `vt.FramePainter` + 空闲零写（tui_lab `idle` 场景断言 1s 静默 0 字节）。
 
 已知取舍：多逻辑行（含 `\n`）块文本变化仍整块重绘（T-51 逐字节锁测试不可改）；caret-only 与空闲零写对多行同样生效。不做：`vt/main.blood` 几何（wrap/LineState/block_render）、markdown、theme。
@@ -106,7 +105,8 @@ M0–M5 + T-16..T-159 完成；当前 883 测试绿，blood 0.0.26。逐条留�
 
 ### 已完成（留档）
 
-逐条明细（T-16..T-159 的 sha、测试数、要点）见 `PLAN-archive.md`；近期：
+逐条明细（T-16..T-160 的 sha、测试数、要点）见 `PLAN-archive.md`；近期：
+- T-160 `4d896cd`（886）：vt/main.blood 几何纯搬家（wrap→`vt/wrap.blood`、block_geom→`vt/block_geom.blood`；main 1898→1230 行）。
 - T-153..T-159 `1e39618..03d08b8`（843→883）：vt.blood 结构优化 P0–P5（见 §7）。
 - T-150 `e1ba91d` / T-151 `93e316e` / T-152 `041d2e9`（838→843）：Ctrl+G 外部编辑器 + 两处 flaky 根治（`test_port(tag)` / `vt_test_port(tag)`）。
 - T-148 `5c57c36` / T-149 `32ca325`（838）：端口错开 + `scripts/tui_golden.py` 真终端 golden。

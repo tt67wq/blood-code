@@ -1,6 +1,7 @@
 # PLAN 留档（PLAN.md 已完成项明细）
 
 从 PLAN.md 拆出（2026-12-30 PLAN 瘦身）。新条目前缀照旧：`- T-<n> \`<merge sha>\`（<测试数>）：<要点>`。
+- T-160 `4d896cd`（886）：vt/main.blood 几何纯搬家 —— wrap 组（CARD_WIDTH/GUTTER/RIGHT 等常量、usable_cols、block_unit、wrap_margined_with、wrap_with_pad、clip_vis、card_width、user_line、wrap_user、wrap_margined、wrap_role、wrap_user_cont、clip_width）→ `vt/wrap.blood`（399）；block_geom 组（BlockGeom、Rendered、disp_row/col、block_render、submit_clear_geom、redraw_seq、block_clear_lines、block_phys_rows、submit_clear_seq、enter_seq、leave_seq）→ `vt/block_geom.blood`（279）；`vt/main.blood` 1898→1230 行；纯搬家（非空行 0 缺失、顶层符号 112→112）；守卫 `vt/structure_tests.blood` 3 条。
 
 - T-138 `a58ba4a`（808）：#49 `--stdin` 单轮消息（`Args.stdin`；与位置消息/`--list`/`--slim` 冲突 BadArgs，可与 `--resume <id>` 组合；stdin `from_utf8_lossy`，空白→NoMessage；usage 抽 `USAGE`）+8 测试。
 - T-140 `6f6d857`（816）：#24 `Log.open_existing` 单读字节，非空且末字节非 `\n` → `BadLine{line=完整行数+1}`（`replay` 只读路径不变）+4 测试。
