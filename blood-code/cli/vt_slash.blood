@@ -1,0 +1,697 @@
+namespace cli
+
+// T-158 P4: vt slash 命令面（自 vt.blood 纯搬家，语义不变）。
+// SlashOutcome/SubmitNext、dispatch_slash + 15 个 handler、submit_slash_or_text、
+// skill/copy helper、输入栏 suggestion 任务（t63_submit/suggest_*）。
+
+/// T-27b: 一条 slash 命令的执行结果（纯数据面，调用方落屏/重绘/退出）。
+pub struct SlashOutcome {
+    /// 追加到 scrollback 的输出行（每行 text 自带 \n；raw 面由 emit_lines_raw 转 \r\n）
+    pub lines: Vec<vt.Line>,
+    /// 清屏：调用方写 \x1b[2J\x1b[H 后重绘提示符
+    pub clear: bool,
+    /// 退出主循环（返回 0）
+    pub quit: bool,
+}
+
+pub fn SlashOutcome.new() -> SlashOutcome {
+    return SlashOutcome { lines: Vec.new<vt.Line>(), clear: false, quit: false }
+}
+
+/// 追加一行 stdout（自动补 \n）。
+pub fn SlashOutcome.line(mut out: SlashOutcome, text: str) {
+    out.lines.push(vt.Line { text: "${text}\n", err: false })
+}
+
+/// 提交点分流结果（classify_line 之后）。
+pub enum SubmitNext {
+    /// 普通文本：调用方送引擎回合（run_turn_held / run_turn_raw）
+    Engine { text: str },
+    /// slash 已本地执行并落屏：回提示符
+    Handled,
+    /// slash 要求退出（/quit /exit）
+    Quit,
+}
+
+/// /reset 的 messages 侧：只保留 system 消息（messages[0] 的 content 原样；空列表补空 system）。
+fn reset_messages(mut messages: Vec<gateway.ChatMessage>) {
+    let content = ""
+    if messages.len() > 0u64 {
+        content = messages[0].content.clone()
+    }
+    messages.clear()
+    messages.push(gateway.ChatMessage { role: "system", content: content })
+}
+
+/// T-27b: slash 分发（提交点 parse_slash 之后）。所有命令都在本地完成：
+/// 只改 t/messages/输出行，不写 session 日志（/new 建新日志除外），不进引擎回合。
+/// T-32: 构造注入 messages 的 skill 启用消息（fx 风格 <skill_content> 包裹）。
+fn skill_content_message(sk: Skill, body: str) -> str {
+    let b = std.bytes.Bytes.new()
+    b.push_str("<skill_content name=\"")
+    b.push_str(sk.name)
+    b.push_str("\" location=\"")
+    b.push_str(sk.path)
+    b.push_str("\" resource=\"SKILL.md\" complete=\"true\">\n")
+    b.push_str(body)
+    b.push_str("\n</skill_content>")
+    return b.to_str() ?? ""
+}
+
+/// T-31: 供 Tab 补全用的 skill 名列表（4 个根发现；任何 IoError 兜底为空）。
+fn skill_names(home: str) -> Vec<str>
+    needs { std.sys.Fs, std.sys.Env }
+{
+    let cwd = std.sys.Env.var("PWD") ?? ""
+    // T-137 安全: Tab 补全尽力而为，发现失败按「无候选」降级，不打断输入
+    let found = try { discover_skills(home, cwd)? } catch { _ => Vec.new<Skill>() }
+    let names = Vec.new<str>()
+    for sk in found.view_of() { names.push(sk.name.clone()) }
+    return names
+}
+
+/// T-39: 把 text 写进 prog（args 追加参数）的 stdin 并等它退出：
+/// exit 0 → true；spawn/write 失败或非 0 退出 → false（不 fail）。
+/// 走 spawn_stdin 管道（Process.run 不支持写 stdin）。
+fn copy_via(prog: str, args: [str], text: str) -> bool needs { std.sys.Process } {
+    let cmd = std.sys.command(prog)
+    for a in args {
+        std.sys.arg(mut cmd, a)
+    }
+    let child = try { std.sys.spawn_stdin(cmd)? } catch { std.sys.IoError { .. } => return false }
+    let bytes = std.bytes.of_str(text)
+    let wrote = try { child.write_all(bytes.view_of())?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    if !wrote {
+        child.abort()
+        return false
+    }
+    let out = try { child.close()? } catch { std.sys.IoError { .. } => return false }
+    return match out.status {
+        .Code { code } => code == 0,
+        .Signal { .. } => false,
+        .Unknown => false,
+    }
+}
+
+/// T-39: 平台剪贴板命令：macOS pbcopy；Linux xclip -selection clipboard；
+/// 其它平台失败（false）。
+fn copy_to_clipboard(text: str) -> bool needs { std.sys.Process } {
+    if std.os.target_os() == 1 {
+        return copy_via("pbcopy", [], text)
+    }
+    if std.os.target_os() == 0 {
+        return copy_via("xclip", ["-selection", "clipboard"], text)
+    }
+    return false
+}
+
+/// T-92: temp directory for /copy output; TMPDIR with trailing slashes trimmed.
+fn copy_tmp_dir() -> str needs { std.sys.Env } {
+    let raw = std.sys.Env.var("TMPDIR") ?? ""
+    if raw.is_empty() { return "/tmp" }
+    let dir = raw
+    while dir.len() > 1u64 && dir.ends_with("/") {
+        dir = dir[0..dir.len() - 1u64].clone()
+    }
+    return dir.clone()
+}
+
+fn copy_file_path(dir: str, id: str) -> str {
+    return "${dir}/blood-code-copy-${id}.md"
+}
+
+fn write_copy_file(path: str, text: str) -> bool needs { std.sys.Fs } {
+    let ok = try { std.sys.write_text(path, text)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    return ok
+}
+
+/// T-39/T-92: /copy 的提示行（纯决策）。
+fn copy_result_line(last_reply: str, path: str, wrote: bool, clipboard_ok: bool) -> str {
+    if last_reply.is_empty() {
+        return "No assistant reply to copy."
+    }
+    if !wrote {
+        return "Failed to write ${path}"
+    }
+    if clipboard_ok {
+        return "Copied to ${path} (path on clipboard)"
+    }
+    return "Copied to ${path} (clipboard copy failed)"
+}
+
+// ---- T-43: 剪贴板图片粘贴（macOS osascript；/paste 与 raw Cmd+V 共用） ----
+
+/// T-157: /status 与 /context（隐藏别名）共用一段；--source 优先，否则 7 行状态。
+fn slash_status(s: Slash, t: view Turn, messages: [gateway.ChatMessage], budget: u64, ctx: view VtContext, mut out: SlashOutcome)
+    needs { std.sys.Fs }
+{
+    if after_slash_word(s.payload, "--source") is .Some(keyword) {
+        for line in context_sources(t, messages, keyword.trim()).view_of() { out.line(line) }
+        return
+    }
+    for line in status_lines(t, messages, budget, ctx.last_prompt_tokens).view_of() {
+        out.line(line)
+    }
+}
+
+/// T-157: /expand <block id|keyword>。
+fn slash_expand(s: Slash, mut t: Turn, mut messages: Vec<gateway.ChatMessage>, mut out: SlashOutcome)
+    needs { std.sys.Fs, std.sys.Clock }
+    fails { std.sys.IoError }
+{
+expand_command(s.payload, mut t, mut messages, mut out)?
+}
+
+/// T-157: /effort [level]。
+fn slash_effort(s: Slash, mut t: Turn, mut out: SlashOutcome) {
+let level = s.payload
+let levels = effort_levels(t.settings.efforts)
+if level.is_empty() {
+    let cur = if t.settings.effort.is_empty() { "(unset)" } else { t.settings.effort.clone() }
+    out.line("current effort: ${cur}")
+    if levels.len() == 0u64 {
+        out.line("no effort levels configured")
+    } else {
+        for lv in levels.view_of() {
+            out.line("  ${lv}")
+        }
+    }
+    return
+}
+match resolve_effort(t.settings.efforts, level) {
+    .Some(wire) => {
+        t.settings.effort = wire
+        out.line("effort set to ${level}")
+    },
+    .None => {
+        let avail = if levels.len() == 0u64 { "(none)" } else { std.text.join(levels, ", ") }
+        out.line("unknown effort level ${level}; available: ${avail}")
+    },
+}
+}
+
+/// T-157: /resume [n|id|--find word]：列会话/直切/按词筛。
+fn slash_resume(s: Slash, mut t: Turn, mut messages: Vec<gateway.ChatMessage>, mut ctx: VtContext, mut out: SlashOutcome)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process }
+    fails { std.sys.IoError }
+{
+// T-49: 列当前路径会话供选择；/resume <n|id> 直切。
+let cwd = std.sys.Env.var("PWD") ?? ""
+let cands = Vec.new<SessionInfo>()
+for e in sessions_in_workspace(t.home, cwd)?.view_of() {
+    if e.id == t.id { continue }
+    cands.push(e.clone())
+}
+let n = std.num.min(cands.len(), 20u64)
+let arg = s.payload.trim()
+// T-147: /resume --find <词>：按标题/首问筛当前目录会话（ASCII 大小写不敏感）
+match resume_find_word(arg) {
+    .Some(word) => {
+        if word.is_empty() {
+            ctx.resume_pick = .None
+            out.line("usage: /resume --find <word>")
+            return
+        }
+        let needle = std.bytes.Bytes.new()
+        for b in std.bytes.of_str(word).view_of() {
+            needle.push_byte(img_ascii_lower(b))
+        }
+        let needle_lower = needle.to_str() ?? ""
+        let hits = Vec.new<SessionInfo>()
+        for e in cands.view_of() {
+            if hits.len() >= 20u64 { break }
+            if resume_find_hit(e.title, needle_lower) || resume_find_hit(e.preview, needle_lower) {
+                hits.push(e.clone())
+            }
+        }
+        if hits.len() == 0 {
+            ctx.resume_pick = .None
+            out.line("no session matching: ${word}")
+            return
+        }
+        resume_list_rows(hits.view_of(), mut out, mut ctx)
+        return
+    },
+    .None => (),
+}
+if !arg.is_empty() {
+    let ids = Vec.new<str>()
+    for i in 0..n { ids.push(cands[i].id.clone()) }
+    let .Some(id) = pick_hit(arg, ids.view_of()) else {
+        out.line("no such session: ${arg}")
+        return
+    }
+    resume_into(id, mut t, mut messages, mut ctx, mut out)?
+    return
+}
+if n == 0 {
+    ctx.resume_pick = .None
+    out.line("no sessions in this path")
+    return
+}
+resume_list_rows(cands[..n], mut out, mut ctx)
+}
+
+/// T-157: /skills [name]：列表或启用注入。
+fn slash_skills(s: Slash, mut t: Turn, mut messages: Vec<gateway.ChatMessage>, mut out: SlashOutcome)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock }
+    fails { std.sys.IoError, std.Malformed }
+{
+let cwd = std.sys.Env.var("PWD") ?? ""
+let found = discover_skills(t.home, cwd)?
+let want = s.payload.trim()
+if !want.is_empty() {
+    // T-32: /skills <name> 启用该 skill —— 读 SKILL.md 正文作为 user 消息
+    // 注入 messages（跨回合常驻，等同 fx $skill 提及）。
+    let hit: Option<Skill> = .None
+    for sk in found.view_of() {
+        if sk.name == want { hit = .Some(sk.clone()) }
+    }
+    let .Some(sk) = hit else {
+        out.line("skill not found: ${want}")
+        return
+    }
+    let body = std.sys.Fs.read_text(sk.path)?
+    let msg = skill_content_message(sk, body)
+    // T-36: skill 消息与真实 user 帧同口径落盘（t.turn），否则 covered_seq
+    // 首条即失配返回 0，checkpoint covers=0 → resume 全量重放（压缩失效）。
+    // 写帧失败走 ? 上报（dispatch_slash 已 fails IoError）：不注入 messages、
+    // 不打印 skill enabled，内存/磁盘不留半截状态（vt_turn 同款语义）。
+    t.log.append_user(t.turn, msg)?
+    messages.push(gateway.ChatMessage { role: "user", content: msg })
+    out.line("skill enabled: ${sk.name} (${sk.path})")
+    return
+}
+if found.len() == 0u64 {
+    out.line("no skills found (checked .claude/skills, .agents/skills, ~/.claude/skills, ~/.agents/skills)")
+    return
+}
+out.line("skills (${found.len()}):")
+for sk in found.view_of() {
+    let desc = if sk.description.is_empty() { "(no description)" } else { sk.description }
+    out.line("  ${sk.name}: ${desc}")
+}
+}
+
+/// T-157: /clear：只置清屏标志。
+fn slash_clear() -> SlashOutcome {
+    let out = SlashOutcome.new()
+out.clear = true
+return out
+}
+
+/// T-157: /reset：messages 只留 system，显示口径清零。
+fn slash_reset(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, mut ctx: VtContext) -> SlashOutcome {
+    let out = SlashOutcome.new()
+reset_messages(mut messages)
+t.reset_seq = t.log.seq_now()
+// T-38: 历史已清空，旧实测计数不再代表当前上下文
+ctx.last_prompt_tokens = 0
+// T-39: 旧回复不再属于当前上下文
+ctx.last_reply = ""
+// T-43: 待发图不再属于当前上下文（文件留盘不删）
+ctx.pending_images.clear()
+out.line("context reset")
+return out
+}
+
+/// T-157: /new：新建会话目录与日志，上下文全清。
+fn slash_new(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, mut ctx: VtContext) -> SlashOutcome
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process }
+    fails { std.sys.IoError }
+{
+    let out = SlashOutcome.new()
+let nid = new_id()
+let dir = "${sessions_dir(t.home)}/${nid}"
+std.sys.Fs.make_dir_all(dir)?
+// T-49: 新会话 workspace 同样记录启动 cwd
+let cwd = std.sys.Env.var("PWD") ?? ""
+let log = session.Log.create(dir, nid, cwd)?
+t.id = nid.clone()
+t.dir = dir
+t.log = log
+t.reset_seq = 0
+t.turn = 1
+t.msg = ""
+t.history.clear()
+// T-65: new session has no persisted title yet (auto-title next turn)
+t.title = ""
+ctx.title = ""
+// T-38: 新会话无实测计数
+ctx.last_prompt_tokens = 0
+// T-39: 新会话没有可复制的回复
+ctx.last_reply = ""
+// T-43: 待发图不跨会话
+ctx.pending_images.clear()
+// T-49: 旧待选不再有效
+ctx.resume_pick = .None
+messages.clear()
+messages.push(gateway.ChatMessage { role: "system", content: system_prompt() })
+out.line("new session ${nid}")
+return out
+}
+
+/// T-157: /compact [focus]：立即压缩，focus 透传摘要请求。
+fn slash_compact(focus: str, mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, mut ctx: VtContext) -> SlashOutcome
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, std.tasks.Tasks }
+    fails { std.sys.IoError, std.Malformed }
+{
+    let out = SlashOutcome.new()
+let events = Vec.new<vt.Line>()
+let oc = compact_now(t.settings.clone(), mut t, mut messages, budget, { ev => {
+    for l in vt.event_lines(ev_of(ev), ctx.theme).view_of() {
+        events.push(vt.Line { text: l.text.clone(), err: l.err })
+    }
+} }, focus)?
+for l in events.view_of() {
+    out.lines.push(vt.Line { text: l.text.clone(), err: l.err })
+}
+if !oc.compacted && !oc.summary_failed {
+    out.line("nothing to compact")
+}
+return out
+}
+
+/// T-157: /copy：复制本进程 last_reply 到剪贴板。
+fn slash_copy(t: view Turn, ctx: view VtContext) -> SlashOutcome
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process }
+{
+    let out = SlashOutcome.new()
+// T-92: 只用本进程的 last_reply（不翻历史帧）；payload 忽略。
+if ctx.last_reply.is_empty() {
+    out.line(copy_result_line("", "", false, false))
+    return out
+}
+let dir = copy_tmp_dir()
+let path = copy_file_path(dir, t.id)
+let wrote = write_copy_file(path, ctx.last_reply)
+if !wrote {
+    out.line("Failed to write ${path}")
+    return out
+}
+let clip = copy_to_clipboard(path)
+out.line(copy_result_line(ctx.last_reply, path, wrote, clip))
+return out
+}
+
+/// T-157: /paste：取剪贴板图挂待发。
+fn slash_paste(mut t: Turn, mut ctx: VtContext) -> SlashOutcome
+    needs { std.sys.Fs, std.sys.Process }
+{
+    let out = SlashOutcome.new()
+out.line(attach_clipboard_image(mut t, mut ctx))
+return out
+}
+
+/// T-157: /image <path>：按路径挂图（空 path 用法行由 attach_image_path 打）。
+fn slash_image(path: str, mut t: Turn, mut ctx: VtContext) -> SlashOutcome
+    needs { std.sys.Fs }
+{
+    let out = SlashOutcome.new()
+// T-48: 挂图不立即发消息；提示符占位由 pending_images 自动显示
+out.line(attach_image_path(path, mut t, mut ctx))
+return out
+}
+
+/// T-157: /rename <title>：空参用法行；有参持久化 + OSC 2 + rex。
+fn slash_rename(title: str, mut t: Turn, mut ctx: VtContext) -> SlashOutcome
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio }
+    fails { std.sys.IoError }
+{
+    let out = SlashOutcome.new()
+// T-47: 空参数打印用法；有参数设标题 + 改名回调 + OSC 2
+let want = title.trim()
+if want.is_empty() {
+    out.line("usage: /rename <title>")
+    return out
+}
+// T-65: persist manual title so resume never auto-overwrites it
+t.log.append_title(want)?
+set_session_title(want, mut ctx)
+out.line("renamed to \"${want}\"")
+return out
+}
+
+/// T-157: /editor：空草稿起步，核心流程与 Ctrl+G 共用。
+fn slash_editor(t: view Turn, mut ctx: VtContext) -> SlashOutcome
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process }
+{
+    let out = SlashOutcome.new()
+// T-52: /editor 空草稿起步（现行为沿用）；核心流程与 Ctrl+G 共用。
+let lines = editor_core(t.dir, "", mut ctx)
+for l in lines.view_of() {
+    out.line(l)
+}
+return out
+}
+
+/// T-157: /quit /exit：清屏并退出主循环。
+fn slash_quit() -> SlashOutcome {
+    let out = SlashOutcome.new()
+out.clear = true
+out.quit = true
+return out
+}
+
+/// T-157: 薄分发器——classify_action → 每命令一个 handler（逻辑原样在 handler 内）。
+pub fn dispatch_slash(s: Slash, mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, mut ctx: VtContext) -> SlashOutcome
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, std.tasks.Tasks  }
+    fails { std.sys.IoError, std.Malformed }
+{
+    match classify_action(s) {
+        .Output { lines } => {
+            // help / unknown 的行由 classify_action 填好；其余按命令名分派。
+            let out = SlashOutcome.new()
+            if lines.len() > 0u64 {
+                for line in lines.view_of() { out.line(line) }
+                return out
+            }
+            if s.name == "status" || s.name == "context" {
+                slash_status(s, t, messages.view_of(), budget, ctx, mut out)
+                return out
+            }
+            if s.name == "expand" {
+                slash_expand(s, mut t, mut messages, mut out)?
+                return out
+            }
+            if s.name == "effort" {
+                slash_effort(s, mut t, mut out)
+                return out
+            }
+            if s.name == "resume" {
+                slash_resume(s, mut t, mut messages, mut ctx, mut out)?
+                return out
+            }
+            if s.name == "skills" {
+                slash_skills(s, mut t, mut messages, mut out)?
+                return out
+            }
+            return out
+        },
+        .Clear => return slash_clear(),
+        .Reset => return slash_reset(mut t, mut messages, mut ctx),
+        .New { .. } => return slash_new(mut t, mut messages, mut ctx)?,
+        .Compact { focus } => return slash_compact(focus, mut t, mut messages, budget, mut ctx)?,
+        .Copy => return slash_copy(t, ctx),
+        .Paste => return slash_paste(mut t, mut ctx),
+        .Image { path } => return slash_image(path, mut t, mut ctx),
+        .Rename { title } => return slash_rename(title, mut t, mut ctx)?,
+        .Editor => return slash_editor(t, mut ctx),
+        .Quit => return slash_quit(),
+    }
+}
+
+/// T-27b: 提交点统一分流（classify_line 之后、引擎之前）：
+/// slash 行本地执行并落屏（raw=true 行尾 \r\n；/clear /quit 先写清屏序列），
+/// 普通文本原样返回 .Engine 交调用方进引擎。
+pub fn submit_slash_or_text(text: str, mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, raw: bool, mut ctx: VtContext) -> SubmitNext
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, std.tasks.Tasks, std.os.Libc  }
+    fails { std.sys.IoError, std.Malformed }
+{
+    // T-106: /resume 重绘用列数（dispatch_slash 无 Libc；这里刷新进 ctx）。
+    ctx.cols = out_cols()
+    // T-49: /resume 待选期——下一次提交先当选择：命中序号/id 切换并清待选；
+    // 其他文本清待选后照常走（slash/普通文本语义不变）。
+    if ctx.resume_pick is .Some(_) {
+        let pick = std.mem.replace(mut ctx.resume_pick, .None)
+        let .Some(ids) = pick else { return .Engine { text: text.clone() } }
+        let want = text.trim()
+        if !want.is_empty() {
+            if pick_hit(want, ids.view_of()) is .Some(id) {
+                let out = SlashOutcome.new()
+                resume_into(id, mut t, mut messages, mut ctx, mut out)?
+                emit_lines_raw_to(out.lines.view_of(), raw, ctx.theme, mut ctx.out)?
+                return .Handled
+            }
+        }
+        // 未命中：待选已清，按普通提交继续
+    }
+    // T-51: 多行文本（哪怕首行 /...）按普通消息走引擎，绝不进 slash 分派。
+    // 图片路径提升照走（非命令文本路径）。
+    if text.contains("\n") {
+        let promoted = promote_image_paths(text, mut t, mut ctx)
+        return .Engine { text: promoted }
+    }
+    // T-48: 图片路径提升。已知 slash 命令优先——`/image <path>` 的命令名是
+    // 已知命令，不能被路径提升抢走；只有非命令文本（含 rex 剪贴板那种以 /
+    // 开头的整行绝对路径）才按图片路径提升，否则走 parse_slash。
+    let is_unknown = match parse_slash(text) {
+        .None => true,
+        .Some(s) => match classify_action(s) {
+            .Output { lines } => lines.len() == 1 && lines[0].starts_with("unknown command "),
+            _ => false,
+        },
+    }
+    if is_unknown {
+        let promoted = promote_image_paths(text, mut t, mut ctx)
+        if promoted != text {
+            return .Engine { text: promoted }
+        }
+    }
+    match parse_slash(text) {
+        .None => return .Engine { text: text.clone() },
+        .Some(s) => {
+            // T-52: /editor 在真终端上临时退出 raw（leave_seq + finish），spawn
+            // 阻塞等编辑器退出，再重进 raw + enter_seq。测试管道（is_tty=false）
+            // 不动 termios。提示符重绘由调用方 .Handled 分支统一做。
+            let is_editor = classify_action(s) == Action.Editor
+            let live_tty = raw && is_editor && std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(1)
+            if live_tty {
+                ctx.out.write_bytes(vt.leave_seq().view_of())?
+                let _ = std.os.term_exit_finish_for(1, 1)
+            }
+            let outcome = try { dispatch_slash(s, mut t, mut messages, budget, mut ctx)? } catch {
+                e => {
+                    if live_tty {
+                        let _ = std.os.term_exit_enter_raw(0, 1)
+                        ctx.out.write_bytes_ignore(vt.enter_seq().view_of())
+                    }
+                    fail e
+                },
+            }
+            if live_tty {
+                let _ = std.os.term_exit_enter_raw(0, 1)
+                ctx.out.write_bytes(vt.enter_seq().view_of())?
+            }
+            let out = outcome
+            if out.clear {
+                ctx.out.write_bytes(b"\x1b[2J\x1b[H")?
+            }
+            emit_lines_raw_to(out.lines.view_of(), raw, ctx.theme, mut ctx.out)?
+            if out.quit { return .Quit }
+            return .Handled
+        },
+    }
+}
+
+/// in-flight 是否超时（20s 自发起；fx default_timeout_ms）。
+fn suggest_expired(started_ns: u64, now_ns: u64) -> bool {
+    return now_ns - started_ns >= SUGGEST_TIMEOUT_MS * 1_000_000
+}
+
+/// 建议请求素材快照（Shareable；fork 内 .share() 捕获，不借 t/ctx）。
+pub struct SuggestJob {
+    pub base_url: str,
+    pub model: str,
+    pub tail: str,
+}
+
+/// 真请求任务：自带 cancel 源（每次尝试全新，不受上次取消粘性影响）；
+/// 主循环经 ctl.stop 旗标取消（watcher 任务兑现到 cancel 源）。
+fn suggest_pump_src(move tx: std.sync.Sink<Option<str>>, move ctl: std.sync.Shared<std.sync.Mutex<SuggestCtl>>, move job: std.sync.Shared<std.sync.Mutex<SuggestJob>>)
+    needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Stdio, std.tasks.Tasks, std.sys.Fs }
+{
+    let idle = std.sync.Shared.with_mutex(job, { j => j.tail.is_empty() })
+    if idle {
+        // 闲置任务不发结果（否则 None 混进 channel 被当成真结果收编）
+        std.sync.Shared.release_mutex_with(move job, { move _j => () })
+        std.sync.Shared.release_mutex_with(move ctl, { move _c => () })
+        tx.release()
+        return
+    }
+    let cancel = std.tasks.CancelSource.new()
+    scope {
+        let watcher = fork { suggest_stop_watch(ctl.share(), cancel.share()) }
+        // 请求 + 回传 + 收尾复用 suggest_pump（sink/cancel 份额它消费）
+        let url = std.sync.Shared.with_mutex(job, { j => j.base_url.clone() })
+        let model = std.sync.Shared.with_mutex(job, { j => j.model.clone() })
+        let tail = std.sync.Shared.with_mutex(job, { j => j.tail.clone() })
+        suggest_pump(tx, cancel.share(), url, model, tail)
+        // 正常完成：置 done 让 watcher 退出（不 cancel）
+        std.sync.Shared.with_mutex(ctl, { mut c => { c.done = true } })
+        watcher.join_ok()
+    }
+    cancel.close()
+    std.sync.Shared.release_mutex_with(move job, { move _j => () })
+    std.sync.Shared.release_mutex_with(move ctl, { move _c => () })
+}
+
+/// 请求控制旗标：stop = 主循环要求取消；done = 请求已正常收尾。
+@derive(Copy)
+pub struct SuggestCtl {
+    pub stop: bool = false,
+    pub done: bool = false,
+}
+
+/// watcher：stop → cancel 请求源；done → 直接退出（20ms 片）。
+fn suggest_stop_watch(move ctl: std.sync.Shared<std.sync.Mutex<SuggestCtl>>, move cancel: std.tasks.CancelSource)
+    needs { std.tasks.Tasks }
+{
+    loop {
+        let (stop, done) = std.sync.Shared.with_mutex(ctl, { c => (c.stop, c.done) })
+        if stop || done { break }
+        let _ = try { std.tasks.sleep(std.time.millis(20))? } catch { std.tasks.Cancelled { .. } => break }
+    }
+    let stop = std.sync.Shared.with_mutex(ctl, { c => c.stop })
+    if stop { cancel.cancel() }
+    std.sync.Shared.release_mutex_with(move ctl, { move _c => () })
+    cancel.close()
+}
+
+/// T-63: 提交分流的不可失败包装：IoError/Malformed 落一行警告回提示符
+/// （线性飞行收编要求主循环无逃逸失败路径；引擎回合失败本就另有警告）。
+fn t63_submit(text: str, mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, mut ctx: VtContext) -> SubmitNext
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, std.tasks.Tasks, std.os.Libc }
+{
+    return try { submit_slash_or_text(text, mut t, mut messages, budget, true, mut ctx)? } catch {
+        std.sys.IoError { .. } => {
+            emit_lines_raw_to([vt.Line { text: "warning: submit failed (io); back to prompt\n", err: true }], true, ctx.theme, mut ctx.out) ?? ()
+            .Handled
+        },
+        std.Malformed { .. } => {
+            emit_lines_raw_to([vt.Line { text: "warning: submit failed (malformed); back to prompt\n", err: true }], true, ctx.theme, mut ctx.out) ?? ()
+            .Handled
+        },
+    }
+}
+
+/// T-63: 建议发起门槛（纯判定；fork 由调用方在 scope 内做）。
+fn suggest_wanted(ed: view vt.Editor, busy: view BusyKeys, settings: view config.Settings, ctx: view VtContext, live: bool) -> bool {
+    let gate = Gate {
+        model_configured: !settings.prompt_suggestion_model.is_empty(),
+        turn_completed: busy.completed,
+        editor_empty: vt.Editor.text(ed).is_empty(),
+        interactive_tui: true,
+        task_running: live,
+    }
+    return should_generate(gate) && ctx.pending_images.len() == 0
+}
+
+/// T-63: 带建议的 raw 输入循环（vt_run_raw 主体）。channel/cancel/job
+/// 会话级常驻一个 scope；提交失败落警告回提示符（主循环无逃逸失败路径，
+/// 线性飞行得以在唯一出口收编）。
+fn raw_suggest_loop(mut ed: vt.Editor, mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, mut ctx: VtContext, mut chunk: std.bytes.Bytes, mut quitting: bool, mut complete_idx: u64, mut complete_origin: std.bytes.Bytes) -> u8
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, std.sys.Random, lua.LuaC, std.Unsafe, std.mem.Arena, std.os.Libc, std.tasks.Tasks, std.sys.ProcSys }
+{
+    // T-156: 决策统一走 input_step；本函数只剩兼容壳（chunk/quitting/轮换
+    // 参数由 driver 内部持有，旧签名保留给调用方）。
+    // Suggest 面无失败路径（suggest_drive 不 fail）；壳层兜底保旧签名无 fails。
+    return try { run_input_loop(.Suggest, mut ed, { _text => () }, 0, mut t, mut messages, budget, mut ctx)? } catch {
+        std.sys.IoError { .. } => 1,
+        std.Malformed { .. } => 1,
+    }
+}

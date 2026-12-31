@@ -1,0 +1,113 @@
+namespace cli
+
+// T-158 P4: vt /resume 列表/查找/切换（自 vt.blood 纯搬家，语义不变）。
+
+/// T-49: 待选命中：纯数字当 1 基序号（越界 → None），否则 id 精确匹配。
+/// 解析失败（非数字/溢出）按 id 处理；序号与 id 由此区分。
+/// T-147: ASCII 字节小写化后做子串匹配（非 ASCII 字节原样，中文按原样子串）。
+fn resume_find_hit(hay: str, needle_lower: str) -> bool {
+    let h = std.bytes.Bytes.new()
+    for b in std.bytes.of_str(hay).view_of() {
+        h.push_byte(img_ascii_lower(b))
+    }
+    return (h.to_str() ?? "").contains(needle_lower)
+}
+
+/// T-147: /resume --find <词> 余词（payload trim 后）：前缀命中 → .Some(词 trim)，否则 .None。
+fn resume_find_word(arg: str) -> Option<str> {
+    if !arg.starts_with("--find") { return .None }
+    let rest = arg[6u64..arg.len()].clone()
+    if !rest.is_empty() && rest.byte(0) != ' ' && rest.byte(0) != '\t' { return .None }
+    return .Some(rest.trim())
+}
+
+/// /resume 候选列表行 + 待选 id 列表（T-49 格式；T-142 标题优先）。
+fn resume_list_rows(cands: [SessionInfo], mut out: SlashOutcome, mut ctx: VtContext) {
+    let pick = Vec.new<str>()
+    for i in 0..cands.len() {
+        let e = cands[i]
+        // T-142: 已保存标题优先，无标题回落首问（与 session_rows 同规则）
+        let display = if e.title.is_empty() { e.preview } else { e.title }
+        out.line("  ${i + 1}  ${pad_right(e.id, 18u64)}  ${pad_right(mtime_text(e.mtime_ns), 20u64)}  ${display}")
+        pick.push(e.id.clone())
+    }
+    out.line("enter a number or id to resume (blank to cancel)")
+    ctx.resume_pick = .Some(pick)
+}
+
+fn pick_hit(arg: str, ids: [str]) -> Option<str> {
+    let k = try { std.num.parse_u64(arg)? } catch {
+        std.Malformed { .. } => 0u64,
+        std.Overflow { .. } => 0u64,
+    }
+    if k >= 1 && k <= ids.len() { return .Some(ids[k - 1].clone()) }
+    // 纯数字但越界：不当 id 再试（id 是 16 位 hex 时间戳，不会是短数字）
+    if k > 0 { return .None }
+    for id in ids {
+        if id == arg { return .Some(id.clone()) }
+    }
+    return .None
+}
+
+/// T-106: /resume 后重绘最近多少条可见历史消息。
+pub const RESUME_REDRAW_MAX: u64 = 20
+
+/// T-49: 进程内切换到会话 id（等价启动 --resume：crc 校验 replay、messages
+/// 重建、t.log seq 续号、t.turn 续号）。坏日志一行报错不切换；旧日志只读，
+/// 切换后 Log.from_frames 保证后续 append 的 seq 连续。
+fn resume_into(id: str, mut t: Turn, mut messages: Vec<gateway.ChatMessage>, mut ctx: VtContext, mut out: SlashOutcome)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio }
+    fails { std.sys.IoError }
+{
+    let dir = resume_dir(t.home, id)
+    let frames = try { session.replay("${dir}/log.jsonl")? } catch {
+        std.sys.IoError { .. } => {
+            out.line("cannot resume ${id}: log unreadable")
+            return
+        },
+        std.Malformed { .. } => {
+            out.line("cannot resume ${id}: corrupt log")
+            return
+        },
+        session.BadLine { line } => {
+            out.line("cannot resume ${id}: corrupt log line ${line}")
+            return
+        },
+    }
+    let hist = history_from(dir, frames.view_of())
+    let log = session.Log.from_frames(dir, frames.view_of())
+    let last_turn = 0u64
+    for f in frames.view_of() {
+        if f.turn > last_turn { last_turn = f.turn }
+    }
+    // messages 重建：保留现有 system content（没有则重新 system_prompt 由
+    // 调用方保证——messages[0] 恒为 system），再逐条 push 历史（images 已由
+    // history_from 按 dir 还原成绝对路径）。
+    let sys_content = if messages.len() > 0 && messages[0].role == "system" {
+        messages[0].content.clone()
+    } else { "" }
+    messages = messages_with_history(sys_content, hist.view_of())
+    t.id = id.clone()
+    t.dir = dir
+    t.log = log
+    t.turn = last_turn + 1
+    t.msg = ""
+    t.history = hist
+    // T-65: target session's persisted title (if any) replaces the old one
+    let stored_title = session.title_of(frames.view_of())
+    t.title = stored_title.clone()
+    // 会话级状态重置（status 报告器去重状态可留，不清）
+    t.reset_seq = 0
+    ctx.last_prompt_tokens = 0
+    ctx.last_reply = ""
+    ctx.pending_images.clear()
+    ctx.title = ""
+    if !stored_title.is_empty() { set_session_title(stored_title, mut ctx) }
+    ctx.resume_pick = .None
+    out.line("resumed ${id} (${messages.len()} messages)")
+    // T-106: 重绘目标会话最近 20 条可见消息（resumed 行之后：提示行 → 最近消息）。
+    let recent = vt.prefill_recent_lines(hist_of(t.history.view_of()).view_of(), ctx.theme, ctx.cols, RESUME_REDRAW_MAX)
+    for l in recent.view_of() {
+        out.lines.push(vt.Line { text: l.text.clone(), err: l.err, user: l.user, table: l.table, role: l.role })
+    }
+}
