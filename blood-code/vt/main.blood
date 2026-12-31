@@ -863,9 +863,16 @@ pub fn prefill_lines(history: [HistMsg], th: Theme) -> Vec<Line> {
     return prefill_lines_cols(history, th, 0)
 }
 
+/// T-167: 回合留白（对齐实时路径：user 提交前 T-57 空行、assistant 首行前 T-125
+/// 空行）——resume 预填/重绘每个可见消息块前补一行空行，不再把消息挤在一起。
+fn prefill_blank() -> Line {
+    return Line { text: "\n", err: false }
+}
+
 /// T-106: render only the last `max_msgs` visible history messages for /resume redraw.
 /// Visible messages follow prefill_lines_cols; user rail numbers keep their
 /// full-history indices; truncation prepends one dim hint line; max_msgs == 0 -> empty.
+/// T-167: each visible block is preceded by a blank line (same rhythm as live turns).
 pub fn prefill_recent_lines(history: [HistMsg], th: Theme, cols: u64, max_msgs: u64) -> Vec<Line> {
     let out = Vec.new<Line>()
     if max_msgs == 0u64 { return out }
@@ -889,19 +896,25 @@ pub fn prefill_recent_lines(history: [HistMsg], th: Theme, cols: u64, max_msgs: 
         if m.role == "user" {
             if is_summary_msg(m.content) {
                 if seen >= skipped {
+                    out.push(prefill_blank())
                     out.push(Line { text: "${th.dim}· [conversation summary] ${summary_text(m.content)}${th.reset}\n", err: false })
                 }
                 seen += 1u64
             } else if !m.content.is_empty() {
                 user_n += 1u64
                 if seen >= skipped {
+                    out.push(prefill_blank())
                     out.push(Line { text: user_line(m.content, user_n, th), err: false, user: user_n })
                 }
                 seen += 1u64
             }
         } else if m.role == "assistant" && !m.content.is_empty() {
             if seen >= skipped {
-                for l in assistant_lines_cols(m.content, th, cols).view_of() {
+                let block = assistant_lines_cols(m.content, th, cols)
+                if block.len() > 0 {
+                    out.push(prefill_blank())
+                }
+                for l in block.view_of() {
                     out.push(Line { text: l.text.clone(), err: l.err, table: l.table, role: l.role })
                 }
             }

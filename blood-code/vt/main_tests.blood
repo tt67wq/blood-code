@@ -175,11 +175,15 @@ test "vt: prefill_lines prints summary + user/assistant rows, skips tools" {
     assert joined.contains("前两轮要点")
     assert joined.contains("第三问")
     assert joined.contains("第三答")
-    assert rows.len() == 3
-    assert rows[0].text == "\u{1b}[38;5;245m· [conversation summary] 前两轮要点\u{1b}[0m\n"
+    // T-167: 每个可见消息块前一行空行（对齐实时留白）
+    assert rows.len() == 6
+    assert rows[0].text == "\n"
+    assert rows[1].text == "\u{1b}[38;5;245m· [conversation summary] 前两轮要点\u{1b}[0m\n"
+    assert rows[2].text == "\n"
     // T-64: user 行 = OSC133 A + rail + 反色 you #N + OSC133 B + 正文
-    assert rows[1].text == "\u{1b}]133;A\u{7}\u{1b}[38;5;255m▌\u{1b}[0m  \u{1b}[1;7;38;5;255m you #1 \u{1b}[0m\u{1b}]133;B\u{7}第三问\n"
-    assert rows[2].text == "\u{1b}[1;38;5;255mblood-code:\u{1b}[0m 第三答\n"
+    assert rows[3].text == "\u{1b}]133;A\u{7}\u{1b}[38;5;255m▌\u{1b}[0m  \u{1b}[1;7;38;5;255m you #1 \u{1b}[0m\u{1b}]133;B\u{7}第三问\n"
+    assert rows[4].text == "\n"
+    assert rows[5].text == "\u{1b}[1;38;5;255mblood-code:\u{1b}[0m 第三答\n"
     assert !joined.contains("工具结果不上屏")
     // 空 assistant（tool_calls 帧）不成行
     for r in rows.view_of() {
@@ -194,14 +198,16 @@ test "vt t45: prefill renders assistant markdown (heading/bold/inline code/fence
     ]
     let rows = prefill_lines(hist, Theme.dark())
     // T-56: 首行 = dim 前缀 + H1（粗+下划线+蓝）；围栏卡片化出 头/│/尾 三行
-    assert rows.len() == 6
-    assert rows[0].text == "\u{1b}[1;38;5;255mblood-code:\u{1b}[0m \u{1b}[1;4;38;5;255m标题\u{1b}[0m\n"
+    // T-167: 块前空行
+    assert rows.len() == 7
+    assert rows[0].text == "\n"
+    assert rows[1].text == "\u{1b}[1;38;5;255mblood-code:\u{1b}[0m \u{1b}[1;4;38;5;255m标题\u{1b}[0m\n"
     // 后续渲染行不再加前缀（择一：只首行加前缀，测试锁定）
-    assert rows[1].text == "\u{1b}[1m粗\u{1b}[0m 和 \u{1b}[38;5;255mcode\u{1b}[0m\n"
-    assert rows[2].text == "\u{1b}[38;5;245m╭─ json ${std.text.repeat("─", 16)}\u{1b}[0m\n"
-    assert rows[3].text == "\u{1b}[38;5;245m│\u{1b}[0m {\u{1b}[38;5;250m\"a\"\u{1b}[0m: \u{1b}[38;5;250m1\u{1b}[0m}\n"
-    assert rows[4].text == "\u{1b}[38;5;245m╰${std.text.repeat("─", 23)}\u{1b}[0m\n"
-    assert rows[5].text == "尾行\n"
+    assert rows[2].text == "\u{1b}[1m粗\u{1b}[0m 和 \u{1b}[38;5;255mcode\u{1b}[0m\n"
+    assert rows[3].text == "\u{1b}[38;5;245m╭─ json ${std.text.repeat("─", 16)}\u{1b}[0m\n"
+    assert rows[4].text == "\u{1b}[38;5;245m│\u{1b}[0m {\u{1b}[38;5;250m\"a\"\u{1b}[0m: \u{1b}[38;5;250m1\u{1b}[0m}\n"
+    assert rows[5].text == "\u{1b}[38;5;245m╰${std.text.repeat("─", 23)}\u{1b}[0m\n"
+    assert rows[6].text == "尾行\n"
     for r in rows.view_of() { assert !r.err }
 }
 
@@ -212,8 +218,9 @@ test "vt t45: user_line cyan bold prefix shared by realtime and prefill; style c
     assert th.s_md == "\u{1b}[1;38;5;255mblood-code:\u{1b}[0m "
     // prefill 与实时 user 行同一形式
     let rows = prefill_lines([HistMsg { role: "user", content: "hi" }], Theme.dark())
-    assert rows.len() == 1
-    assert rows[0].text == user_line("hi", 1, Theme.dark())
+    assert rows.len() == 2
+    assert rows[0].text == "\n"
+    assert rows[1].text == user_line("hi", 1, Theme.dark())
 }
 
 fn rows_to_texts(rows: [Line]) -> Vec<str> {
@@ -1566,16 +1573,16 @@ test "vt t64: prefill numbers user rows 1..k, skips summary and empty; assistant
         HistMsg { role: "user", content: "第二问" },
     ]
     let rows = prefill_lines(hist, Theme.dark())
-    // summary + 2 user + 1 assistant = 4 行
-    assert rows.len() == 4
-    assert rows[1].user == 1
-    assert rows[1].text.contains(" you #1 ")
-    assert rows[1].text.contains("]133;A")
-    assert rows[3].user == 2
-    assert rows[3].text.contains(" you #2 ")
+    // summary + 2 user + 1 assistant = 4 条消息，T-167 每条前一行空行 → 8 行
+    assert rows.len() == 8
+    assert rows[3].user == 1
+    assert rows[3].text.contains(" you #1 ")
+    assert rows[3].text.contains("]133;A")
+    assert rows[7].user == 2
+    assert rows[7].text.contains(" you #2 ")
     // assistant 行不带 user 标记
-    assert rows[2].user == 0
-    assert !rows[2].text.contains("▌")
+    assert rows[5].user == 0
+    assert !rows[5].text.contains("▌")
 }
 
 test "vt t64: count_user_msgs skips summary and empty content" {
@@ -1597,12 +1604,15 @@ test "vt t164: block summary (T-87 /compact) renders as dim summary line and tak
         HistMsg { role: "assistant", content: "新答复" },
     ]
     let rows = prefill_lines(hist, th)
-    assert rows.len() == 3
+    // T-167: 3 条消息 × (空行 + 内容) = 6 行
+    assert rows.len() == 6
+    assert rows[0].text == "\n"
     // 块摘要走 dim 摘要行：不是旧平铺 "[conversation summary]\n" 头也认，且不占 you #N
-    assert rows[0].user == 0
-    assert rows[0].text == "${th.dim}· [conversation summary] b4 seq 5..9\n## 要点\n- 甲${th.reset}\n"
-    assert rows[1].user == 1u64
-    assert rows[1].text == user_line("新问题", 1u64, th)
+    assert rows[1].user == 0
+    assert rows[1].text == "${th.dim}· [conversation summary] b4 seq 5..9\n## 要点\n- 甲${th.reset}\n"
+    assert rows[2].text == "\n"
+    assert rows[3].user == 1u64
+    assert rows[3].text == user_line("新问题", 1u64, th)
     assert count_user_msgs(hist) == 1
 }
 
@@ -1614,11 +1624,53 @@ test "vt t164: prefill_recent_lines counts block summary as visible but numbers 
     hist.push(HistMsg { role: "assistant", content: "答一" })
     hist.push(HistMsg { role: "user", content: "问二" })
     let rows = prefill_recent_lines(hist.view_of(), th, 80u64, 2u64)
-    assert rows.len() == 3
+    // hint + (空行 + 答一) + (空行 + 问二) = 5 行
+    assert rows.len() == 5
     assert rows[0].text == "${th.dim}… 2 earlier messages not shown (total 4)${th.reset}\n"
-    assert rows[1].user == 0
-    assert rows[2].user == 2u64
-    assert rows[2].text == user_line("问二", 2u64, th)
+    assert rows[1].text == "\n"
+    assert rows[2].user == 0
+    assert rows[3].text == "\n"
+    assert rows[4].user == 2u64
+    assert rows[4].text == user_line("问二", 2u64, th)
+}
+
+test "vt t167: prefill blank-line rhythm matches live turns across full/recent/startup" {
+    let th = Theme.dark()
+    let hist = [
+        HistMsg { role: "user", content: "问甲" },
+        HistMsg { role: "assistant", content: "答甲" },
+        HistMsg { role: "user", content: "问乙" },
+        HistMsg { role: "assistant", content: "答乙" },
+    ]
+    // 全量：4 条可见消息 × (空行 + 内容) = 8 行；偶数位空行、奇数位消息首行
+    let rows = prefill_lines(hist, th)
+    assert rows.len() == 8
+    let i: u64 = 0
+    while i < rows.len() {
+        if i % 2u64 == 0u64 {
+            assert rows[i].text == "\n"
+            assert rows[i].user == 0u64
+        }
+        i += 1u64
+    }
+    assert rows[1].text == user_line("问甲", 1u64, th)
+    assert rows[3].text.starts_with("${th.s_md}")
+    assert rows[5].text == user_line("问乙", 2u64, th)
+    assert rows[7].text.starts_with("${th.s_md}")
+    // 截断：hint 后同样每条消息前一行空行
+    let recent = prefill_recent_lines(hist, th, 80u64, 3u64)
+    assert recent.len() == 7
+    assert recent[0].text.contains("earlier messages")
+    assert recent[1].text == "\n"
+    assert recent[2].user == 0u64
+    assert recent[2].text.starts_with("${th.s_md}")
+    assert recent[3].text == "\n"
+    assert recent[4].text == user_line("问乙", 2u64, th)
+    // startup：banner 两行后，每条消息前一行空行
+    let startup = startup_lines("sid-t167", hist, th, 80)
+    assert startup.len() == 10
+    assert startup[2].text == "\n"
+    assert startup[3].text == user_line("问甲", 1u64, th)
 }
 
 // ---- T-69: Markdown 宽表经 wrap_margined 全链路仍不塌列、不越右缘 ----
@@ -1730,7 +1782,15 @@ test "vt t71: prefill copies preserve table flag for assistant history" {
     let hist = [HistMsg { role: "assistant", content: "| 项目 | 说明 |\n| --- | --- |\n| A | 值 |\n" }]
     let rows = prefill_lines_cols(hist, Theme.dark(), 40)
     assert rows.len() > 0
-    for r in rows.view_of() { assert r.table }
+    // T-167: 块前空行不是表格行，其余拷贝保持 table 标记
+    let content_rows: u64 = 0
+    for r in rows.view_of() {
+        if r.text != "\n" {
+            assert r.table
+            content_rows += 1u64
+        }
+    }
+    assert content_rows > 0
 }
 
 // ---- T-73: settings/env 主题名识别（先红）----
@@ -1874,14 +1934,17 @@ test "vt t79: startup_lines emits banner then prefill with passed theme" {
         HistMsg { role: "assistant", content: "答 `code` 完" },
     ]
     let lines = startup_lines("sid-resume", hist, l, 80)
-    assert lines.len() == 4
+    // T-167: banner 两行 + 每条消息（空行 + 内容）
+    assert lines.len() == 6
     assert lines[0].text.starts_with("${l.dim}")
     assert lines[1].text.contains("Enter 发送")
-    assert lines[2].user == 1
-    assert lines[2].text == user_line("问", 1, l)
-    assert lines[3].text.contains(l.s_md)
-    assert lines[3].text.contains("${l.code}code${l.reset}")
-    assert !lines[3].text.contains("${d.code}code")
+    assert lines[2].text == "\n"
+    assert lines[3].user == 1
+    assert lines[3].text == user_line("问", 1, l)
+    assert lines[4].text == "\n"
+    assert lines[5].text.contains(l.s_md)
+    assert lines[5].text.contains("${l.code}code${l.reset}")
+    assert !lines[5].text.contains("${d.code}code")
 }
 
 test "vt t79: 997;2n probe reply resolves light prefill (not just prompt)" {
@@ -1891,10 +1954,11 @@ test "vt t79: 997;2n probe reply resolves light prefill (not just prompt)" {
     let th = if decided is .Some(true) { Theme.light() } else { Theme.dark() }
     let hist = [HistMsg { role: "assistant", content: "用 `code` 跑\n" }]
     let lines = startup_lines("sid-light", hist, th, 80)
-    assert lines.len() == 3
+    assert lines.len() == 4
     assert lines[0].text.starts_with("${Theme.light().dim}")
-    assert lines[2].text.contains("${Theme.light().code}code${Theme.light().reset}")
-    assert !lines[2].text.contains("${Theme.dark().code}code")
+    assert lines[2].text == "\n"
+    assert lines[3].text.contains("${Theme.light().code}code${Theme.light().reset}")
+    assert !lines[3].text.contains("${Theme.dark().code}code")
 }
 // ---- T-113: 工具卡片头宽度饱和减法（长工具名不触发 u64 下溢）----
 
@@ -2102,21 +2166,25 @@ test "vt t125: assistant rendering lines carry Assistant role through prefill/st
     let th = Theme.dark()
     let hist = [HistMsg { role: "assistant", content: "首行\n次行" }]
     let rows = prefill_lines(hist, th)
-    assert rows.len() == 2
-    assert rows[0].role == .Assistant
+    // T-167: 块前空行（Plain）+ 两条 Assistant 行
+    assert rows.len() == 3
+    assert rows[0].role == .Plain
     assert rows[1].role == .Assistant
-    assert rows[0].text.starts_with("\u{1b}[1;38;5;255mblood-code:\u{1b}[0m ")
+    assert rows[2].role == .Assistant
+    assert rows[1].text.starts_with("\u{1b}[1;38;5;255mblood-code:\u{1b}[0m ")
     let recent = prefill_recent_lines(hist, th, 80, std.u64.MAX)
-    for r in recent.view_of() { assert r.role == .Assistant }
+    assert recent.len() == 3
+    assert recent[1].role == .Assistant && recent[2].role == .Assistant
     let startup = startup_lines("sid", hist, th, 80)
     assert startup[0].role == .Plain
     assert startup[1].role == .Plain
-    assert startup[2].role == .Assistant
+    assert startup[2].role == .Plain
     assert startup[3].role == .Assistant
-    // 渲染零行兜底也是 Assistant
+    assert startup[4].role == .Assistant
+    // 渲染零行兜底也是 Assistant（最后一行）
     let empty = prefill_lines([HistMsg { role: "assistant", content: "```" }], th)
-    assert empty.len() >= 1
-    assert empty[0].role == .Assistant
+    assert empty.len() >= 2
+    assert empty[empty.len() - 1].role == .Assistant
     // 事件帧（Delta/Warning）保持 Plain
     let d = event_lines(Ev.Delta { text: "x" }, th)
     assert d[0].role == .Plain

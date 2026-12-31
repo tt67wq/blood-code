@@ -4911,9 +4911,11 @@ test "vt t106 resume: /resume redraws recent conversation after resumed line" {
                 let out = dispatch_slash(slash_req("/resume 1"), mut t, mut messages, 128_000, mut ctx)?
                 assert out.lines.len() >= 3u64
                 assert out.lines[0].text.contains("resumed t106-old")
-                assert out.lines[1].user == 1u64
-                assert out.lines[1].text.contains("旧问题甲")
-                assert out.lines[1].text.contains("you #1")
+                // T-167: 消息块前空行，user 行顺延一行
+                assert out.lines[1].text == "\n"
+                assert out.lines[2].user == 1u64
+                assert out.lines[2].text.contains("旧问题甲")
+                assert out.lines[2].text.contains("you #1")
                 let seen_user = false
                 let seen_reply = false
                 for l in out.lines.view_of() {
@@ -5020,10 +5022,12 @@ test "vt t106 prefill_recent_lines: equivalent when short, hint + numbering when
         k += 1u64
     }
     let cut = vt.prefill_recent_lines(hist.view_of(), th, 80u64, 4u64)
-    assert cut.len() >= 2u64
+    // T-167: hint + 4 条可见消息各带一行空行 → 9 行
+    assert cut.len() == 9u64
     assert cut[0].text == "${th.dim}… 6 earlier messages not shown (total 10)${th.reset}\n"
-    assert cut[1].user == 4u64
-    assert cut[1].text == vt.user_line("问题4", 4u64, th)
+    assert cut[1].text == "\n"
+    assert cut[2].user == 4u64
+    assert cut[2].text == vt.user_line("问题4", 4u64, th)
     let txt = ""
     for l in cut.view_of() {
         txt.push(l.text)
@@ -5037,10 +5041,11 @@ test "vt t106 prefill_recent_lines: equivalent when short, hint + numbering when
     hist2.push(vt.HistMsg { role: "user", content: "新问题" })
     hist2.push(vt.HistMsg { role: "assistant", content: "新答复" })
     let r2 = vt.prefill_recent_lines(hist2.view_of(), th, 80u64, 2u64)
-    assert r2.len() >= 2u64
+    assert r2.len() == 5u64
     assert r2[0].text == "${th.dim}… 1 earlier messages not shown (total 3)${th.reset}\n"
-    assert r2[1].user == 1u64
-    assert r2[1].text.contains("新问题")
+    assert r2[1].text == "\n"
+    assert r2[2].user == 1u64
+    assert r2[2].text.contains("新问题")
 }
 
 // ---- T-124 (#29): 附件 data URL 按文件头声明 MIME（存储名统一 .png 不影响）----
