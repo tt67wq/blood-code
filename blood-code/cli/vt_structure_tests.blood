@@ -1,0 +1,35 @@
+namespace cli
+
+// ---- T-158 P4 结构守卫（永久保留）----
+// vt.blood 拆 5 个同包模块后必须保持：核心文件 ≤400 行、5 个模块存在且非空。
+// 读盘用真实 Fs（测试进程 cwd = workspace 根 blood-code/）；两种相对路径
+// 都试（workspace 根 / cli 包目录），任一命中即可，防 runner cwd 口径差异。
+
+fn vt_structure_read(rel: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    return try { std.sys.Fs.read_text("cli/${rel}")? } catch {
+        std.sys.IoError { .. } => std.sys.Fs.read_text("blood-code/cli/${rel}")?,
+        _ => ?,
+    }
+}
+
+test "vt t158 structure: vt.blood stays at most 400 lines" {
+    provide { std.sys.Host } {
+    let src = vt_structure_read("vt.blood")?
+    let n: u64 = 0
+    for i in 0..src.len() {
+        if src.byte(i) == 10 { n += 1 }
+    }
+    assert n <= 400
+    }
+}
+
+test "vt t158 structure: five vt modules exist and are non-empty" {
+    provide { std.sys.Host } {
+    let names: [str; 5] = ["vt_session.blood", "vt_slash.blood", "vt_render.blood", "vt_editor_x.blood", "vt_resume.blood"]
+    for name in names {
+        let src = vt_structure_read(name)?
+        assert src.len() > 0
+    }
+    }
+}
+
