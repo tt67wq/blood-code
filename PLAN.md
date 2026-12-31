@@ -51,14 +51,11 @@ blood-code/            # 仓库根：PLAN.md fixtures/ Makefile bin/(gitignore)
 
 ## 7. 里程碑台账
 
-M0–M5 + T-16..T-160 完成；当前 886 测试绿，blood 0.0.26。逐条留档（sha + 测试数）见 `PLAN-archive.md`。
+M0–M5 + T-16..T-162 完成；当前 899 测试绿，blood 0.0.26。逐条留档（sha + 测试数）见 `PLAN-archive.md`。
 
 ### 未完成
 
-- [ ] T-161 PR 清理 A：/resume 与 CLI 参数（#3 #18 #26 #27 #32 #33 #35）（fx1；M/低）
-- [ ] T-162 PR 清理 B：粘贴 CR + config 读错误 + skills 未闭合 frontmatter（#9 #25 #10）（fx2；S/低）
-
-（新项来源：issues/ 与 PR 巡检；派发走 `.agents/tasks/T-<n>/` 契约 + manifest。）
+（当前无。新项来源：issues/ 与 PR 巡检；派发走 `.agents/tasks/T-<n>/` 契约 + manifest。）
 
 ### vt.blood 结构优化（T-153..T-159，已完成，详版见 PLAN-archive.md）
 
@@ -99,6 +96,7 @@ M0–M5 + T-16..T-160 完成；当前 886 测试绿，blood 0.0.26。逐条留�
 
 - 2026-12-30 收官：main push 到 `a3b5685`（883 测试绿）；T-153..T-159（vt.blood 结构优化 P0–P5）全部合并；PLAN 瘦身（留档拆到 `PLAN-archive.md`）。
 - 2026-12-30：main 曾 push 到 `6ec9abc`（843 测试绿）；本轮关闭 26 个「已在 main 实现」的 PR：#2 #4 #5 #6 #8 #11 #12 #15 #16 #17 #19 #22 #23 #24 #28 #29 #30 #36 #38 #41 #44 #47 #48 #49 #50 #51（逐单评论带 T/commit 依据，台账见 triage.md 末节）。余 open 18 单：#1 #3 #9 #10 #18 #21 #25 #26 #27 #31 #32 #33 #34 #35 #37 #40 #45 #46（候选/低价值，未实现）。
+- 2026-12-31 收官：18 单全清——10 个 fix 由 T-161（`ef1024f`）/ T-162（`867550d`）落地并逐单评论关闭（#3 #9 #10 #18 #25 #26 #27 #32 #33 #35）；8 个测试/文档/重构低价值关闭（#1 #21 #31 #34 #37 #40 #45 #46）。当前 open PR = 0。
 - 已闭（已被 main 取代）：#54（重复 B/T-81）、#52（重复 theme）、#20（重复窄表格）；#54 的 hardlink 防 TOCTOU / compactor 工具 ID 校验留作可选加固。
 - 2026-12-29 巡检（T-89，表 `.agents/tasks/T-89/triage.md`）：关闭已在 main 的 8 个；高/中价值 23 + 存疑 2 录入「未完成」；低价值 9 个不入 PLAN。
 
@@ -108,7 +106,8 @@ M0–M5 + T-16..T-160 完成；当前 886 测试绿，blood 0.0.26。逐条留�
 
 ### 已完成（留档）
 
-逐条明细（T-16..T-160 的 sha、测试数、要点）见 `PLAN-archive.md`；近期：
+逐条明细（T-16..T-162 的 sha、测试数、要点）见 `PLAN-archive.md`；近期：
+- T-161 `ef1024f`（899）/ T-162 `867550d`（890）：PR 清理——10 个 open PR 的 fix 在现 main 重新落地（/resume 7 项：64KiB UTF-8 截断、精确 id 越 20 条、cwd 先筛后读 preview、切会话编号/标题、空回车取消待选、argv 多余参数；vt/config/skills 3 项：粘贴 CR、settings 读错区分、未闭合 frontmatter）。
 - T-160 `4d896cd`（886）：vt/main.blood 几何纯搬家（wrap→`vt/wrap.blood`、block_geom→`vt/block_geom.blood`；main 1898→1230 行）。
 - T-153..T-159 `1e39618..03d08b8`（843→883）：vt.blood 结构优化 P0–P5（见 §7）。
 - T-150 `e1ba91d` / T-151 `93e316e` / T-152 `041d2e9`（838→843）：Ctrl+G 外部编辑器 + 两处 flaky 根治（`test_port(tag)` / `vt_test_port(tag)`）。

@@ -84,3 +84,9 @@ tape 回放：`BLOOD_CODE_RECORD=<path>` 录二进制 tape（头 magic + 帧 `(d
 验收（每任务）：`blood check`；`BLOOD_NO_VERDICT_CACHE=1 blood test` ≥843 全绿；`blood lint` 实际警告 ≤76；`make build`；原 3 个 tui golden 逐字节不变。T-153/T-154 可并行；T-155→T-159 都动 vt.blood 必须串行。
 
 不做：vt/main.blood 的几何（wrap/LineState/block_render）、markdown、theme。
+
+## T-161 / T-162（2026-12-31）PR 清理：18 个 open PR 全清
+
+- T-162 `867550d`（red `3146965` / green `c55e8be`，890 测试）：`vt/main.blood` `Editor.feed_bytes` `.Paste` 显式 `\r\n`/`\r`→`\n`（#9）；`config/main.blood` `load()` 区分 `NotFound`→MissingSettings、`>1MiB`→`exceeds the 1 MiB limit`、其余→`cannot read ${path}: <msg>`（#25）；`cli/skills.blood` `parse_skill_frontmatter` 未闭合 `---` → 空元数据按目录名兜底（#10）。
+- T-161 `ef1024f`（red `1ed7b9b` / green `7532f65`，899 测试）：`cli/resume.blood` `first_line_workspace` 先按字节找 `\n` 再 `from_utf8_slice`（#3）；`parse_mode` 拒绝多余位置参数三条文案（#27）；`sessions_in_workspace` 先筛 cwd 再读 preview/title（#35）；`cli/vt_resume.blood` `direct_resume_id` 精确 id 不受 20 条展示上限、16 位数字 id 优先按 id（#32）；`resume_into` 重算 `ctx.user_count`、目标无标题/`/new` 清终端标题（#18 #33）；`cli/vt_session.blood` `blank_cancels_pick` 空回车取消 `/resume` 待选（#26）。red 段 890/899（9 红）实证。
+- 关闭的低价值 8 单：#1 测试夹具路径（仅仓外 cwd 受益）、#21 仅补回溯测试、#31 仅测试、#34 估算显示差、#37 纯文档、#40 纯重构、#45 GitHub Pages 首页、#46 假网关测试竞态重构。
