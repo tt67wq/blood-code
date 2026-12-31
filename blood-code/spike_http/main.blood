@@ -53,7 +53,7 @@ fn gateway_probe() -> ()
 }
 
 pub fn main() -> u8 fails { http.ClientError, std.sys.IoError } {
-    provide { std.sys.Host, http.DnsLookup, http.tls.Live } {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, tls.Unaudited } {
         tls_probe()?
         gateway_probe()?
         0

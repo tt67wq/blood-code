@@ -106,7 +106,7 @@ test "coverage: repeated tool groups stay whole on either side of the cut" {
 }
 
 test "coverage: reset is local until a successful checkpoint and survives the next compaction" {
-    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, http.LiteralLookup, std.tasks.PoolTasks } {
+    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, tls.Unaudited, http.LiteralLookup, std.tasks.PoolTasks } {
         let t = slash_turn_for(resume_dir("/home", "old"), "old", "fake-model")?
         t.log.append_user(1, "old first")?
         t.log.append_assistant(1, "OK")?
@@ -145,7 +145,7 @@ test "coverage: reset is local until a successful checkpoint and survives the ne
 }
 
 test "vt reset compact: identical user text in an uncompacted log belongs to the active session" {
-    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, http.LiteralLookup, std.tasks.PoolTasks } {
+    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, tls.Unaudited, http.LiteralLookup, std.tasks.PoolTasks } {
         std.sim.EnvCtrl.set("PWD", "/ws")
         let t = slash_turn_for(resume_dir("/home", "old"), "old", "fake-model")?
         t.log.append_user(1, "repeat")?

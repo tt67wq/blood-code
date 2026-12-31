@@ -1,7 +1,7 @@
 # fx → Blood 功能迁移：规划与施工文档
 
 源规格：/Users/admin/Project/Zig/fx（Zig 版，commit 9c8d489bab，版本 0.0.17）。
-目标仓库：本仓库 blood-code（github.com/tt67wq/blood-code）。工具链：blood 0.0.26。
+目标仓库：本仓库 blood-code（github.com/tt67wq/blood-code）。工具链：blood 0.0.28。
 
 ## 1. 定性：功能迁移，不是源码翻译
 
@@ -25,7 +25,7 @@ CLI → agent 循环（`cli/engine.blood`，TurnEvent）→ gateway（http+SSE�
 
 ## 4. 风险与红线
 
-- **Blood pre-alpha**：1.0 前不保兼容；`workspace.blood` 锁 toolchain（0.0.26），升级单独排期。
+- **Blood pre-alpha**：1.0 前不保兼容；`workspace.blood` 锁 toolchain（0.0.28），升级单独排期。
 - **并发**：Blood 无隐藏引用计数，Channel/Shared 显式线性，不照抄 Zig 线程结构。
 - **行为遗漏**：夹具没覆盖的边角会丢，自用中缺啥补啥；**会话数据**：写路径先过回放测试。
 - **HashDoS**：模型/网络来的键用 `std.SecureMap`；**无权限门**：模型可直跑任意命令，个人机自担。
@@ -51,7 +51,7 @@ blood-code/            # 仓库根：PLAN.md fixtures/ Makefile bin/(gitignore)
 
 ## 7. 里程碑台账
 
-M0–M5 + T-16..T-165 完成；当前 913 测试绿，blood 0.0.26。逐条留档（sha + 测试数）见 `PLAN-archive.md`。
+M0–M5 + T-16..T-165 完成；当前 913 测试绿，blood 0.0.28。逐条留档（sha + 测试数）见 `PLAN-archive.md`。
 
 ### 未完成
 
@@ -107,6 +107,7 @@ M0–M5 + T-16..T-165 完成；当前 913 测试绿，blood 0.0.26。逐条留�
 ### 已完成（留档）
 
 逐条明细（T-16..T-165 的 sha、测试数、要点）见 `PLAN-archive.md`；近期：
+- T-166 `PENDING`（913）：工具链 blood 0.0.26 → 0.0.28（跨 0.0.27/0.0.28 破坏性变更）——根 `Grant` 补 `source: .Blood`；`http.tls.Live` 改为显式 `tls.Tls` 层：main 提供 `tls.awslc.Sys`+`tls.awslc.Live`（`cli` 加 `tls.awslc` FFI dep），测试统一 `tls.Unaudited`（224 个 provide 位）；`http.tls` 包加直依赖 `tls`（caps `.Fs`），删掉旧的 `via: ["http","tls"]` 根 Grant；`package.lock` 全量迁到 0.0.28 提交；`terminal` 裸 LF 解码改 Ctrl-J（既有 `is_ctrl_j` 已兼容）。
 - T-165 `b314e38`+`1719b0b`（913）：键入后 Tab 补全用陈旧 origin 覆盖新键入（`/skills con<Tab>` → `/skills `）——T-156 统一 driver 后普通字符键入是 `.Continue`、不入 `ed.edits`，轮换只在编辑事件上重置；driver 改按字节批次收口（`rotation_after_bytes`），新增 tui_lab `skills-tab` 场景。
 - T-164 `56e523d`+`a8c1532`（912）：resume 预填/重绘把 `/compact` 块摘要（`[conversation summary] bN seq A..B…`）当普通 user 消息渲染成 `you #N` 并占编号；摘要判据改为前缀 `[conversation summary]`（旧平铺头与块消息头同判）→ dim 摘要行、不占编号。
 - T-163 `fe76f55`+`（补）`（909）：修增量重绘光标落点（`vt/frame.blood` 行宽即绝对列不再叠 GUTTER+2；行宽改 `vis_width` —— dark/light 提示符带 SGR，`str_width` 把转义当可见宽导致光标左偏）；`scripts/tui_golden.py` 首帧等首输出再起静止窗（修慢启动时键入被行规程回显的假红）。

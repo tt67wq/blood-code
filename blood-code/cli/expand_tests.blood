@@ -15,7 +15,7 @@ fn t87_fixture(dir: str, id: str) -> Turn needs { std.sys.Fs, std.sys.Clock } fa
 }
 
 test "t87 expand: block id injects covered originals, logs and replies" {
-    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, http.LiteralLookup, std.tasks.PoolTasks } {
+    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, tls.Unaudited, http.LiteralLookup, std.tasks.PoolTasks } {
         let t = t87_fixture("/s", "exp1")?
         let messages = slash_messages()
         let ctx = VtContext {}
@@ -34,7 +34,7 @@ test "t87 expand: block id injects covered originals, logs and replies" {
 }
 
 test "t87 expand: accepts b/B/#/bare block id spellings" {
-    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, http.LiteralLookup, std.tasks.PoolTasks } {
+    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, tls.Unaudited, http.LiteralLookup, std.tasks.PoolTasks } {
         let args = ["b1", "B1", "#1", "1"]
         for i in 0..args.len() {
             let dir = "/s/alias${i}"
@@ -51,7 +51,7 @@ test "t87 expand: accepts b/B/#/bare block id spellings" {
 }
 
 test "t87 expand: unknown block id reports error without injecting or logging" {
-    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, http.LiteralLookup, std.tasks.PoolTasks } {
+    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, tls.Unaudited, http.LiteralLookup, std.tasks.PoolTasks } {
         let t = t87_fixture("/s", "exp2")?
         let messages = slash_messages()
         let ctx = VtContext {}
@@ -64,7 +64,7 @@ test "t87 expand: unknown block id reports error without injecting or logging" {
 }
 
 test "t87 expand: keyword keeps covered matches only, last four in seq order" {
-    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, http.LiteralLookup, std.tasks.PoolTasks } {
+    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, tls.Unaudited, http.LiteralLookup, std.tasks.PoolTasks } {
         let t = slash_turn_for("/s", "exp3", "fake")?
         t.log.append_user(1u64, "pin kb")?
         t.log.append_assistant(1u64, "kb 1")?
@@ -88,7 +88,7 @@ test "t87 expand: keyword keeps covered matches only, last four in seq order" {
 }
 
 test "t87 expand: keyword miss and block with no original frames report errors" {
-    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, http.LiteralLookup, std.tasks.PoolTasks } {
+    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, tls.Unaudited, http.LiteralLookup, std.tasks.PoolTasks } {
         let t = t87_fixture("/s/miss", "exp4")?
         let messages = slash_messages()
         let ctx = VtContext {}
@@ -108,7 +108,7 @@ test "t87 expand: keyword miss and block with no original frames report errors" 
 }
 
 test "t87 expand: tool_calls and tool_result labels keep raw body and newlines" {
-    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, http.LiteralLookup, std.tasks.PoolTasks } {
+    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, tls.Unaudited, http.LiteralLookup, std.tasks.PoolTasks } {
         let t = slash_turn_for("/s/labels", "exp6", "fake")?
         t.log.append_user(1u64, "pin")?
         let calls = "[{\"id\":\"call_abc\"}]"
@@ -128,7 +128,7 @@ test "t87 expand: tool_calls and tool_result labels keep raw body and newlines" 
 }
 
 test "t87 expand: long content truncates at a UTF-8 boundary with marker" {
-    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, http.LiteralLookup, std.tasks.PoolTasks } {
+    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, tls.Unaudited, http.LiteralLookup, std.tasks.PoolTasks } {
         let t = slash_turn_for("/s/long", "exp7", "fake")?
         t.log.append_user(1u64, "pin")?
         let long = std.text.repeat("中", 2500u64)
@@ -151,7 +151,7 @@ test "t87 expand: long content truncates at a UTF-8 boundary with marker" {
 }
 
 test "t87 expand: per-session limit blocks the fourth expansion" {
-    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, http.LiteralLookup, std.tasks.PoolTasks } {
+    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, tls.Unaudited, http.LiteralLookup, std.tasks.PoolTasks } {
         let t = t87_fixture("/s/limit", "exp8")?
         let messages = slash_messages()
         let ctx = VtContext {}
@@ -175,7 +175,7 @@ test "t87 expand: per-session limit blocks the fourth expansion" {
 }
 
 test "t87 expand: empty arg, no checkpoint and bad log line report errors without mutation" {
-    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, http.LiteralLookup, std.tasks.PoolTasks } {
+    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, tls.Unaudited, http.LiteralLookup, std.tasks.PoolTasks } {
         let t = slash_turn_for("/s/empty", "exp9", "fake")?
         let messages = slash_messages()
         let ctx = VtContext {}
