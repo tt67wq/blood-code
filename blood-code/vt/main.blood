@@ -822,11 +822,26 @@ pub fn probe_light_from_replies(scheme: Option<bool>, osc11_rgb: Option<str>) ->
     return .None
 }
 
+/// T-164: 摘要消息判据。旧平铺摘要头是 "[conversation summary]\n…"，T-87 的
+/// /compact 块消息头是 "[conversation summary] bN seq A..B\n…"——两者同判，
+/// 摘要不占 you #N 编号、按 dim 摘要行上屏（不再当普通 user 消息渲染）。
+fn is_summary_msg(content: str) -> bool {
+    return content.starts_with("[conversation summary]")
+}
+
+/// T-164: 摘要正文（去掉 "[conversation summary]" 头与其后的换行/空格）。
+fn summary_text(content: str) -> str {
+    if content.starts_with("[conversation summary]\n") || content.starts_with("[conversation summary] ") {
+        return content[23..content.len()].clone()
+    }
+    return content.clone()
+}
+
 /// T-64: resume 历史可见 user 数（跳过 [conversation summary] 与空内容）。
 pub fn count_user_msgs(history: [HistMsg]) -> u64 {
     let count: u64 = 0
     for m in history {
-        if m.role == "user" && !m.content.is_empty() && !m.content.starts_with("[conversation summary]\n") {
+        if m.role == "user" && !m.content.is_empty() && !is_summary_msg(m.content) {
             count += 1
         }
     }
@@ -857,7 +872,7 @@ pub fn prefill_recent_lines(history: [HistMsg], th: Theme, cols: u64, max_msgs: 
     let total: u64 = 0
     for m in history {
         if m.role == "user" {
-            if m.content.starts_with("[conversation summary]\n") || !m.content.is_empty() {
+            if !m.content.is_empty() {
                 total += 1u64
             }
         } else if m.role == "assistant" && !m.content.is_empty() {
@@ -872,10 +887,9 @@ pub fn prefill_recent_lines(history: [HistMsg], th: Theme, cols: u64, max_msgs: 
     let user_n: u64 = 0
     for m in history {
         if m.role == "user" {
-            if m.content.starts_with("[conversation summary]\n") {
+            if is_summary_msg(m.content) {
                 if seen >= skipped {
-                    let summary = m.content[23..m.content.len()]
-                    out.push(Line { text: "${th.dim}· [conversation summary] ${summary}${th.reset}\n", err: false })
+                    out.push(Line { text: "${th.dim}· [conversation summary] ${summary_text(m.content)}${th.reset}\n", err: false })
                 }
                 seen += 1u64
             } else if !m.content.is_empty() {
