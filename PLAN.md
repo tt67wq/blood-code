@@ -91,6 +91,7 @@ M0–M5 + T-16..T-165 完成；当前 913 测试绿，blood 0.0.28。逐条留�
 - **Blood 闭包传参坑（T-22）**：多行块闭包 `{ x => { ... } }` 后不能再跟实参；捕获闭包不能 let 绑定；cancel 参数放闭包形参之前
 - 测量教训：宽字符行比对以 raw 字节为权威；termios 恢复以子进程内 stty 为权威；流式判定用内容 hash 采样 + 长任务 ≥1.5s 窗
 - **blood 0.0.28（T-166）**：根 `Grant` 必须带 `source:`；`http.tls.Live` 只是适配层，必须显式提供 `tls.Tls`——main 用 `tls.awslc.Sys`+`tls.awslc.Live`（`cli` 配 `tls.awslc` allow_ffi dep，cap `.Fs/.Random`），单测统一 `tls.Unaudited`（纯 Blood、零 host 能力）；`http.tls`/`tls` 直接依赖后要删旧的 `via:["http","tls"]` 根 Grant；`terminal` 裸 LF 由 KEY_ENTER 改解成 Ctrl-J（`vt/main.blood` 的 `legacy_lf` 改写已永不触发，留着无害）。
+- **离线 CI（T-166）**：`cli` 依赖 `tls.awslc` 原生包（[anoma.ly](https://anoma.ly) 按 target 下载）→ 离线构建/测试须先联网 `blood pkg fetch`（缓存 git 检出 + native 包）；否则报 `prebuilt native archive … is not cached … cannot download while offline`（空缓存还会先报 `missing or invalid package provenance receipt`）。实测：fetch 后离线 `build`/`test` 均通过；`tls.awslc` 真实 HTTPS 实测 example.com → 200/1.2KB。
 - codemode 预算头是 Lua `-- @options:`；macOS 无 timeout（python subprocess 包超时）；`rex window ls --json` 字段是 `label`；skill 发现只认 4 根（.claude/.agents skills）
 
 ### PR 台账（tt67wq/blood-code，2026-12-30）

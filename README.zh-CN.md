@@ -33,6 +33,8 @@ make check    # blood check 类型/能力检查
 make lint     # blood lint
 ```
 
+> TLS 后端 `tls.awslc` 链接的是预编译原生包，首次构建会联网下载。离线构建/测试前先在联网环境跑一次 `blood pkg fetch`（同时缓存包检出与原生包），之后用暖缓存 `BLOOD_OFFLINE=1 make build` 即可。
+
 不装二进制也可直接跑：`make tui`（VT 交互）、`make run MSG="一句话"`（单轮）、`make resume ID=<id> MSG="一句话"`、`make list`。
 
 ## 配置

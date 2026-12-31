@@ -33,6 +33,8 @@ make check    # blood check (types/capabilities)
 make lint     # blood lint
 ```
 
+> The TLS backend (`tls.awslc`) links a prebuilt native archive that is downloaded on the first build. For an offline build or test run, run `blood pkg fetch` once while online (it caches both the package checkouts and the native archives); after that `BLOOD_OFFLINE=1 make build` works from the warm cache.
+
 You can also run without building the binary: `make tui` (VT interactive), `make run MSG="hello"` (single turn), `make resume ID=<id> MSG="hello"`, `make list`.
 
 ## Configuration
