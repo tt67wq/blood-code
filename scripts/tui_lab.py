@@ -406,6 +406,11 @@ class Runner:
         with open(os.path.join(self.home, ".blood-code", "settings.json"),
                   "w", encoding="utf-8") as f:
             f.write(SETTINGS_JSON)
+        # T-165: one lab skill so /skills <Tab> completes a concrete name.
+        skill_dir = os.path.join(self.home, ".claude", "skills", "conductor")
+        os.makedirs(skill_dir, exist_ok=True)
+        with open(os.path.join(skill_dir, "SKILL.md"), "w", encoding="utf-8") as f:
+            f.write("---\nname: conductor\ndescription: lab skill\n---\n")
         env = {
             "HOME": self.home,
             "PWD": self.work,
@@ -637,6 +642,22 @@ SCENARIOS = [
         ("idle", 1000),
         ("assert_quiet",),
         ("screen_contains", "/help"),
+    ]),
+    # T-165: a keystroke after a Tab completion must end that Tab rotation.
+    # Older driver only reset the rotation on an edit event; plain characters
+    # are .Continue (never queued), so the stale origin clobbered the typed
+    # text: "/skills" Tab -> "/skills ", type "con", Tab -> "/skills " again.
+    Scenario("skills-tab", [
+        ("wait_stable",),
+        ("keys", b"/sk\t"),
+        ("wait_stable",),
+        ("screen_contains", "/skills"),
+        ("keys", b"con"),
+        ("wait_stable",),
+        ("screen_contains", "/skills con"),
+        ("keys", b"\t"),
+        ("wait_stable",),
+        ("screen_contains", "/skills conductor"),
     ]),
 ]
 
