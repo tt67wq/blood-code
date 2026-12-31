@@ -1,0 +1,147 @@
+namespace cli
+
+// ---- T-157: dispatch_slash 表驱动拆分（红阶段先行）----
+// 直接调 handler（slash_clear/slash_quit/slash_rename/slash_image/slash_compact）
+// 断言 SlashOutcome 行/标志 + VtOut.capture 注入；red 时 handler 符号不存在。
+// 既有 864 条不动，这里只补 dispatch 层的直接覆盖。
+
+fn t157_turn(dir: str, id: str, port: u16) -> Turn needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(dir)?
+    let log = session.Log.create(dir, id, "/ws")?
+    return Turn { msg: "", settings: settings_for(port), home: "/home", id: id.clone(), dir: dir.clone(), log: log }
+}
+
+fn t157_req(line: str) -> Slash {
+    match parse_slash(line) {
+        .Some(s) => return s,
+        .None => return Slash { name: "__none__", payload: "" },
+    }
+}
+
+fn t157_text(out: view SlashOutcome) -> str {
+    let text = ""
+    for l in out.lines.view_of() { text.push(l.text) }
+    return text
+}
+
+test "vt t157 slash: /clear handler sets clear flag only, no lines no quit" {
+    let td = std.r#test.TempDir.with_prefix("t157c")?
+    defer td.close()?
+    let dir = td.join("c1")?
+    let t = t157_turn(dir, "c1", 0)?
+    let messages = slash_messages()
+    let ctx = VtContext { out: vt_out_capture() }
+    let out = slash_clear()
+    assert out.clear
+    assert !out.quit
+    assert out.lines.len() == 0
+    // 对照：dispatch 走同分支结果一致
+    let via = dispatch_slash(t157_req("/clear"), mut t, mut messages, 128_000, mut ctx)?
+    assert via.clear && !via.quit && via.lines.len() == 0
+}
+
+test "vt t157 slash: /quit handler sets clear and quit flags" {
+    let td = std.r#test.TempDir.with_prefix("t157q")?
+    defer td.close()?
+    let dir = td.join("q1")?
+    let t = t157_turn(dir, "q1", 0)?
+    let messages = slash_messages()
+    let ctx = VtContext { out: vt_out_capture() }
+    let out = slash_quit()
+    assert out.clear && out.quit
+    assert out.lines.len() == 0
+    let via = dispatch_slash(t157_req("/quit"), mut t, mut messages, 128_000, mut ctx)?
+    assert via.clear && via.quit && via.lines.len() == 0
+    let via2 = dispatch_slash(t157_req("/exit"), mut t, mut messages, 128_000, mut ctx)?
+    assert via2.clear && via2.quit
+}
+
+test "vt t157 slash: /rename empty title prints usage via handler, no OSC on capture" {
+    provide { std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.set_tty(true)
+        let td = std.r#test.TempDir.with_prefix("t157r")?
+        defer td.close()?
+        let dir = td.join("r1")?
+        let t = t157_turn(dir, "r1", 0)?
+        let messages = slash_messages()
+        let ctx = VtContext { out: vt_out_capture() }
+        let out = slash_rename("", mut t, mut ctx)?
+        assert t157_text(out) == "usage: /rename <title>\n"
+        assert !out.clear && !out.quit
+        assert ctx.title == ""
+        assert vt_out_stdout_text(ctx.out)? == ""
+        // dispatch 同分支等价（空白 payload 同样用法行）
+        let via = dispatch_slash(t157_req("/rename   "), mut t, mut messages, 128_000, mut ctx)?
+        assert t157_text(via) == "usage: /rename <title>\n"
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+    }
+}
+
+test "vt t157 slash: /image empty path prints usage via handler, pending stays empty" {
+    let td = std.r#test.TempDir.with_prefix("t157i")?
+    defer td.close()?
+    let dir = td.join("i1")?
+    let t = t157_turn(dir, "i1", 0)?
+    let messages = slash_messages()
+    let ctx = VtContext { out: vt_out_capture() }
+    let out = slash_image("", mut t, mut ctx)
+    assert t157_text(out).contains("usage")
+    assert ctx.pending_images.len() == 0
+    let via = dispatch_slash(t157_req("/image"), mut t, mut messages, 128_000, mut ctx)?
+    assert t157_text(via) == t157_text(out)
+    assert ctx.pending_images.len() == 0
+}
+
+test "vt t157 slash: /compact without focus on short history says nothing to compact" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+        let td = std.r#test.TempDir.with_prefix("t157k0")?
+        defer td.close()?
+        let dir = td.join("k0")?
+        let t = t157_turn(dir, "k0", 0)?
+        let messages = slash_messages()
+        messages.push(gateway.ChatMessage { role: "user", content: "短问" })
+        let ctx = VtContext { out: vt_out_capture() }
+        let out = slash_compact("", mut t, mut messages, 128_000, mut ctx)?
+        assert t157_text(out) == "nothing to compact\n"
+        assert messages.len() == 2
+        let via = dispatch_slash(t157_req("/compact"), mut t, mut messages, 128_000, mut ctx)?
+        assert t157_text(via) == "nothing to compact\n"
+    }
+}
+
+test "vt t157 slash: /compact with focus reaches summary prompt through handler and dispatch" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+        let port: u16 = vt_test_port(57u16)?
+        let replies = [sse_reply([delta_chunk("焦点摘要")], true)]
+        let td = std.r#test.TempDir.with_prefix("t157k1")?
+        defer td.close()?
+        let dir = td.join("k1")?
+        let cap = td.join("cap157")?
+        std.sys.Fs.make_dir_all(cap)?
+        let t = t157_turn(dir, "k1", port)?
+        let messages = slash_messages()
+        messages.push(gateway.ChatMessage { role: "user", content: "首问" })
+        messages.push(gateway.ChatMessage { role: "assistant", content: "长回答" })
+        messages.push(gateway.ChatMessage { role: "user", content: "追问" })
+        let ctx = VtContext { out: vt_out_capture() }
+        let src = std.tasks.CancelSource.new()
+        defer src.close()
+        scope {
+            let server = fork { fake_gateway(port, replies, src.token(), cap)? }
+            try {
+                let outcome: Option<SlashOutcome> = try slash_compact("保留 决策Z", mut t, mut messages, 2, mut ctx)
+                src.cancel()
+                let served = server.join()?
+                assert served == 1
+                let .Some(out) = outcome else { fail std.sys.IoError { path: "slash_compact failed", kind: .Other { code: 1 } } }
+                assert t157_text(out).contains("context compacted")
+            } catch { e => { src.cancel(); fail e } }
+        }
+        let body = std.json.decode<std.json.Value>(capture_body(cap, 0u64))?
+        let prompt = body.get("messages")?.at(1)?.get("content")?.as_str() ?? ""
+        assert prompt.contains("本次保留重点（用户指定，摘要必须优先保留）：\n保留 决策Z\n\n")
+        // dispatch 路径同 focus 语义（第二次压缩：新内容不足 → nothing to compact，不另发请求）
+        let via = dispatch_slash(t157_req("/compact 保留 决策Z"), mut t, mut messages, 2, mut ctx)?
+        assert t157_text(via).contains("nothing to compact")
+    }
+}
