@@ -234,45 +234,616 @@ pub struct VtContext {
     pub out: VtOut = VtOut.live(),
 }
 
-/// cooked 行读交互循环（Stdio 服务面，Capture 可测）：
-/// "> " 提示符 → read_in 攒行 → classify → 提交回调 / q 退出 / EOF 退出。
-/// 行编辑/回显/Ctrl+C(SIGINT)/Ctrl+D(EOF) 全由终端 cooked 模式承担。
-pub fn cooked_loop(on_submit: str -> (), th: vt.Theme) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
-    let live = VtOut.live()
-    cooked_loop_to(on_submit, th, mut live)?
+// ---- T-156 P2：输入循环合一（纯 step + 共用 driver 壳）----
+// 四套循环（cooked_loop_to / raw_suggest_loop / raw_edit_loop / vt_run_cooked）
+// 的决策统一走 input_step：纯函数，InputState + InputEvent -> Vec<InputCmd>，
+// 不碰 Stdio/Env/Clock/随机。driver（run_input_loop）只做 poll/read/feed/执行
+// Cmd；模式差异（Suggest 在飞建议/super+v/ExternalEdit；Cooked take_line 整行；
+// Bare Capture 面回调提交）由 InputMode 区分。
+
+/// 输入循环模式：同一 driver 的三种事件源/执行面。
+@derive(std.Eq, std.Show, Copy)
+pub enum InputMode {
+    /// Capture 镜像面（raw_loop/raw_edit_loop）：回调提交、无 Turn/ctx、只补命令名
+    Bare,
+    /// cooked：终端行编辑，take_line 整行、slash 分派 + 引擎回合
+    Cooked,
+    /// raw 主路径：Editor 解码 + slash 分派 + ghost 建议 + super+v + ExternalEdit
+    Suggest,
 }
 
-/// T-155: cooked_loop 的 VtOut 面。
-fn cooked_loop_to(on_submit: str -> (), th: vt.Theme, mut out: VtOut) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
-    let pending = std.bytes.Bytes.new()
+/// 纯决策状态（值类型；driver 每 tick 从编辑器快照，input_advance 维护轮换）。
+pub struct InputState {
+    pub mode: InputMode = .Suggest,
+    /// 当前输入行文本（Complete 用它算候选）
+    pub text: str = "",
+    /// Tab 轮换游标（第几次 Tab；0 = 新一轮）
+    pub complete_idx: u64 = 0,
+    /// 本轮 Tab 的原始前缀（连续 Tab 用它重算候选集合）
+    pub complete_origin: str = "",
+    /// 本次 read 有字节（非 Complete 决策时结束 Tab 轮换）
+    pub had_bytes: bool = false,
+    /// Tab 补全的 skill 名候选（driver 注入；pure step 不查文件系统）
+    pub skill_names: Vec<str> = Vec.new(),
+    /// ghost 建议文本（可见时 Tab 优先接受；driver 从 Editor 快照）
+    pub suggestion: Option<str> = .None,
+}
+
+/// 输入事件（driver 把 I/O 结果翻成数据再进 step）。
+pub enum InputEvent {
+    /// 一整行到手（cooked take_line / EOF 残行）；eof=true 表示流已尽
+    Line { text: str, eof: bool = false },
+    /// 编辑器解码出的一个编辑决策
+    Edit { edit: vt.Edit },
+    /// 空转 tick（poll 超时/消歧到期；step 无决策，driver 自处在飞建议）
+    Tick,
+}
+
+/// step 的输出命令：driver 逐条执行（写屏/回调/回合/退出都是执行面）。
+@derive(std.Eq, std.Show)
+pub enum InputCmd {
+    /// 清提示符块（vt.Editor.submit_clear）后交上层提交
+    ClearPrompt { text: str },
+    /// 交给上层：Bare 回调 on_submit；Cooked/Suggest 走 slash 分派/引擎
+    SubmitText { text: str },
+    /// 退出输入循环（code = 进程退出码）
+    Exit { code: u8 },
+    /// 重绘提示符行
+    Redraw,
+    /// 整行替换为补全结果（Tab）
+    CompleteTo { text: str },
+    /// 把当前草稿交外部编辑器（仅 Suggest；编辑后回填不提交）
+    ExternalEdit,
+    /// EOF 残行提交前补记历史（Enter 提交在 feed 内已入库）
+    RecordHistory { text: str },
+}
+
+/// 纯决策：行分类 / 编辑事件处置 / Tab 补全（含轮换与 ghost 优先）。
+/// 同一决策只有这一份实现；四套循环全部经此。
+pub fn input_step(st: InputState, ev: InputEvent) -> Vec<InputCmd> {
+    let cmds = Vec.new<InputCmd>()
+    match ev {
+        .Line { text, eof } => {
+            match vt.classify_line(text) {
+                .Submit { text: tx } => {
+                    if eof {
+                        // T-41: EOF 残行没走 Enter（feed 不入库），提交点补记
+                        cmds.push(.RecordHistory { text: tx.clone() })
+                        // 残行提交前清块沿 cooked EOF 语义：Bare/Suggest 都清
+                        if st.mode != .Cooked { cmds.push(.ClearPrompt { text: tx.clone() }) }
+                    }
+                    cmds.push(.SubmitText { text: tx })
+                    if eof { cmds.push(.Exit { code: 0 }) }
+                },
+                .Ignore => {
+                    if eof { cmds.push(.Exit { code: 0 }) } else if st.mode == .Suggest { cmds.push(.Redraw) }
+                },
+                .Quit => cmds.push(.Exit { code: 0 }),
+                .Eof => cmds.push(.Exit { code: 0 }),
+            }
+        },
+        .Edit { edit } => {
+            match edit {
+                .Submit { text } => {
+                    match vt.classify_line(text) {
+                        .Submit { text: tx } => {
+                            cmds.push(.ClearPrompt { text: tx.clone() })
+                            cmds.push(.SubmitText { text: tx })
+                        },
+                        .Ignore => { if st.mode == .Suggest { cmds.push(.Redraw) } },
+                        .Quit => cmds.push(.Exit { code: 0 }),
+                        .Eof => cmds.push(.Exit { code: 0 }),
+                    }
+                },
+                .Quit => cmds.push(.Exit { code: 0 }),
+                .Clear => { if st.mode == .Suggest { cmds.push(.Redraw) } },
+                // T-41: 历史回填已在 LineState.feed 内改好输入行，这里只重绘
+                .HistPrev => { if st.mode == .Suggest { cmds.push(.Redraw) } },
+                .HistNext => { if st.mode == .Suggest { cmds.push(.Redraw) } },
+                .Complete => {
+                    // T-63: ghost 可见时 Tab 接受建议（填入不提交），优先于 slash 补全
+                    if st.suggestion is .Some(sug) {
+                        cmds.push(.CompleteTo { text: sug.clone() })
+                        cmds.push(.Redraw)
+                        return cmds
+                    }
+                    // 首次 Tab 记原前缀；后续 Tab 用原前缀重算候选（T-28 轮换）
+                    let origin = if st.complete_idx == 0 { st.text.clone() } else { st.complete_origin.clone() }
+                    let arg = if st.mode == .Suggest {
+                        // T-31: /skills <name> 参数区补 skill 名；否则补命令名
+                        complete_skill_arg(origin, st.complete_idx, st.skill_names.view_of())
+                    } else { "" }
+                    let filled = if !arg.is_empty() { arg } else {
+                        let n = complete_count(origin)
+                        if n > 0 { complete_command(origin, st.complete_idx % n) } else { "" }
+                    }
+                    if !filled.is_empty() { cmds.push(.CompleteTo { text: filled }) }
+                    if st.mode == .Suggest { cmds.push(.Redraw) }
+                },
+                .ExternalEdit => {
+                    // T-150: 仅 Suggest 有 Turn/dir 上下文；其余面吞掉不崩
+                    if st.mode == .Suggest { cmds.push(.ExternalEdit) }
+                },
+                .Continue => (),
+            }
+        },
+        .Tick => (),
+    }
+    return cmds
+}
+
+/// Tab 轮换状态推进（纯）：键入/提交重置；Suggest 的清行/外部编辑也重置；
+/// Complete 固化原前缀并推进游标（无命中不推进）。driver 每事件调用一次。
+pub fn input_advance(st: InputState, ev: InputEvent) -> InputState {
+    let next = InputState { mode: st.mode, text: st.text.clone(), complete_idx: st.complete_idx, complete_origin: st.complete_origin.clone(), had_bytes: st.had_bytes, skill_names: st.skill_names.clone(), suggestion: st.suggestion.clone() }
+    match ev {
+        .Edit { edit } => {
+            match edit {
+                .Complete => {
+                    let origin = if st.complete_idx == 0 { st.text.clone() } else { st.complete_origin.clone() }
+                    let cmds = input_step(st, .Edit { edit: .Complete })
+                    if cmds.len() > 0 && cmds[0] is .CompleteTo { .. } {
+                        next.complete_origin = origin
+                        next.complete_idx = st.complete_idx + 1
+                    }
+                },
+                .Submit { .. } => {
+                    next.complete_idx = 0
+                    next.complete_origin = ""
+                },
+                .Clear => {
+                    if st.mode == .Suggest {
+                        next.complete_idx = 0
+                        next.complete_origin = ""
+                    }
+                },
+                .ExternalEdit => {
+                    if st.mode == .Suggest {
+                        next.complete_idx = 0
+                        next.complete_origin = ""
+                    }
+                },
+                _ => {
+                    // T-28: 有新键入（非 Tab）→ 结束本轮 Tab 轮换
+                    if st.had_bytes {
+                        next.complete_idx = 0
+                        next.complete_origin = ""
+                    }
+                },
+            }
+        },
+        .Line { .. } => {
+            next.complete_idx = 0
+            next.complete_origin = ""
+        },
+        .Tick => (),
+    }
+    return next
+}
+
+/// driver 的编辑器快照 → 纯状态（skill 名由调用方注入，step 不查盘）。
+fn input_state_of(ed: view vt.Editor, mode: InputMode, had_bytes: bool, complete_idx: u64, complete_origin: str, names: [str]) -> InputState {
+    return InputState { mode: mode, text: vt.Editor.text(ed), complete_idx: complete_idx, complete_origin: complete_origin.clone(), had_bytes: had_bytes, skill_names: names.to_vec(), suggestion: vt.Editor.visible_suggestion(ed) }
+}
+
+/// cooked 两个提交点（整行 / EOF 残行）的唯一实现：入共享历史 →
+/// slash 分派或引擎回合。返回 true = 要求退出（/quit /exit）。
+fn cooked_submit_line(text: str, mut hist: vt.Editor, mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, raw: bool, mut pending: std.bytes.Bytes, mut ctx: VtContext) -> bool
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, std.sys.Random, lua.LuaC, std.Unsafe, std.mem.Arena, std.os.Libc, std.tasks.Tasks, std.sys.ProcSys }
+    fails { std.sys.IoError, std.Malformed }
+{
+    // T-41: 提交原文入共享历史（slash 也入；Ignore/Quit 不入）
+    hist.line.record_history(text)
+    match submit_slash_or_text(text, mut t, mut messages, budget, raw, mut ctx)? {
+        .Engine { text: input } => {
+            // T-26: 中断只结束本回合，回提示符继续（与 raw 一致）
+            let _ = run_turn_raw(mut t, mut messages, budget, input, mut pending, mut ctx)?
+            return false
+        },
+        .Handled => return false,
+        .Quit => return true,
+    }
+}
+
+
+/// T-156: 共用 driver 壳。三种模式一个循环骨架：事件源差异
+/// （Cooked take_line 整行 / Bare Stdio.read_in 或真 poll / Suggest 真 poll +
+/// 在飞建议 + super+v），决策全部来自 input_step，执行面只做 I/O。
+/// 返回进程退出码（当前恒 0：q/Ctrl+C/Ctrl+D/EOF 正常退出）。
+fn run_input_loop(mode: InputMode, mut ed: vt.Editor, on_submit: str -> (), now_ns: u64,
+                  mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, mut ctx: VtContext,
+                  cooked_callback: bool = false) -> u8
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, std.sys.Random, lua.LuaC, std.Unsafe, std.mem.Arena, std.os.Libc, std.tasks.Tasks, std.sys.ProcSys }
+    fails { std.sys.IoError, std.Malformed }
+{
+    if mode == .Bare {
+        return bare_drive(mut ed, on_submit, now_ns, mut ctx.out)?
+    }
+    if mode == .Cooked {
+        // cooked_callback=true（cooked_loop_to）：提交只回调；
+        // false（vt_run_cooked）：提交走 cooked_submit_line（slash/引擎）
+        return cooked_drive(mut ed, on_submit, cooked_callback, mut t, mut messages, budget, mut ctx)?
+    }
+    return suggest_drive(mut ed, mut t, mut messages, budget, mut ctx)
+}
+
+/// Bare 执行面（Capture 镜像）：feed → step → 执行；写失败上抛（旧 `?` 语义）。
+fn bare_drive(mut ed: vt.Editor, on_submit: str -> (), now_ns: u64, mut out: VtOut) -> u8
+    needs { std.sys.Stdio, std.os.Libc } fails { std.sys.IoError }
+{
+    out.write_bytes(redraw_prompt(mut ed, []).view_of())?
+    let injected = now_ns != 0
+    let clock = now_ns
+    let scratch: [u8; 1024] = [0; 1024]
+    let chunk = std.bytes.Bytes.new()
+    let complete_idx: u64 = 0
+    let complete_origin = ""
     loop {
-        out.write_str("  ${th.prompt}")?
+        chunk.clear()
+        let eof = false
+        if injected {
+            let n = std.sys.Stdio.read_in(mut chunk)?
+            if n == 0 { eof = true }
+        } else {
+            // 阻塞等键；消歧截止（孤立 Esc 25ms）收窄 poll，到期空转兑现 expire
+            let now = std.perf.now_ns()
+            let due = vt.Editor.wait_ns(ed, 0)
+            let wait_ms: i32 = if due == 0 {
+                -1
+            } else if due <= now {
+                0
+            } else {
+                let left = (due - now + 999_999) / 1_000_000
+                if left > 2_147_483_647 { 2_147_483_647 } else { left.to_i64().to_i32() }
+            }
+            let ready = std.os.term_poll(0, std.os.POLLIN, wait_ms)
+            if ready > 0 {
+                let n = try { std.os.Libc.read(0, mut scratch)? } catch { std.os.Errno { .. } => 0 }
+                if n > 0 { chunk.push_bytes(scratch[0..n.to_u64()]) }
+                if n == 0 { eof = true }
+            }
+        }
+        if injected { clock += 30_000_000 }
+        let now = if injected { clock } else { std.perf.now_ns() }
+        let _ = vt.Editor.feed_bytes(mut ed, chunk.view_of(), now)
+        let edits = vt.Editor.take_edits(mut ed)
+        let had_bytes = chunk.len() > 0
+        let quit = false
+        for e in edits.view_of() {
+            let ev = InputEvent.Edit { edit: e.clone() }
+            let st = input_state_of(ed, .Bare, had_bytes, complete_idx, complete_origin, [])
+            let cmds = input_step(st, ev)
+            let next = input_advance(st, ev)
+            complete_idx = next.complete_idx
+            complete_origin = next.complete_origin.clone()
+            for c in cmds.view_of() {
+                match c {
+                    .ClearPrompt { text } => out.write_bytes(vt.Editor.submit_clear(mut ed, text).view_of())?,
+                    .SubmitText { text } => on_submit(text),
+                    .Exit { code } => return code,
+                    .CompleteTo { text } => ed.line.input.set_text(text.clone()),
+                    .Redraw => (),
+                    .ExternalEdit => (),
+                    .RecordHistory { text } => ed.line.record_history(text),
+                }
+            }
+        }
+        if eof {
+            let tail = vt.Editor.text(ed)
+            let st = input_state_of(ed, .Bare, had_bytes, complete_idx, complete_origin, [])
+            let cmds = input_step(st, .Line { text: tail, eof: true })
+            for c in cmds.view_of() {
+                match c {
+                    .RecordHistory { text } => ed.line.record_history(text),
+                    .ClearPrompt { text } => out.write_bytes(vt.Editor.submit_clear(mut ed, text).view_of())?,
+                    .SubmitText { text } => on_submit(text),
+                    .Exit { code } => quit = true,
+                    _ => (),
+                }
+            }
+            if quit { return 0 }
+            return 0
+        }
+        // 每次喂入后都重绘本行（含提交后空编辑器 → "\r> "，提示符不断档）；
+        // 有字节/有决策/有消歧到期才写，纯空转不刷屏
+        if chunk.len() > 0 || edits.len() > 0 || vt.Editor.wait_ns(ed, 0) != 0 {
+            out.write_bytes(redraw_prompt(mut ed, []).view_of())?
+        }
+    }
+    return 0
+}
+
+/// Cooked 执行面（vt_run_cooked 主体 + cooked_loop 回调面共用）：整行事件源；
+/// on_submit 为 .Some 时提交只回调（Capture 可测面，无 Turn/回合），
+/// .None 时走 cooked_submit_line 单点（slash 分派/引擎回合）。
+/// 写失败上抛（旧 `?` 语义）。
+fn cooked_drive(mut hist: vt.Editor, on_submit: str -> (), callback: bool, mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, mut ctx: VtContext) -> u8
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, std.sys.Random, lua.LuaC, std.Unsafe, std.mem.Arena, std.os.Libc, std.tasks.Tasks, std.sys.ProcSys }
+    fails { std.sys.IoError, std.Malformed }
+{
+    let pending = std.bytes.Bytes.new()
+    let quitting = false
+    loop {
+        if quitting { break }
+        ctx.out.write_str("  ${ctx.theme.prompt}${image_placeholder(ctx.pending_images.view_of())}")?
         loop {
             let line = take_line(mut pending)
             match line {
-                .Some(raw) => {
-                    match vt.classify_line(raw) {
-                        .Submit { text } => on_submit(text),
-                        .Ignore => (),
-                        .Quit => return 0,
-                        .Eof => return 0,
+                .Some(raw_line) => {
+                    let st = InputState { mode: .Cooked, text: raw_line.clone() }
+                    let cmds = input_step(st, .Line { text: raw_line })
+                    for c in cmds.view_of() {
+                        match c {
+                            .SubmitText { text } => {
+                                if callback {
+                                    on_submit(text)
+                                } else if cooked_submit_line(text, mut hist, mut t, mut messages, budget, false, mut pending, mut ctx)? {
+                                    quitting = true
+                                }
+                            },
+                            .Exit { .. } => quitting = true,
+                            _ => (),
+                        }
                     }
                     break
                 },
                 .None => (),
             }
+            if quitting { break }
             let n = std.sys.Stdio.read_in(mut pending)?
             if n == 0 {
-                // EOF：把残行当最后一行处理，然后退出
-                if pending.len() > 0 {
-                    // T-137 修复: EOF 残行 lossy 解码，非法字节不吞掉整行提交
-                    let raw = std.text.from_utf8_lossy(pending.view_of())
-                    if vt.classify_line(raw) is .Submit { text } { on_submit(text) }
+                // T-137 修复: EOF 残行 lossy 解码（cooked 主循环同口径）
+                let tail = if pending.len() > 0 { std.text.from_utf8_lossy(pending.view_of()) } else { "" }
+                let st = InputState { mode: .Cooked, text: tail.clone() }
+                let cmds = input_step(st, .Line { text: tail, eof: true })
+                for c in cmds.view_of() {
+                    match c {
+                        .RecordHistory { text } => hist.line.record_history(text),
+                        .SubmitText { text } => {
+                            if callback {
+                                on_submit(text)
+                            } else {
+                                let _ = cooked_submit_line(text, mut hist, mut t, mut messages, budget, false, mut pending, mut ctx)?
+                            }
+                        },
+                        .Exit { .. } => quitting = true,
+                        _ => (),
+                    }
                 }
-                return 0
+                quitting = true
+                break
             }
         }
     }
+    return 0
+}
+
+
+/// Suggest 执行面（raw_suggest_loop 主体）：真 poll + 在飞建议 + super+v +
+/// ExternalEdit；决策全部来自 input_step。写点沿旧 ?? () / ? 语义。
+fn suggest_drive(mut ed: vt.Editor, mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, mut ctx: VtContext) -> u8
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, std.sys.Random, lua.LuaC, std.Unsafe, std.mem.Arena, std.os.Libc, std.tasks.Tasks, std.sys.ProcSys }
+{
+    let scratch: [u8; 1024] = [0; 1024]
+    let chunk = std.bytes.Bytes.new()
+    let complete_idx: u64 = 0
+    let complete_origin = std.bytes.Bytes.new()
+    let quitting = false
+    // T-63: 在飞建议（vt_turn 键盘泵同款）：整个输入循环在一个 scope 内，
+    // channel/ctl/job 会话级常驻；单任务绑定 join→refork 整值替换。
+    let suggest_ch = std.sync.Channel.unbounded<Option<str>>()
+    let suggest_tx = suggest_ch.sink()
+    let suggest_started: u64 = 0
+    let flight_live = false
+    let job = std.sync.Shared.new_mutex(SuggestJob { base_url: "", model: "", tail: "" })
+    let ctl = std.sync.Shared.new_mutex(SuggestCtl {})
+    scope {
+    let suggest_task = fork { suggest_pump_src(suggest_ch.sink(), ctl.share(), job.share()) }
+    loop {
+        chunk.clear()
+        let eof = false
+        // 阻塞等键；ESC/粘贴消歧截止收窄 poll（到期空转兑现 decoder_expire）
+        // T-63: 建议 in-flight 时 poll 上限 ~100ms，及时收结果/兑现 20s 超时
+        let now0 = std.perf.now_ns()
+        let due = vt.Editor.wait_ns(ed, 0)
+        let wait_ms: i32 = if due == 0 {
+            if flight_live { 100 } else { -1 }
+        } else if due <= now0 {
+            0
+        } else {
+            let left = (due - now0 + 999_999) / 1_000_000
+            let capped = if flight_live && left > 100 { 100 } else { left }
+            if capped > 2_147_483_647 { 2_147_483_647 } else { capped.to_i64().to_i32() }
+        }
+        // T-63: 收在飞建议：结果已到且输入仍空 → 装入；输入非空/超时 → 丢弃
+        if flight_live {
+            let arrived = suggest_ch.len() > 0
+            let expired = suggest_expired(suggest_started, now0)
+            let editor_empty = vt.Editor.text(ed).is_empty()
+            if arrived || expired || !editor_empty {
+                if !arrived { std.sync.Shared.with_mutex(ctl, { mut c => { c.stop = true } }) }
+                suggest_task.join_ok()
+                let vals = Vec.new<Option<str>>()
+                let _ = suggest_ch.drain(mut vals)
+                std.sync.Shared.with_mutex(job, { mut j => { j.tail = "" } })
+                std.sync.Shared.with_mutex(ctl, { mut c => { c.stop = false
+                    c.done = false } })
+                suggest_task = fork { suggest_pump_src(suggest_ch.sink(), ctl.share(), job.share()) }
+                flight_live = false
+                let got: Option<str> = .None
+                for v in vals.view_of() {
+                    if v is .Some(sug) && got is .None { got = .Some(sug.clone()) }
+                }
+                if arrived && editor_empty && !expired && got is .Some(sug) {
+                    vt.Editor.install_suggestion(mut ed, sug)
+                    ctx.out.write_bytes_ignore(redraw_prompt(mut ed, ctx.pending_images.view_of()).view_of())
+                }
+            }
+        }
+        let ready = std.os.term_poll(0, std.os.POLLIN, wait_ms)
+        if ready > 0 {
+            let n = try { std.os.Libc.read(0, mut scratch)? } catch { std.os.Errno { .. } => 0 }
+            if n > 0 { chunk.push_bytes(scratch[0..n.to_u64()]) }
+            if n == 0 { eof = true }
+        }
+        // T-43: Cmd+V（kitty CSI-u super+v）→ 取剪贴板图；序列剥掉不喂编辑器
+        if has_super_v(chunk.view_of()) {
+            emit_lines_raw_to([vt.Line { text: "${attach_clipboard_image(mut t, mut ctx)}\n", err: false }], true, ctx.theme, mut ctx.out) ?? ()
+            let kept = strip_super_v(chunk.view_of())
+            chunk.clear()
+            chunk.push_bytes(kept.view_of())
+        }
+        let _ = vt.Editor.feed_bytes(mut ed, chunk.view_of(), std.perf.now_ns())
+        let edits = vt.Editor.take_edits(mut ed)
+        // T-28: 有新键入（不是 Tab 触发的 Complete）→ 结束本轮 Tab 轮换
+        let has_complete = false
+        for e in edits.view_of() {
+            if e == .Complete { has_complete = true }
+        }
+        let had_bytes = chunk.len() > 0 && !has_complete
+        // skill 名候选每次按键后注入（纯 step 不查盘）
+        let names = skill_names(t.home)
+        for e in edits.view_of() {
+            let ev = InputEvent.Edit { edit: e.clone() }
+            let st = input_state_of(ed, .Suggest, had_bytes, complete_idx, complete_origin.to_str() ?? "", names.view_of())
+            let cmds = input_step(st, ev)
+            let next = input_advance(st, ev)
+            complete_idx = next.complete_idx
+            complete_origin.clear()
+            complete_origin.push_str(next.complete_origin)
+            for c in cmds.view_of() {
+                match c {
+                    .ClearPrompt { text } => {
+                        // T-63: 提交（含 slash）→ dismiss ghost + 取消在飞建议
+                        vt.Editor.dismiss_suggestion(mut ed)
+                        if flight_live {
+                            std.sync.Shared.with_mutex(ctl, { mut c => { c.stop = true } })
+                            suggest_task.join_ok()
+                            std.sync.Shared.with_mutex(job, { mut j => { j.tail = "" } })
+                            std.sync.Shared.with_mutex(ctl, { mut c => { c.stop = false
+                                c.done = false } })
+                            suggest_task = fork { suggest_pump_src(suggest_ch.sink(), ctl.share(), job.share()) }
+                            let dropped = Vec.new<Option<str>>()
+                            let _ = suggest_ch.drain(mut dropped)
+                            flight_live = false
+                        }
+                        // T-51: 提交先清整个提示符块（多行时含续行）再打 "you:" 行
+                        ctx.out.write_bytes_ignore(vt.Editor.submit_clear(mut ed, text).view_of())
+                    },
+                    .SubmitText { text } => {
+                        // T-27b: slash 行本地执行（绝不进引擎）；普通文本走原回合路径。
+                        match t63_submit(text, mut t, mut messages, budget, mut ctx) {
+                            .Engine { text: input } => {
+                                let busy = BusyKeys.editing(ed)
+                                vt_turn(mut t, mut messages, budget, input, mut busy, mut ctx)
+                                busy.restore(mut ed)
+                                // T-63: 回合正常完成 → 按 gate 发起后台建议
+                                if suggest_wanted(ed, busy, t.settings, ctx, flight_live) {
+                                    let tail = source_tail(ctx.last_reply) ?? ""
+                                    if !tail.is_empty() {
+                                        std.sync.Shared.with_mutex(job, { mut j => {
+                                            j.base_url = t.settings.base_url.clone()
+                                            j.model = t.settings.prompt_suggestion_model.clone()
+                                            j.tail = tail
+                                        } })
+                                        suggest_task.join_ok()
+                                        suggest_task = fork { suggest_pump_src(suggest_ch.sink(), ctl.share(), job.share()) }
+                                        suggest_started = std.perf.now_ns()
+                                        flight_live = true
+                                    }
+                                }
+                                ctx.out.write_bytes_ignore(redraw_prompt(mut ed, ctx.pending_images.view_of()).view_of())
+                            },
+                            .Handled => {
+                                // T-52: /editor 编辑结果填回输入栏（可再编辑，Enter 才提交）
+                                apply_prefill(mut ed, mut ctx)
+                                ctx.out.write_bytes_ignore(redraw_prompt(mut ed, ctx.pending_images.view_of()).view_of())
+                            },
+                            .Quit => quitting = true,
+                        }
+                    },
+                    .Exit { .. } => quitting = true,
+                    .Redraw => ctx.out.write_bytes_ignore(redraw_prompt(mut ed, ctx.pending_images.view_of()).view_of()),
+                    .CompleteTo { text } => {
+                        // ghost 接受走 accept（清 suggestion）；slash 补全只改输入行
+                        let _ = vt.Editor.accept_suggestion(mut ed)
+                        ed.line.input.set_text(text.clone())
+                    },
+                    .ExternalEdit => {
+                        // T-150: Ctrl+G 空闲 → 外部编辑器编辑当前草稿（不提交）
+                        external_edit_step(mut ed, t.dir, mut ctx)
+                    },
+                    .RecordHistory { text } => ed.line.record_history(text),
+                }
+            }
+            if quitting { break }
+        }
+        if quitting { break }
+        if eof {
+            let tail = vt.Editor.text(ed)
+            let st = input_state_of(ed, .Suggest, had_bytes, complete_idx, complete_origin.to_str() ?? "", names.view_of())
+            let cmds = input_step(st, .Line { text: tail, eof: true })
+            for c in cmds.view_of() {
+                match c {
+                    .RecordHistory { text } => ed.line.record_history(text),
+                    .ClearPrompt { text } => ctx.out.write_bytes_ignore(vt.Editor.submit_clear(mut ed, text).view_of()),
+                    .SubmitText { text } => {
+                        match t63_submit(text, mut t, mut messages, budget, mut ctx) {
+                            .Engine { text: input } => { let _ = run_turn_held(mut t, mut messages, budget, input, mut ctx) },
+                            .Handled => (),
+                            .Quit => (),
+                        }
+                    },
+                    .Exit { .. } => (),
+                    _ => (),
+                }
+            }
+            break
+        }
+        if chunk.len() > 0 || edits.len() > 0 || vt.Editor.wait_ns(ed, 0) != 0 {
+            ctx.out.write_bytes_ignore(redraw_prompt(mut ed, ctx.pending_images.view_of()).view_of())
+        }
+    }
+    // T-63: 退出收尾：ghost 清掉、cancel 在飞请求；scope 退出自动 join
+    vt.Editor.dismiss_suggestion(mut ed)
+    std.sync.Shared.with_mutex(ctl, { mut c => { c.stop = true } })
+    suggest_task.join_ok()
+    }
+    std.sync.Shared.release_mutex_with(move ctl, { move _c => () })
+    suggest_tx.release()
+    suggest_ch.release()
+    std.sync.Shared.release_mutex(job)
+    return 0
+}
+
+
+/// cooked 行读交互循环（Stdio 服务面，Capture 可测）：
+/// "> " 提示符 → read_in 攒行 → classify → 提交回调 / q 退出 / EOF 退出。
+/// 行编辑/回显/Ctrl+C(SIGINT)/Ctrl+D(EOF) 全由终端 cooked 模式承担。
+pub fn cooked_loop(on_submit: str -> (), th: vt.Theme) -> u8
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, std.sys.Random, lua.LuaC, std.Unsafe, std.mem.Arena, std.os.Libc, std.tasks.Tasks, std.sys.ProcSys }
+    fails { std.sys.IoError, std.Malformed }
+{
+    let live = VtOut.live()
+    cooked_loop_to(on_submit, th, mut live)?
+}
+
+/// T-155: cooked_loop 的 VtOut 面。T-156 收尾：不再自持 loop 骨架——
+/// VtOut/Theme 适配后走共用 driver 的 .Cooked 分支（on_submit 透传，
+/// 提交只回调，不碰 Turn/slash/引擎；哑 Turn 仅占位，回调面永不触及）。
+fn cooked_loop_to(on_submit: str -> (), th: vt.Theme, mut out: VtOut) -> u8
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, std.sys.Random, lua.LuaC, std.Unsafe, std.mem.Arena, std.os.Libc, std.tasks.Tasks, std.sys.ProcSys }
+    fails { std.sys.IoError, std.Malformed }
+{
+    let hist = vt.Editor.new(80, th.clone())
+    let ctx = VtContext { theme: th.clone(), out: out.clone() }
+    // 回调面永不触及 Turn/messages：哑值占位（不建日志、不发请求、不写盘；
+    // Log.from_frames 空帧纯构造，无 Fs/Clock）。
+    let t = Turn { msg: "", settings: config.Settings { provider: "", base_url: "", model: "" }, home: "", id: "", dir: "", log: session.Log.from_frames("", []) }
+    let messages = Vec.new<gateway.ChatMessage>()
+    let code = run_input_loop(.Cooked, mut hist, on_submit, 0, mut t, mut messages, 0, mut ctx, true)?
+    out = ctx.out
+    return code
 }
 
 /// 从缓冲取出一整行（\n 结尾，剥 \r\n）；没有完整行返回 None。
@@ -1816,233 +2387,13 @@ fn suggest_wanted(ed: view vt.Editor, busy: view BusyKeys, settings: view config
 fn raw_suggest_loop(mut ed: vt.Editor, mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, mut ctx: VtContext, mut chunk: std.bytes.Bytes, mut quitting: bool, mut complete_idx: u64, mut complete_origin: std.bytes.Bytes) -> u8
     needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, std.sys.Random, lua.LuaC, std.Unsafe, std.mem.Arena, std.os.Libc, std.tasks.Tasks, std.sys.ProcSys }
 {
-    let scratch: [u8; 1024] = [0; 1024]
-    // T-63: 在飞建议（vt_turn 键盘泵同款）：整个输入循环在一个 scope 内，
-    // channel/ctl/job 会话级常驻；单任务绑定 join→refork 整值替换。
-    // flight_live 标记有无真请求在飞（任务自带 cancel 源，无粘性）。
-    let suggest_ch = std.sync.Channel.unbounded<Option<str>>()
-    // 主循环保留一个 sink：闲置任务 release 自己的份额不会关死 channel
-    let suggest_tx = suggest_ch.sink()
-    let suggest_started: u64 = 0
-    let flight_live = false
-    let job = std.sync.Shared.new_mutex(SuggestJob { base_url: "", model: "", tail: "" })
-    // stop/done 旗标（会话级复用，收编后清零）；任务自带 cancel 源
-    let ctl = std.sync.Shared.new_mutex(SuggestCtl {})
-    scope {
-    // 任务永远 pump 形态；job.tail 空 = 静默闲置（不发结果，只释放份额）。
-    let suggest_task = fork { suggest_pump_src(suggest_ch.sink(), ctl.share(), job.share()) }
-    loop {
-        chunk.clear()
-        let eof = false
-        // 阻塞等键；ESC/粘贴消歧截止收窄 poll（到期空转兑现 decoder_expire）
-        // T-63: 建议 in-flight 时 poll 上限 ~100ms，及时收结果/兑现 20s 超时
-        let now0 = std.perf.now_ns()
-        let due = vt.Editor.wait_ns(ed, 0)
-        let wait_ms: i32 = if due == 0 {
-            if flight_live { 100 } else { -1 }
-        } else if due <= now0 {
-            0
-        } else {
-            let left = (due - now0 + 999_999) / 1_000_000
-            let capped = if flight_live && left > 100 { 100 } else { left }
-            if capped > 2_147_483_647 { 2_147_483_647 } else { capped.to_i64().to_i32() }
-        }
-        // T-63: 收在飞建议：结果已到且输入仍空 → 装入；输入非空/超时 → 丢弃
-        if flight_live {
-            let arrived = suggest_ch.len() > 0
-            let expired = suggest_expired(suggest_started, now0)
-            let editor_empty = vt.Editor.text(ed).is_empty()
-            if arrived || expired || !editor_empty {
-                // 结果已到：不 cancel（request 收尾检查 cancel 会把已完成
-                // 结果也丢成 None）；直接 join 收编。超时/输入非空才 cancel。
-                if !arrived { std.sync.Shared.with_mutex(ctl, { mut c => { c.stop = true } }) }
-                suggest_task.join_ok()
-                let vals = Vec.new<Option<str>>()
-                let _ = suggest_ch.drain(mut vals)
-                std.sync.Shared.with_mutex(job, { mut j => { j.tail = "" } })
-                // ctl 会话级复用：旗标清零（任务自带 cancel 源，无粘性）
-                std.sync.Shared.with_mutex(ctl, { mut c => { c.stop = false
-                    c.done = false } })
-                suggest_task = fork { suggest_pump_src(suggest_ch.sink(), ctl.share(), job.share()) }
-                flight_live = false
-                let got: Option<str> = .None
-                for v in vals.view_of() {
-                    if v is .Some(sug) && got is .None { got = .Some(sug.clone()) }
-                }
-                if arrived && editor_empty && !expired && got is .Some(sug) {
-                    vt.Editor.install_suggestion(mut ed, sug)
-                    ctx.out.write_bytes_ignore(redraw_prompt(mut ed, ctx.pending_images.view_of()).view_of())
-                }
-            }
-        }
-        let ready = std.os.term_poll(0, std.os.POLLIN, wait_ms)
-        if ready > 0 {
-            let n = try { std.os.Libc.read(0, mut scratch)? } catch { std.os.Errno { .. } => 0 }
-            if n > 0 { chunk.push_bytes(scratch[0..n.to_u64()]) }
-            if n == 0 { eof = true }
-        }
-        // T-43: Cmd+V（kitty CSI-u super+v，实测编码 \x1b[118;9u）→ 取剪贴板图。
-        // 序列本体剥掉不喂编辑器（否则 'v' 会漏进输入行）；其余字节原样。
-        if has_super_v(chunk.view_of()) {
-            emit_lines_raw_to([vt.Line { text: "${attach_clipboard_image(mut t, mut ctx)}\n", err: false }], true, ctx.theme, mut ctx.out) ?? ()
-            let kept = strip_super_v(chunk.view_of())
-            chunk.clear()
-            chunk.push_bytes(kept.view_of())
-        }
-        let _ = vt.Editor.feed_bytes(mut ed, chunk.view_of(), std.perf.now_ns())
-        let edits = vt.Editor.take_edits(mut ed)
-        // T-28: 有新键入（不是 Tab 触发的 Complete）→ 结束本轮 Tab 轮换
-        let has_complete = false
-        for e in edits.view_of() {
-            if e == .Complete { has_complete = true }
-        }
-        if chunk.len() > 0 && !has_complete {
-            complete_idx = 0
-            complete_origin.clear()
-        }
-        for e in edits.view_of() {
-            match e {
-                .Submit { text } => {
-                    complete_idx = 0
-                    complete_origin.clear()
-                    match vt.classify_line(text) {
-                        .Submit { text: tx } => {
-                            // T-63: 提交（含 slash）→ dismiss ghost + 取消在飞建议
-                            vt.Editor.dismiss_suggestion(mut ed)
-                            if flight_live {
-                                std.sync.Shared.with_mutex(ctl, { mut c => { c.stop = true } })
-                                suggest_task.join_ok()
-                                std.sync.Shared.with_mutex(job, { mut j => { j.tail = "" } })
-                                std.sync.Shared.with_mutex(ctl, { mut c => { c.stop = false
-                                    c.done = false } })
-                                suggest_task = fork { suggest_pump_src(suggest_ch.sink(), ctl.share(), job.share()) }
-                                let dropped = Vec.new<Option<str>>()
-                                let _ = suggest_ch.drain(mut dropped)
-                                flight_live = false
-                            }
-                            // T-51: 提交先清整个提示符块（多行时含续行）再打 "you:" 行
-                            ctx.out.write_bytes_ignore(vt.Editor.submit_clear(mut ed, text).view_of())
-                            // T-27b: slash 行本地执行（绝不进引擎）；普通文本走原回合路径。
-                            match t63_submit(tx, mut t, mut messages, budget, mut ctx) {
-                                .Engine { text: input } => {
-                                    let busy = BusyKeys.editing(ed)
-                                    vt_turn(mut t, mut messages, budget, input, mut busy, mut ctx)
-                                    busy.restore(mut ed)
-                                    // T-63: 回合正常完成 → 按 gate 发起后台建议
-                                    if suggest_wanted(ed, busy, t.settings, ctx, flight_live) {
-                                        // 素材快照进 Shared<Mutex>（fork 内 .share()，
-                                        // 不借 t/ctx——任务存活期间主循环照常改它们）
-                                        let tail = source_tail(ctx.last_reply) ?? ""
-                                        if !tail.is_empty() {
-                                            std.sync.Shared.with_mutex(job, { mut j => {
-                                                j.base_url = t.settings.base_url.clone()
-                                                j.model = t.settings.prompt_suggestion_model.clone()
-                                                j.tail = tail
-                                            } })
-                                            suggest_task.join_ok()
-                                            suggest_task = fork { suggest_pump_src(suggest_ch.sink(), ctl.share(), job.share()) }
-                                            suggest_started = std.perf.now_ns()
-                                            flight_live = true
-                                        }
-                                    }
-                                    ctx.out.write_bytes_ignore(redraw_prompt(mut ed, ctx.pending_images.view_of()).view_of())
-                                },
-                                .Handled => {
-                                    // T-52: /editor 编辑结果填回输入栏（可再编辑，Enter 才提交）
-                                    apply_prefill(mut ed, mut ctx)
-                                    ctx.out.write_bytes_ignore(redraw_prompt(mut ed, ctx.pending_images.view_of()).view_of())
-                                },
-                                .Quit => quitting = true,
-                            }
-                        },
-                        .Ignore => ctx.out.write_bytes_ignore(redraw_prompt(mut ed, ctx.pending_images.view_of()).view_of()),
-                        .Quit => quitting = true,
-                        .Eof => quitting = true,
-                    }
-                },
-                .Quit => quitting = true,
-                .Clear => {
-                    complete_idx = 0
-                    complete_origin.clear()
-                    ctx.out.write_bytes_ignore(redraw_prompt(mut ed, ctx.pending_images.view_of()).view_of())
-                },
-                // T-41: Up/Down 历史回填已在 LineState.feed 内改好输入行，这里只重绘
-                .HistPrev => ctx.out.write_bytes_ignore(redraw_prompt(mut ed, ctx.pending_images.view_of()).view_of()),
-                .HistNext => ctx.out.write_bytes_ignore(redraw_prompt(mut ed, ctx.pending_images.view_of()).view_of()),
-                .Complete => {
-                    // T-63: ghost 可见时 Tab 接受建议（填入不提交），优先于 slash 补全
-                    let accepted = vt.Editor.accept_suggestion(mut ed)
-                    if accepted is .Some(sug) {
-                        ed.line.input.set_text(sug)
-                        complete_idx = 0
-                        complete_origin.clear()
-                        ctx.out.write_bytes_ignore(redraw_prompt(mut ed, ctx.pending_images.view_of()).view_of())
-                        continue
-                    }
-                    let cur = vt.Editor.text(ed)
-                    // 首次 Tab：记下原前缀；后续 Tab 用原前缀重算候选集合
-                    if complete_idx == 0 {
-                        complete_origin.clear()
-                        complete_origin.push_str(cur)
-                    }
-                    let origin = complete_origin.to_str() ?? ""
-                    // T-31: /skills <name> 参数区补 skill 名；否则补命令名
-                    let names = skill_names(t.home)
-                    let arg_filled = complete_skill_arg(origin, complete_idx, names.view_of())
-                    if !arg_filled.is_empty() {
-                        ed.line.input.set_text(arg_filled)
-                        complete_idx = complete_idx + 1
-                    } else {
-                        let n = complete_count(origin)
-                        if n > 0 {
-                            let filled = complete_command(origin, complete_idx % n)
-                            if !filled.is_empty() {
-                                ed.line.input.set_text(filled)
-                                complete_idx = complete_idx + 1
-                            }
-                        }
-                    }
-                    ctx.out.write_bytes_ignore(redraw_prompt(mut ed, ctx.pending_images.view_of()).view_of())
-                },
-                .ExternalEdit => {
-                    // T-150: Ctrl+G 空闲 → 外部编辑器编辑当前草稿（不提交）
-                    complete_idx = 0
-                    complete_origin.clear()
-                    external_edit_step(mut ed, t.dir, mut ctx)
-                },
-                .Continue => (),
-            }
-            if quitting { break }
-        }
-        if quitting { break }
-        if eof {
-            let tail = vt.Editor.text(ed)
-            if vt.classify_line(tail) is .Submit { text } {
-                // T-41: EOF 残行没走 Enter（feed 不入库），提交点补记
-                ed.line.record_history(text)
-                ctx.out.write_bytes_ignore(vt.Editor.submit_clear(mut ed, text).view_of())
-                match t63_submit(text, mut t, mut messages, budget, mut ctx) {
-                    .Engine { text: input } => { let _ = run_turn_held(mut t, mut messages, budget, input, mut ctx) },
-                    .Handled => (),
-                    .Quit => (),
-                }
-            }
-            break
-        }
-        if chunk.len() > 0 || edits.len() > 0 || vt.Editor.wait_ns(ed, 0) != 0 {
-            ctx.out.write_bytes_ignore(redraw_prompt(mut ed, ctx.pending_images.view_of()).view_of())
-        }
+    // T-156: 决策统一走 input_step；本函数只剩兼容壳（chunk/quitting/轮换
+    // 参数由 driver 内部持有，旧签名保留给调用方）。
+    // Suggest 面无失败路径（suggest_drive 不 fail）；壳层兜底保旧签名无 fails。
+    return try { run_input_loop(.Suggest, mut ed, { _text => () }, 0, mut t, mut messages, budget, mut ctx)? } catch {
+        std.sys.IoError { .. } => 1,
+        std.Malformed { .. } => 1,
     }
-    // T-63: 退出收尾：ghost 清掉、cancel 在飞请求；scope 退出自动 join
-    vt.Editor.dismiss_suggestion(mut ed)
-    std.sync.Shared.with_mutex(ctl, { mut c => { c.stop = true } })
-    suggest_task.join_ok()
-    }
-    std.sync.Shared.release_mutex_with(move ctl, { move _c => () })
-    suggest_tx.release()
-    suggest_ch.release()
-    std.sync.Shared.release_mutex(job)
-    return 0
 }
 
 /// raw 自绘主循环：回合中由泵编辑草稿，join 后再交回空闲循环。
@@ -2087,7 +2438,6 @@ fn vt_run_cooked(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u6
     needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, std.sys.Random, lua.LuaC, std.Unsafe, std.mem.Arena, std.os.Libc, std.tasks.Tasks, std.sys.ProcSys  }
     fails { std.sys.IoError, std.Malformed }
 {
-    let pending = std.bytes.Bytes.new()
     // T-79: cooked 不探测，首绘 banner + prefill 用启动选择主题（与旧 vt_session 输出等价）
     emit_lines_to(vt.startup_lines(t.id, hist_of(t.history.view_of()).view_of(), ctx.theme, out_cols()), ctx.theme, mut ctx.out)?
     // T-41: 历史状态挂在 Editor.line（与 raw 同一份 LineState 存储/去重逻辑）。
@@ -2095,62 +2445,15 @@ fn vt_run_cooked(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u6
     // 按键事件（零 termios 改动契约），故 cooked 只记历史、不做 Up/Down 浏览；
     // 历史浏览在 raw 自绘路径生效（契约允许的降级，见 task T-41 §6）。
     let hist = vt.Editor.new(80, ctx.theme.clone())
-    let quitting = false
-    loop {
-        if quitting { break }
-        ctx.out.write_str("  ${ctx.theme.prompt}${image_placeholder(ctx.pending_images.view_of())}")?
-        loop {
-            let line = take_line(mut pending)
-            match line {
-                .Some(raw_line) => {
-                    match vt.classify_line(raw_line) {
-                        .Submit { text } => {
-                            // T-41: 提交原文入共享历史（slash 也入；Ignore/Quit 不入）
-                            hist.line.record_history(text)
-                            match submit_slash_or_text(text, mut t, mut messages, budget, false, mut ctx)? {
-                                .Engine { text: input } => {
-                                    // T-26: 中断只结束本回合，回提示符继续（与 raw 一致）
-                                    let _ = run_turn_raw(mut t, mut messages, budget, input, mut pending, mut ctx)?
-                                },
-                                .Handled => (),
-                                .Quit => quitting = true,
-                            }
-                        },
-                        .Ignore => (),
-                        .Quit => quitting = true,
-                        .Eof => quitting = true,
-                    }
-                    break
-                },
-                .None => (),
-            }
-            if quitting { break }
-            let n = std.sys.Stdio.read_in(mut pending)?
-            if n == 0 {
-                if pending.len() > 0 {
-                    // T-137 修复: EOF 残行 lossy 解码（cooked 主循环同口径）
-                    let tail = std.text.from_utf8_lossy(pending.view_of())
-                    if vt.classify_line(tail) is .Submit { text } {
-                        hist.line.record_history(text)
-                        match submit_slash_or_text(text, mut t, mut messages, budget, false, mut ctx)? {
-                            .Engine { text: input } => { let _ = run_turn_raw(mut t, mut messages, budget, input, mut pending, mut ctx)? },
-                            .Handled => (),
-                            .Quit => (),
-                        }
-                    }
-                }
-                quitting = true
-                break
-            }
-        }
-    }
+    // T-156: 整行事件源 + cooked_submit_line 单点提交，都在共用 driver 里
+    let code = run_input_loop(.Cooked, mut hist, { _text => () }, 0, mut t, mut messages, budget, mut ctx)?
     // T-46: 退出清空所有程序记录
     status_clear(mut ctx.out)
     // T-47: 退出清空终端标题
     title_clear(mut ctx.out)
     // T-40: cooked 路径退出也打印 resume 提示（vt_run 的 raw 路径另打）
     emit_lines_to([vt.Line { text: exit_notice(t.id), err: false }], ctx.theme, mut ctx.out)?
-    return 0
+    return code
 }
 
 /// EOF 残行（已无待回填的空闲编辑器）及回合接线测试。
@@ -2366,92 +2669,10 @@ priv fn raw_loop_to(on_submit: str -> (), now_ns: u64, th: vt.Theme, mut out: Vt
 /// 差异（有意）：本面无 Turn/home/ctx——不跑 slash 分派、/editor prefill、
 /// 图片占位与回合引擎，提交只回调 on_submit；补全只补命令名。
 priv fn raw_edit_loop(mut ed: vt.Editor, on_submit: str -> (), now_ns: u64, mut out: VtOut) -> u8 needs { std.sys.Stdio, std.os.Libc } fails { std.sys.IoError } {
-    out.write_bytes(redraw_prompt(mut ed, []).view_of())?
-    let injected = now_ns != 0
-    let clock = now_ns
-    let scratch: [u8; 1024] = [0; 1024]
-    let chunk = std.bytes.Bytes.new()
-    loop {
-        chunk.clear()
-        let eof = false
-        if injected {
-            let n = std.sys.Stdio.read_in(mut chunk)?
-            if n == 0 { eof = true }
-        } else {
-            // 阻塞等键；消歧截止（孤立 Esc 25ms）收窄 poll，到期空转兑现 expire
-            let now = std.perf.now_ns()
-            let due = vt.Editor.wait_ns(ed, 0)
-            let wait_ms: i32 = if due == 0 {
-                -1
-            } else if due <= now {
-                0
-            } else {
-                let left = (due - now + 999_999) / 1_000_000
-                // left ≤ 2^31-1（i32 安全）；u64→i64→i32 收窄
-                if left > 2_147_483_647 { 2_147_483_647 } else { left.to_i64().to_i32() }
-            }
-            let ready = std.os.term_poll(0, std.os.POLLIN, wait_ms)
-            if ready > 0 {
-                let n = try { std.os.Libc.read(0, mut scratch)? } catch { std.os.Errno { .. } => 0 }
-                if n > 0 { chunk.push_bytes(scratch[0..n.to_u64()]) }
-                if n == 0 { eof = true }
-            }
-        }
-        if injected { clock += 30_000_000 }
-        let now = if injected { clock } else { std.perf.now_ns() }
-        let _ = vt.Editor.feed_bytes(mut ed, chunk.view_of(), now)
-        let edits = vt.Editor.take_edits(mut ed)
-        for e in edits.view_of() {
-            match e {
-                .Submit { text } => {
-                    match vt.classify_line(text) {
-                        .Submit { text: t } => {
-                            // T-51: 提交先清整个提示符块（"you:" 行由回合面打印）
-                            out.write_bytes(vt.Editor.submit_clear(mut ed, t).view_of())?
-                            on_submit(t)
-                        },
-                        .Ignore => (),
-                        .Quit => return 0,
-                        .Eof => return 0,
-                    }
-                },
-                .Quit => return 0,
-                .Clear => (),
-                // T-41: 历史回填已改好输入行，循环尾部统一重绘
-                .HistPrev => (),
-                .HistNext => (),
-                .Complete => {
-                    // raw_edit_loop 无 Turn/home 上下文：只补命令名（skill 参数补全在 vt_run_raw）
-                    let cur = vt.Editor.text(ed)
-                    let n = complete_count(cur)
-                    if n > 0 {
-                        let filled = complete_command(cur, 0)
-                        if !filled.is_empty() { ed.line.input.set_text(filled) }
-                    }
-                },
-                // T-150: 本面无 Turn/dir 上下文（T-17 有意不合并）：不跑编辑器，吞掉不崩
-                .ExternalEdit => (),
-                .Continue => (),
-            }
-        }
-        if eof {
-            // EOF：残行当最后一句（沿 cooked EOF 语义），然后退出
-            let tail = vt.Editor.text(ed)
-            if vt.classify_line(tail) is .Submit { text } {
-                // T-41: EOF 残行没走 Enter（feed 不入库），提交点补记
-                ed.line.record_history(text)
-                out.write_bytes(vt.Editor.submit_clear(mut ed, text).view_of())?
-                on_submit(text)
-            }
-            return 0
-        }
-        // 每次喂入后都重绘本行（含提交后空编辑器 → "\r> "，提示符不断档）；
-        // 有字节/有决策/有消歧到期才写，纯空转不刷屏
-        if chunk.len() > 0 || edits.len() > 0 || vt.Editor.wait_ns(ed, 0) != 0 {
-            out.write_bytes(redraw_prompt(mut ed, []).view_of())?
-        }
-    }
-    return 0
+    // T-156: Capture 镜像面走共用 driver 的 Bare 模式（决策在 input_step）。
+    // 本面无 Turn/home/ctx——不跑 slash 分派、/editor prefill、图片占位与
+    // 回合引擎，提交只回调 on_submit；补全只补命令名。
+    return bare_drive(mut ed, on_submit, now_ns, mut out)?
 }
 
 /// 非阻塞读一批；一次 tick 最多取 1024 字节，连续粘贴也要留机会处理输出。
