@@ -51,7 +51,7 @@ blood-code/            # 仓库根：PLAN.md fixtures/ Makefile bin/(gitignore)
 
 ## 7. 里程碑台账
 
-M0–M5 + T-16..T-164 完成；当前 912 测试绿，blood 0.0.26。逐条留档（sha + 测试数）见 `PLAN-archive.md`。
+M0–M5 + T-16..T-165 完成；当前 913 测试绿，blood 0.0.26。逐条留档（sha + 测试数）见 `PLAN-archive.md`。
 
 ### 未完成
 
@@ -72,7 +72,7 @@ M0–M5 + T-16..T-164 完成；当前 912 测试绿，blood 0.0.26。逐条留�
 
 已知取舍：多逻辑行（含 `\n`）块文本变化仍整块重绘（T-51 逐字节锁测试不可改）；caret-only 与空闲零写对多行同样生效。不做：`vt/main.blood` 几何（wrap/LineState/block_render）、markdown、theme。
 
-验收口径（沿用）：`blood check`；`BLOOD_NO_VERDICT_CACHE=1 blood test` 全绿；`blood lint` warning+advice ≤76；`make build`；`make tui-golden` 3 场景逐字节不变；`make tui-lab` 7 场景；`make audit` 33/33。
+验收口径（沿用）：`blood check`；`BLOOD_NO_VERDICT_CACHE=1 blood test` 全绿；`blood lint` warning+advice ≤76；`make build`；`make tui-golden` 3 场景逐字节不变；`make tui-lab` 8 场景；`make audit` 33/33。
 
 ## 8. 速查与活页
 
@@ -106,7 +106,8 @@ M0–M5 + T-16..T-164 完成；当前 912 测试绿，blood 0.0.26。逐条留�
 
 ### 已完成（留档）
 
-逐条明细（T-16..T-164 的 sha、测试数、要点）见 `PLAN-archive.md`；近期：
+逐条明细（T-16..T-165 的 sha、测试数、要点）见 `PLAN-archive.md`；近期：
+- T-165 `b314e38`+`1719b0b`（913）：键入后 Tab 补全用陈旧 origin 覆盖新键入（`/skills con<Tab>` → `/skills `）——T-156 统一 driver 后普通字符键入是 `.Continue`、不入 `ed.edits`，轮换只在编辑事件上重置；driver 改按字节批次收口（`rotation_after_bytes`），新增 tui_lab `skills-tab` 场景。
 - T-164 `56e523d`+`a8c1532`（912）：resume 预填/重绘把 `/compact` 块摘要（`[conversation summary] bN seq A..B…`）当普通 user 消息渲染成 `you #N` 并占编号；摘要判据改为前缀 `[conversation summary]`（旧平铺头与块消息头同判）→ dim 摘要行、不占编号。
 - T-163 `fe76f55`+`（补）`（909）：修增量重绘光标落点（`vt/frame.blood` 行宽即绝对列不再叠 GUTTER+2；行宽改 `vis_width` —— dark/light 提示符带 SGR，`str_width` 把转义当可见宽导致光标左偏）；`scripts/tui_golden.py` 首帧等首输出再起静止窗（修慢启动时键入被行规程回显的假红）。
 - T-161 `ef1024f`（899）/ T-162 `867550d`（890）（合并后 903 绿）：PR 清理——10 个 open PR 的 fix 在现 main 重新落地（/resume 7 项：64KiB UTF-8 截断、精确 id 越 20 条、cwd 先筛后读 preview、切会话编号/标题、空回车取消待选、argv 多余参数；vt/config/skills 3 项：粘贴 CR、settings 读错区分、未闭合 frontmatter）。

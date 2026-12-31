@@ -110,3 +110,10 @@ tape 回放：`BLOOD_CODE_RECORD=<path>` 录二进制 tape（头 magic + 帧 `(d
 - 根因：T-106 的摘要判据只认旧平铺头 `"[conversation summary]\n"`；T-87 的块消息头是 `"[conversation summary] bN seq A..B\n…"`，两条判据都没命中 → 走普通 user 分支（`user_line` + `user_n += 1`）。
 - 修：`vt/main.blood` 新增 `is_summary_msg`（前缀 `[conversation summary]`，平铺/块同判）与 `summary_text`（去掉头与换行/空格）；`count_user_msgs`、`prefill_recent_lines`（total / skipped / user_n / 渲染）统一用它 → dim `· [conversation summary] …` 摘要行，不占编号。
 - 测试 3 条（`vt/main_tests.blood` 2 + `cli/vt_tests.blood` 1：块摘要 dim 行、不占号、`prefill_recent_lines` 计数与编号、`/resume` 重绘线路）；red 3/3 → green 3/3，全量 909 → 912。
+
+## T-165（2026-12-31）键入后 Tab 补全用陈旧 origin 覆盖新键入
+
+- 现象：`/skills` Tab → `/skills `，再键入 `con` 后 Tab，输入行回退成 `/skills `（具体 skill 名补不出来）；用户报「slash skills 没法补全具体 skill name 了」。
+- 根因：T-156 统一 driver（`input_step`/`input_advance`）时，「有新键入 → 结束本轮 Tab 轮换」的重置只留在 `input_advance` 的 `_` 臂；而 `feed_bytes` 只把非 `.Continue` 决策入 `ed.edits`，普通字符键入不产生编辑事件 → 该重置永不触发。下一次 Tab 仍用首次 Tab 的 `complete_origin`（`/skills`）重算候选，把新键入整行覆盖。
+- 修：`cli/vt_session.blood` 新增 `rotation_after_bytes(idx, origin, typed)`（typed = 本批有非 Tab 的新键入）；`bare_drive`/`suggest_drive` 在 feed 之后、处理编辑之前按字节批次收口 `complete_idx`/`complete_origin`；同批含 `.Complete` 或空批不收口。纯 `input_step`/`input_advance` 语义不变。
+- 测试：`cli/vt_input_tests.blood` 纯函数 1 条；`scripts/tui_lab.py` 新场景 `skills-tab`（lab home 造 `~/.claude/skills/conductor`；`/sk<Tab>` → `/skills`，键入 `con` → `/skills con`，Tab → `/skills conductor`）+ 录 tape `fixtures/tui_lab/skills-tab.tape`。red：纯函数未定义、skills-tab `FAIL: screen does not contain '/skills conductor'`；green 后 913/913，门禁全过（lint 41w+35a=76，tui-golden 3/3，tui-lab 8，audit 33/33）。
