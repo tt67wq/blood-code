@@ -51,7 +51,7 @@ blood-code/            # 仓库根：PLAN.md fixtures/ Makefile bin/(gitignore)
 
 ## 7. 里程碑台账
 
-M0–M5 + T-16..T-162 完成；当前 899 测试绿，blood 0.0.26。逐条留档（sha + 测试数）见 `PLAN-archive.md`。
+M0–M5 + T-16..T-162 完成；当前 903 测试绿，blood 0.0.26。逐条留档（sha + 测试数）见 `PLAN-archive.md`。
 
 ### 未完成
 
@@ -107,7 +107,7 @@ M0–M5 + T-16..T-162 完成；当前 899 测试绿，blood 0.0.26。逐条留�
 ### 已完成（留档）
 
 逐条明细（T-16..T-162 的 sha、测试数、要点）见 `PLAN-archive.md`；近期：
-- T-161 `ef1024f`（899）/ T-162 `867550d`（890）：PR 清理——10 个 open PR 的 fix 在现 main 重新落地（/resume 7 项：64KiB UTF-8 截断、精确 id 越 20 条、cwd 先筛后读 preview、切会话编号/标题、空回车取消待选、argv 多余参数；vt/config/skills 3 项：粘贴 CR、settings 读错区分、未闭合 frontmatter）。
+- T-161 `ef1024f`（899）/ T-162 `867550d`（890）（合并后 903 绿）：PR 清理——10 个 open PR 的 fix 在现 main 重新落地（/resume 7 项：64KiB UTF-8 截断、精确 id 越 20 条、cwd 先筛后读 preview、切会话编号/标题、空回车取消待选、argv 多余参数；vt/config/skills 3 项：粘贴 CR、settings 读错区分、未闭合 frontmatter）。
 - T-160 `4d896cd`（886）：vt/main.blood 几何纯搬家（wrap→`vt/wrap.blood`、block_geom→`vt/block_geom.blood`；main 1898→1230 行）。
 - T-153..T-159 `1e39618..03d08b8`（843→883）：vt.blood 结构优化 P0–P5（见 §7）。
 - T-150 `e1ba91d` / T-151 `93e316e` / T-152 `041d2e9`（838→843）：Ctrl+G 外部编辑器 + 两处 flaky 根治（`test_port(tag)` / `vt_test_port(tag)`）。
