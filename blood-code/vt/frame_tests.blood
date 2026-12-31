@@ -114,3 +114,45 @@ test "vt t159 painter: caret-only move emits motion but no line rewrite" {
     assert !s.contains("abc")
     assert ed.geom is .Some(g) && g.caret_col == 5
 }
+
+// ---- T-163: 增量路径的光标落点（键入后光标须在行尾/光标位，不得左偏）----
+
+test "vt t163 painter: typing from the hint frame leaves the caret at the end of the text" {
+    let ed = t159_painter_ed(80)
+    let p = FramePainter.new()
+    let _ = p.hint(mut ed)
+    let text = "回收worker吧"
+    let seq = p.paint(mut ed, text, std.bytes.of_str(text).len(), "")
+    let s = seq.to_str()?
+    assert s.contains(text)
+    // 行文本写完即光标在行尾：末尾不得再跟水平回跳
+    assert s.ends_with("\u{1b}[K")
+    assert ed.geom is .Some(g) && g.caret_col == 16
+}
+
+test "vt t163 painter: changed row with the caret mid-line backs up to the caret column only" {
+    let ed = t159_painter_ed(80)
+    let p = FramePainter.new()
+    let _ = p.paint(mut ed, "hello", 5, "")
+    let seq = p.paint(mut ed, "hexlo", 3, "")
+    let s = seq.to_str()?
+    assert s.contains("hexlo")
+    // "  > hexlo" 宽 9 → 光标列 7（4 + 3）：只回退 2 列
+    assert s.ends_with("\u{1b}[2D")
+    assert ed.geom is .Some(g) && g.caret_col == 7
+}
+
+test "vt t163 painter: typing char by char keeps the caret at the right end" {
+    let ed = t159_painter_ed(80)
+    let p = FramePainter.new()
+    let _ = p.hint(mut ed)
+    let text = "abc"
+    loop (i: u64 = 1) {
+        let part = text[0..i]
+        let seq = p.paint(mut ed, part, i, "")
+        let s = seq.to_str()?
+        assert s.ends_with("\u{1b}[K")
+        if i + 1 > 3 { break }
+        continue(i + 1)
+    }
+}
