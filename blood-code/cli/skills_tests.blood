@@ -50,6 +50,22 @@ test "skill frontmatter parses name and description (quoted, multiline folded, m
     assert d.description == ""
 }
 
+test "skills ignore unclosed frontmatter so body text cannot shadow a global skill" {
+    provide { std.sim.SimDisk(), std.sys.SimFs } {
+        std.sys.Fs.make_dir_all("/ws/.agents/skills/local")?
+        std.sys.write_text("/ws/.agents/skills/local/SKILL.md", "---\n# Example\nname: alpha\ndescription: body text\n")?
+        std.sys.Fs.make_dir_all("/home/.claude/skills/alpha")?
+        std.sys.write_text("/home/.claude/skills/alpha/SKILL.md", "---\nname: alpha\ndescription: global skill\n---\n")?
+        let skills = cli.discover_skills("/home", "/ws")?
+        assert skills.len() == 2
+        assert skills[0].name == "local"
+        assert skills[1].path == "/home/.claude/skills/alpha/SKILL.md"
+        let sec = cli.skills_prompt_section("/home", "/ws")?
+        assert sec.contains("- alpha: global skill")
+        assert !sec.contains("body text")
+    }
+}
+
 test "skill prompt section lists name and description, and is empty when no skills" {
     provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home")])?) } {
         let empty = cli.skills_prompt_section("/home", "/ws")?
