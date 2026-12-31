@@ -165,7 +165,9 @@ pub fn FramePainter.paint(mut p: FramePainter, mut ed: Editor, text: str, caret:
         cur_row = row
         // T-163: rows[row] 自带前导（首行 gutter+prompt，续行是折行残段）且
         // 写完从 col0 起算，光标绝对列就是行宽本身——别再叠 GUTTER+2。
-        let rw = std.text.str_width(rows[row])
+        // 提示符带 SGR（dark/light 主题），行宽须按可见宽算（str_width 会把
+        // 转义字节当可打印字符，光标被推到行尾外再回跳一大截）。
+        let rw = vis_width(rows[row])
         cur_col = disp_col(rw, rw, unit)
     }
     // 新 caret 几何（与 block_render 同口径）
