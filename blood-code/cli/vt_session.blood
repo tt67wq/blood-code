@@ -238,7 +238,9 @@ fn run_input_loop(mode: InputMode, mut ed: vt.Editor, on_submit: str -> (), now_
 fn bare_drive(mut ed: vt.Editor, on_submit: str -> (), now_ns: u64, mut out: VtOut) -> u8
     needs { std.sys.Stdio, std.os.Libc } fails { std.sys.IoError }
 {
-    out.write_bytes(redraw_prompt(mut ed, []).view_of())?
+    // T-159: 帧差 painter——同帧 0 字节；外部改写屏幕后 invalidate。
+    let painter = vt.FramePainter.new()
+    out.write_bytes(redraw_prompt_diff(mut painter, mut ed, []).view_of())?
     let injected = now_ns != 0
     let clock = now_ns
     let scratch: [u8; 1024] = [0; 1024]
@@ -285,7 +287,10 @@ fn bare_drive(mut ed: vt.Editor, on_submit: str -> (), now_ns: u64, mut out: VtO
             complete_origin = next.complete_origin.clone()
             for c in cmds.view_of() {
                 match c {
-                    .ClearPrompt { text } => out.write_bytes(vt.Editor.submit_clear(mut ed, text).view_of())?,
+                    .ClearPrompt { text } => {
+                        out.write_bytes(vt.Editor.submit_clear(mut ed, text).view_of())?
+                        painter.invalidate()
+                    },
                     .SubmitText { text } => on_submit(text),
                     .Exit { code } => return code,
                     .CompleteTo { text } => ed.line.input.set_text(text.clone()),
@@ -302,7 +307,10 @@ fn bare_drive(mut ed: vt.Editor, on_submit: str -> (), now_ns: u64, mut out: VtO
             for c in cmds.view_of() {
                 match c {
                     .RecordHistory { text } => ed.line.record_history(text),
-                    .ClearPrompt { text } => out.write_bytes(vt.Editor.submit_clear(mut ed, text).view_of())?,
+                    .ClearPrompt { text } => {
+                        out.write_bytes(vt.Editor.submit_clear(mut ed, text).view_of())?
+                        painter.invalidate()
+                    },
                     .SubmitText { text } => on_submit(text),
                     .Exit { code } => quit = true,
                     _ => (),
@@ -311,11 +319,8 @@ fn bare_drive(mut ed: vt.Editor, on_submit: str -> (), now_ns: u64, mut out: VtO
             if quit { return 0 }
             return 0
         }
-        // 每次喂入后都重绘本行（含提交后空编辑器 → "\r> "，提示符不断档）；
-        // 有字节/有决策/有消歧到期才写，纯空转不刷屏
-        if chunk.len() > 0 || edits.len() > 0 || vt.Editor.wait_ns(ed, 0) != 0 {
-            out.write_bytes(redraw_prompt(mut ed, []).view_of())?
-        }
+        // T-159: 每 tick 走帧差比对——帧没变（含消歧到期空转）0 字节。
+        out.write_bytes(redraw_prompt_diff(mut painter, mut ed, []).view_of())?
     }
     return 0
 }
@@ -395,6 +400,8 @@ fn suggest_drive(mut ed: vt.Editor, mut t: Turn, mut messages: Vec<gateway.ChatM
     let complete_idx: u64 = 0
     let complete_origin = std.bytes.Bytes.new()
     let quitting = false
+    // T-159: 帧差 painter——同帧 0 字节；外部改写屏幕后 invalidate。
+    let painter = vt.FramePainter.new()
     // T-63: 在飞建议（vt_turn 键盘泵同款）：整个输入循环在一个 scope 内，
     // channel/ctl/job 会话级常驻；单任务绑定 join→refork 整值替换。
     let suggest_ch = std.sync.Channel.unbounded<Option<str>>()
@@ -442,7 +449,7 @@ fn suggest_drive(mut ed: vt.Editor, mut t: Turn, mut messages: Vec<gateway.ChatM
                 }
                 if arrived && editor_empty && !expired && got is .Some(sug) {
                     vt.Editor.install_suggestion(mut ed, sug)
-                    ctx.out.write_bytes_ignore(redraw_prompt(mut ed, ctx.pending_images.view_of()).view_of())
+                    ctx.out.write_bytes_ignore(redraw_prompt_diff(mut painter, mut ed, ctx.pending_images.view_of()).view_of())
                 }
             }
         }
@@ -495,6 +502,7 @@ fn suggest_drive(mut ed: vt.Editor, mut t: Turn, mut messages: Vec<gateway.ChatM
                         }
                         // T-51: 提交先清整个提示符块（多行时含续行）再打 "you:" 行
                         ctx.out.write_bytes_ignore(vt.Editor.submit_clear(mut ed, text).view_of())
+                        painter.invalidate()
                     },
                     .SubmitText { text } => {
                         // T-27b: slash 行本地执行（绝不进引擎）；普通文本走原回合路径。
@@ -518,18 +526,20 @@ fn suggest_drive(mut ed: vt.Editor, mut t: Turn, mut messages: Vec<gateway.ChatM
                                         flight_live = true
                                     }
                                 }
-                                ctx.out.write_bytes_ignore(redraw_prompt(mut ed, ctx.pending_images.view_of()).view_of())
+                                painter.invalidate()
+                                ctx.out.write_bytes_ignore(redraw_prompt_diff(mut painter, mut ed, ctx.pending_images.view_of()).view_of())
                             },
                             .Handled => {
                                 // T-52: /editor 编辑结果填回输入栏（可再编辑，Enter 才提交）
                                 apply_prefill(mut ed, mut ctx)
-                                ctx.out.write_bytes_ignore(redraw_prompt(mut ed, ctx.pending_images.view_of()).view_of())
+                                painter.invalidate()
+                                ctx.out.write_bytes_ignore(redraw_prompt_diff(mut painter, mut ed, ctx.pending_images.view_of()).view_of())
                             },
                             .Quit => quitting = true,
                         }
                     },
                     .Exit { .. } => quitting = true,
-                    .Redraw => ctx.out.write_bytes_ignore(redraw_prompt(mut ed, ctx.pending_images.view_of()).view_of()),
+                    .Redraw => ctx.out.write_bytes_ignore(redraw_prompt_diff(mut painter, mut ed, ctx.pending_images.view_of()).view_of()),
                     .CompleteTo { text } => {
                         // ghost 接受走 accept（清 suggestion）；slash 补全只改输入行
                         let _ = vt.Editor.accept_suggestion(mut ed)
@@ -538,6 +548,7 @@ fn suggest_drive(mut ed: vt.Editor, mut t: Turn, mut messages: Vec<gateway.ChatM
                     .ExternalEdit => {
                         // T-150: Ctrl+G 空闲 → 外部编辑器编辑当前草稿（不提交）
                         external_edit_step(mut ed, t.dir, mut ctx)
+                        painter.invalidate()
                     },
                     .RecordHistory { text } => ed.line.record_history(text),
                 }
@@ -552,7 +563,10 @@ fn suggest_drive(mut ed: vt.Editor, mut t: Turn, mut messages: Vec<gateway.ChatM
             for c in cmds.view_of() {
                 match c {
                     .RecordHistory { text } => ed.line.record_history(text),
-                    .ClearPrompt { text } => ctx.out.write_bytes_ignore(vt.Editor.submit_clear(mut ed, text).view_of()),
+                    .ClearPrompt { text } => {
+                        ctx.out.write_bytes_ignore(vt.Editor.submit_clear(mut ed, text).view_of())
+                        painter.invalidate()
+                    },
                     .SubmitText { text } => {
                         match t63_submit(text, mut t, mut messages, budget, mut ctx) {
                             .Engine { text: input } => { let _ = run_turn_held(mut t, mut messages, budget, input, mut ctx) },
@@ -566,9 +580,8 @@ fn suggest_drive(mut ed: vt.Editor, mut t: Turn, mut messages: Vec<gateway.ChatM
             }
             break
         }
-        if chunk.len() > 0 || edits.len() > 0 || vt.Editor.wait_ns(ed, 0) != 0 {
-            ctx.out.write_bytes_ignore(redraw_prompt(mut ed, ctx.pending_images.view_of()).view_of())
-        }
+        // T-159: 每 tick 走帧差比对——帧没变（含消歧到期空转）0 字节。
+        ctx.out.write_bytes_ignore(redraw_prompt_diff(mut painter, mut ed, ctx.pending_images.view_of()).view_of())
     }
     // T-63: 退出收尾：ghost 清掉、cancel 在飞请求；scope 退出自动 join
     vt.Editor.dismiss_suggestion(mut ed)

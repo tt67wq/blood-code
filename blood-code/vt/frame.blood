@@ -1,0 +1,207 @@
+namespace vt
+
+// ---- T-159: 帧差 painter（提示符块只发变化行；空闲 0 字节）----
+// FramePainter 持有「上次整帧」的物理行文本（不含 ANSI 控制）。
+// paint(ed, text, caret, prefix)：
+//   首绘 / invalidate 后 / 行数变化 / 非末行变化 → 走 block_render 整块
+//   （首绘字节与旧路径完全一致，golden 不破）；
+//   同帧同 caret → 空序列（0 字节）；
+//   同帧仅 caret 动 → 只发光标移动；
+//   仅末物理行变化 → 光标移到该行行首只重写该行（\x1b[K 清尾）。
+// paint 同步更新 ed.geom（与 block_render 同一几何口径），
+// submit_clear 等既有路径不受影响。
+
+/// 上次整帧的物理行（显示文本，含 gutter/前缀；不含 ANSI）。
+pub struct FramePainter {
+    rows: Vec<str> = Vec.new(),
+    /// 上次帧 caret 字节偏移（text 坐标系）。
+    caret: u64 = 0,
+    /// 上次帧的完整文本（含前缀；判「同帧」用）。
+    text: str = "",
+    /// 是否已有整帧在屏（false = 下次走整块）。
+    live: bool = false,
+    /// hint（placeholder/ghost）帧的显示文本（Some = 上次画的是 hint 帧）。
+    hint_key: Option<str> = .None,
+}
+
+pub fn FramePainter.new() -> FramePainter {
+    return FramePainter {}
+}
+
+/// 屏上块已被外部路径改写（submit_clear/enter/leave/整块 redraw）后调用：
+/// 下次 paint 强制走整块路径。
+pub fn FramePainter.invalidate(mut p: FramePainter) {
+    p.live = false
+    p.rows.clear()
+    p.hint_key = .None
+}
+
+/// hint 帧（空输入 + 无前缀）：placeholder / ghost 文本，dim 样式与
+/// Editor.redraw_hint 完全一致；同 hint 文本重复画 → 0 字节。
+/// 后续键入走 paint：rows 比对发现变化只重写该行。
+pub fn FramePainter.hint(mut p: FramePainter, mut ed: Editor) -> std.bytes.Bytes {
+    let cols = ed.line.cols.to_u64()
+    let u = usable_cols(cols)
+    let limit = if u == 0 { PLACEHOLDER.len() } else if u > 2 { u - 2 } else { 0 }
+    let hint_text = match Editor.visible_suggestion(ed) {
+        .Some(s) => s,
+        .None => PLACEHOLDER,
+    }
+    let ph = clip_width(hint_text, limit)
+    if p.live && p.hint_key is .Some(k) && k == ph {
+        return std.bytes.Bytes.new()
+    }
+    let seq = Editor.redraw_hint(mut ed, "", true)
+    p.rows.clear()
+    p.rows.push("${std.text.repeat(" ", GUTTER)}${ed.theme.prompt}${ph}")
+    p.text = ""
+    p.caret = 0
+    p.hint_key = .Some(ph)
+    p.live = true
+    return seq
+}
+
+/// 物理行拆分（与 block_render 同口径：GUTTER+2 前导、unit 折行、CJK=2）。
+/// 返回逐物理行显示文本；折行按显示宽切簇边界。
+fn frame_rows(text: str, prefix: str, cols: u64, th: Theme) -> Vec<str> {
+    let rows = Vec.new<str>()
+    let unit = block_unit(cols)
+    let lines = text.split("\n")
+    loop (i: u64 = 0) {
+        let lead = if i == 0 { "${std.text.repeat(" ", GUTTER)}${th.prompt}" } else { std.text.repeat(" ", GUTTER + 2) }
+        let line = lines[i]
+        if unit == 0 {
+            rows.push("${lead}${line}")
+        } else {
+            // 首物理行容量 = unit - 前导显示宽；续行满 unit
+            let lead_w = if i == 0 { GUTTER + 2 } else { GUTTER + 2 }
+            let cap = if unit > lead_w { unit - lead_w } else { 1 }
+            let at: u64 = 0
+            let cur = ""
+            let cur_w: u64 = 0
+            let first = true
+            while at < line.len() {
+                let d = std.text.decode_char(line, at)
+                let part = line[at..at + d.len]
+                let w = std.text.str_width(part)
+                let limit = if first { cap } else { unit }
+                if cur_w + w > limit && cur_w > 0 {
+                    rows.push(if first { "${lead}${cur}" } else { cur.clone() })
+                    first = false
+                    cur = ""
+                    cur_w = 0
+                }
+                cur.push(part)
+                cur_w += w
+                at += d.len
+            }
+            rows.push(if first { "${lead}${cur}" } else { cur.clone() })
+        }
+        if i + 1 >= lines.len() { break }
+        continue(i + 1)
+    }
+    return rows
+}
+
+/// 帧差重绘。text 含前缀（prefix 拼在首行前）；caret 为 text 坐标字节偏移。
+/// 返回写入序列（可能为空）并更新 ed.geom。
+pub fn FramePainter.paint(mut p: FramePainter, mut ed: Editor, text: str, caret: u64, prefix: str) -> std.bytes.Bytes {
+    let cols = ed.line.cols.to_u64()
+    let full_text = "${prefix}${text}"
+    let full_caret = prefix.len() + caret
+    let rows = frame_rows(full_text, prefix, cols, ed.theme)
+    // 整块路径：首绘 / invalidate / 行数变化
+    let need_full = !p.live || rows.len() != p.rows.len()
+    if need_full {
+        let r = block_render(full_text, full_caret, cols, ed.geom, ed.theme)
+        ed.geom = .Some(r.geom)
+        p.rows = rows
+        p.text = full_text
+        p.caret = full_caret
+        p.hint_key = .None
+        p.live = true
+        return r.seq
+    }
+    // 变化行集合（行数相同；只重写变化的物理行，其余不发）
+    let changed = Vec.new<u64>()
+    loop (i: u64 = 0) {
+        if rows[i] != p.rows[i] { changed.push(i) }
+        if i + 1 >= rows.len() { break }
+        continue(i + 1)
+    }
+    if changed.len() == 0 && full_caret == p.caret {
+        return std.bytes.Bytes.new()
+    }
+    let g = match ed.geom {
+        .Some(g) => g,
+        .None => BlockGeom { caret_row: 0, caret_col: 0, total: rows.len() },
+    }
+    // T-51 字节形态锁：多逻辑行块的文本变化保持整块重画字节（既有
+    // 回归测试逐字节断言该形态，语义不可改）；单逻辑行（含 DECAWM
+    // 折行）走增量——常见键入即此路径。空闲 0 字节与 caret-only 移动
+    // 对多行同样生效。
+    let last_log = std.bytes.count_byte(std.bytes.of_str(full_text).view_of(), 10u8)
+    if changed.len() > 0 && last_log > 0 {
+        let r = block_render(full_text, full_caret, cols, ed.geom, ed.theme)
+        ed.geom = .Some(r.geom)
+        p.rows = rows
+        p.text = full_text
+        p.caret = full_caret
+        p.hint_key = .None
+        p.live = true
+        return r.seq
+    }
+    let out = std.bytes.Bytes.new()
+    let unit = block_unit(cols)
+    // 光标从上次 caret 物理位置逐变化行重写（纵向移动 + \r + 行文本 + 清尾）
+    let cur_row = g.caret_row
+    let cur_col = g.caret_col
+    for row in changed.view_of() {
+        if cur_row > row { out.push_str("\u{1b}[${cur_row - row}A") }
+        if row > cur_row { out.push_str("\u{1b}[${row - cur_row}B") }
+        out.push_str("\r")
+        out.push_str(rows[row])
+        out.push_str("\u{1b}[K")
+        cur_row = row
+        let w = GUTTER + 2 + std.text.str_width(rows[row])
+        cur_col = disp_col(w, w, unit)
+    }
+    // 新 caret 几何（与 block_render 同口径）
+    let cb = std.num.min(full_caret, full_text.len())
+    let pre = full_text[0..cb]
+    let caret_log = std.bytes.count_byte(std.bytes.of_str(pre).view_of(), 10u8)
+    let line_start = match std.bytes.rfind_byte(std.bytes.of_str(pre).view_of(), 10u8) {
+        .Some(i) => i + 1,
+        .None => 0u64,
+    }
+    let caret_col_abs = GUTTER + 2 + std.text.str_width(pre[line_start..pre.len()])
+    let line_w = GUTTER + 2 + std.text.str_width(full_text.split("\n")[caret_log])
+    // 逻辑行 → 物理行偏移（前面逻辑行的物理行数 + 行内折行）
+    let lines = full_text.split("\n")
+    let phys_of = Vec.new<u64>()
+    loop (i: u64 = 0) {
+        let w = GUTTER + 2 + std.text.str_width(lines[i])
+        let ph = if unit == 0 { 1 } else { std.num.max<u64>(1, (w + unit - 1) / unit) }
+        phys_of.push(ph)
+        if i + 1 >= lines.len() { break }
+        continue(i + 1)
+    }
+    let before: u64 = 0
+    loop (i: u64 = 0) {
+        if i >= caret_log { break }
+        before += phys_of[i]
+        continue(i + 1)
+    }
+    let caret_phys_row = before + disp_row(caret_col_abs, line_w, unit)
+    let caret_phys_col = disp_col(caret_col_abs, line_w, unit)
+    if cur_row > caret_phys_row { out.push_str("\u{1b}[${cur_row - caret_phys_row}A") }
+    if caret_phys_row > cur_row { out.push_str("\u{1b}[${caret_phys_row - cur_row}B") }
+    if caret_phys_col > cur_col { out.push_str("\u{1b}[${caret_phys_col - cur_col}C") }
+    if cur_col > caret_phys_col { out.push_str("\u{1b}[${cur_col - caret_phys_col}D") }
+    ed.geom = .Some(BlockGeom { caret_row: caret_phys_row, caret_col: caret_phys_col, total: rows.len() })
+    p.rows = rows
+    p.text = full_text
+    p.caret = full_caret
+    p.hint_key = .None
+    return out
+}

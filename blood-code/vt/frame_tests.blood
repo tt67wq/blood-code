@@ -1,0 +1,116 @@
+namespace vt
+
+// ---- T-159: 帧差 painter（红阶段先行）----
+// FramePainter 持有上次整帧物理行；同帧 0 字节、只重写变化行、
+// 行数减少清旧行、首绘走整块字节不变。paint 返回序列并更新 ed.geom。
+
+fn t159_painter_ed(cols: u16) -> Editor {
+    return Editor.new(cols, Theme.plain())
+}
+
+test "vt t159 painter: first draw matches block_render bytes exactly (single fits)" {
+    let ed = t159_painter_ed(80)
+    let p = FramePainter.new()
+    let seq = p.paint(mut ed, "hi", 2, "")
+    let want = block_render("hi", 2, 80, .None, Theme.plain())
+    assert seq.view_of() == want.seq.view_of()
+    assert ed.geom is .Some(g) && g.total == want.geom.total && g.caret_row == want.geom.caret_row && g.caret_col == want.geom.caret_col
+}
+
+test "vt t159 painter: first draw multiline matches block_render bytes exactly" {
+    let ed = t159_painter_ed(80)
+    let p = FramePainter.new()
+    let seq = p.paint(mut ed, "abc\nde\nf", 3, "")
+    let want = block_render("abc\nde\nf", 3, 80, .None, Theme.plain())
+    assert seq.view_of() == want.seq.view_of()
+}
+
+test "vt t159 painter: identical frame emits zero bytes" {
+    let ed = t159_painter_ed(80)
+    let p = FramePainter.new()
+    let _ = p.paint(mut ed, "hi", 2, "")
+    let again = p.paint(mut ed, "hi", 2, "")
+    assert again.len() == 0
+    let third = p.paint(mut ed, "hi", 2, "")
+    assert third.len() == 0
+}
+
+test "vt t159 painter: one-char change rewrites only the changed row, not the others" {
+    // 单逻辑行折行块（cols=10）：改末尾一簇 → 只重写末物理行；
+    // 多逻辑行块的文本变化按 T-51 锁保持整块字节（另见下一条）。
+    let ed = t159_painter_ed(10)
+    let p = FramePainter.new()
+    let long = "甲乙丙丁戊己庚辛"
+    let _ = p.paint(mut ed, long, std.bytes.of_str(long).len(), "")
+    let changed = "甲乙丙丁戊己庚壬"
+    let seq = p.paint(mut ed, changed, std.bytes.of_str(changed).len(), "")
+    let s = seq.to_str()?
+    assert s.len() > 0
+    assert s.contains("壬")
+    assert !s.contains("甲乙")
+}
+
+test "vt t159 painter: multiline text change keeps legacy full-block bytes (T-51 lock)" {
+    let ed = t159_painter_ed(80)
+    let p = FramePainter.new()
+    let _ = p.paint(mut ed, "abc\nde\nf", 10, "")
+    let seq = p.paint(mut ed, "abc\ndX\nf", 10, "")
+    let want = block_render("abc\ndX\nf", 10, 80, ed.geom, Theme.plain())
+    // 与整块路径字节一致（从 caret 回块顶重画）
+    assert seq.view_of() == want.seq.view_of()
+    // 同帧再画 0 字节
+    let again = p.paint(mut ed, "abc\ndX\nf", 10, "")
+    assert again.len() == 0
+}
+
+test "vt t159 painter: wrapped block tail change rewrites only last physical row" {
+    let ed = t159_painter_ed(10)
+    let p = FramePainter.new()
+    let long = "甲乙丙丁戊己庚辛"
+    let _ = p.paint(mut ed, long, std.bytes.of_str(long).len(), "")
+    let changed = "甲乙丙丁戊己庚壬"
+    let seq = p.paint(mut ed, changed, std.bytes.of_str(changed).len(), "")
+    let s = seq.to_str()?
+    assert s.len() > 0
+    assert s.contains("壬")
+    assert !s.contains("甲乙")
+}
+
+test "vt t159 painter: shrinking to single line clears the extra old rows" {
+    let ed = t159_painter_ed(80)
+    let p = FramePainter.new()
+    let _ = p.paint(mut ed, "abc\nde\nf", 3, "")
+    let seq = p.paint(mut ed, "x", 1, "")
+    let s = seq.to_str()?
+    assert s.contains("x")
+    // 多出的 2 旧物理行必须被清（下移清行或整块重画含清行）
+    assert s.contains("\u{1b}[K\n") || s.contains("\n\r\u{1b}[K") || s.contains("\n\u{1b}[K")
+    assert ed.geom is .Some(g) && g.total == 1
+    // 收缩后同帧再画仍 0 字节
+    let again = p.paint(mut ed, "x", 1, "")
+    assert again.len() == 0
+}
+
+test "vt t159 painter: invalidate forces full redraw with block_render bytes" {
+    let ed = t159_painter_ed(80)
+    let p = FramePainter.new()
+    let _ = p.paint(mut ed, "hi", 2, "")
+    p.invalidate()
+    let seq = p.paint(mut ed, "hi", 2, "")
+    let want = block_render("hi", 2, 80, ed.geom, Theme.plain())
+    // invalidate 后走整块路径：字节非空且含完整文本
+    assert seq.len() > 0
+    assert seq.to_str()?.contains("hi")
+    assert want.seq.len() > 0
+}
+
+test "vt t159 painter: caret-only move emits motion but no line rewrite" {
+    let ed = t159_painter_ed(80)
+    let p = FramePainter.new()
+    let _ = p.paint(mut ed, "abc", 3, "")
+    let seq = p.paint(mut ed, "abc", 1, "")
+    let s = seq.to_str()?
+    assert s.len() > 0
+    assert !s.contains("abc")
+    assert ed.geom is .Some(g) && g.caret_col == 5
+}

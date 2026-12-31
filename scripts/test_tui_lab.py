@@ -11,6 +11,7 @@ import io
 import struct
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -384,6 +385,53 @@ class ScenarioSetTests(unittest.TestCase):
             self.assertTrue(by_name[name].legacy)
 
 
+
+
+
+class IdleQuietTests(unittest.TestCase):
+    """T-159: idle(ms)/assert_quiet accounting is pure byte counting."""
+
+    class _FakeRunner:
+        """Minimal stand-in exercising Runner.idle/assert_quiet logic."""
+
+        def __init__(self, chunks):
+            self._chunks = list(chunks)
+            self.eof = False
+
+        def _poll_read(self, wait):
+            if self._chunks:
+                return self._chunks.pop(0)
+            time.sleep(min(wait, 0.01))
+            return None
+
+    def test_idle_counts_out_bytes_and_assert_quiet_fails(self):
+        r = self._FakeRunner([b"abc", b"de"])
+        tui_lab.Runner.idle(r, 30)
+        self.assertEqual(r._idle_bytes, 5)
+        with self.assertRaises(tui_lab.ScenarioFailed):
+            tui_lab.Runner.assert_quiet(r)
+
+    def test_idle_zero_bytes_assert_quiet_passes(self):
+        r = self._FakeRunner([])
+        tui_lab.Runner.idle(r, 30)
+        self.assertEqual(r._idle_bytes, 0)
+        tui_lab.Runner.assert_quiet(r)  # must not raise
+
+    def test_assert_quiet_without_idle_fails(self):
+        r = self._FakeRunner([])
+        with self.assertRaises(tui_lab.ScenarioFailed):
+            tui_lab.Runner.assert_quiet(r)
+
+    def test_idle_scenario_registered(self):
+        names = [s.name for s in tui_lab.SCENARIOS]
+        self.assertIn("idle", names)
+        idle = next(s for s in tui_lab.SCENARIOS if s.name == "idle")
+        ops = [step[0] for step in idle.steps]
+        self.assertIn("idle", ops)
+        self.assertIn("assert_quiet", ops)
+        ms = next(step[1] for step in idle.steps if step[0] == "idle")
+        self.assertGreaterEqual(ms, 1000)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
-

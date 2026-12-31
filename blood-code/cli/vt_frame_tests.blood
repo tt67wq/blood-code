@@ -1,0 +1,55 @@
+namespace cli
+
+// ---- T-159: 空闲零写 + 差异绘制接线（红阶段先行）----
+// bare_drive 注入时钟：ESC 消歧截止空转期间 0 字节；键入一字符的增量
+// 重绘字节数 < 旧整块重绘（写死上界）。
+
+test "vt t159 wiring: bare_drive idle ambiguity ticks write zero bytes" {
+    provide { std.sys.Stdio.Capture, std.os.Libc } {
+        std.sys.Stdio.Capture.set_tty(true)
+        // 孤立 ESC：25ms 消歧窗口；注入时钟每 read 推进 30ms，
+        // read 返回 0 字节即 EOF——用 feed 空批制造纯空转 tick。
+        // Capture.read_in 喂尽返回 0（EOF），所以空转用「ESC 后跟 q\r」：
+        // ESC 到期兑现 Clear（无输入变化）那一 tick 不得写整块。
+        std.sys.Stdio.Capture.feed_text("\x1b")
+        let out = vt_out_capture()
+        let ed = vt.Editor.new(80, vt.Theme.plain())
+        let got = Vec.new<str>()
+        let code = bare_drive(mut ed, { text => got.push(text.clone()) }, 1_000_000, mut out)?
+        assert code == 0
+        let s = vt_out_stdout_text(out)?
+        // 首绘 placeholder 允许；ESC 到期 Clear 的空转 tick 之后不得再有整块重发：
+        // placeholder 文本在捕获里至多出现一次（旧实现每 tick 重发）。
+        let first = s.find("输入消息")?
+        let rest = s[first + "输入消息".len()..]
+        assert !rest.contains("输入消息")
+    }
+}
+
+test "vt t159 wiring: bare_drive keystroke redraw is smaller than full block redraw" {
+    provide { std.sys.Stdio.Capture, std.os.Libc } {
+        std.sys.Stdio.Capture.set_tty(true)
+        std.sys.Stdio.Capture.feed_text("ab")
+        let out = vt_out_capture()
+        let ed = vt.Editor.new(80, vt.Theme.plain())
+        let got = Vec.new<str>()
+        let code = bare_drive(mut ed, { text => got.push(text.clone()) }, 1_000_000, mut out)?
+        assert code == 0
+        let s = vt_out_stdout_text(out)?
+        // 差异绘制：'a'、'ab' 两次键入的总写入 < 旧整块路径三次整块重绘
+        let full = block_full_redraw_len()
+        assert s.len() < full
+    }
+}
+
+/// 旧实现整块重绘的字节上界参照：placeholder 首绘 + 2 次整块（'a'、'ab'）
+/// + EOF 收尾。差异绘制必须显著小于它。
+fn block_full_redraw_len() -> u64 {
+    let ed = vt.Editor.new(80, vt.Theme.plain())
+    let first = vt.Editor.redraw_hint(mut ed, "", true).len()
+    ed.line.input.set_text("a")
+    let a = vt.Editor.redraw_hint(mut ed, "", true).len()
+    ed.line.input.set_text("ab")
+    let b = vt.Editor.redraw_hint(mut ed, "", true).len()
+    return first + a + b
+}
