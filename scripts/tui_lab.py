@@ -601,6 +601,16 @@ SCENARIOS = [
         ("screen_contains", "hello tui lab"),
         ("screen_not_contains", "you:"),
     ]),
+    # T-159: idle zero-write. After /help settles, a >=1s silent window must
+    # contain no out bytes at all (no redraw spam while nothing changes).
+    Scenario("idle", [
+        ("wait_stable",),
+        ("keys", b"/help\r"),
+        ("wait_stable",),
+        ("idle", 1000),
+        ("assert_quiet",),
+        ("screen_contains", "/help"),
+    ]),
 ]
 
 
