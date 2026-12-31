@@ -1,0 +1,279 @@
+namespace vt
+
+// ---- T-160: 自绘提示符块几何 + 清块/进出序列（自 main.blood 纯搬家，语义不变）----
+
+/// 提示符 + 输入块的重绘序列（T-51 无状态规格对照面；T-54 起真路径走
+/// block_render 几何状态，此面仅测试锁字节形态，priv 不出包）。
+/// 单行旧形态（\r + "> " + 文本 + 清行尾 + 同行光标回跳）；多行首行 "> "、
+/// 续行两空格缩进，逐行清尾 ESC[K，画完按显示列（CJK 2 列）移回光标行列。
+/// caret_cells 单行 = 光标前缀显示宽度；多行 = 光标字节偏移（拆行列用）。
+priv fn redraw_seq(text: str, caret_cells: u64, cols: u64, th: Theme) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    if !text.contains("\n") {
+        out.push_str("\r")
+        out.push_str(std.text.repeat(" ", GUTTER))
+        out.push_str(th.prompt)
+        out.push_str(text)
+        out.push_str("\u{1b}[K")
+        let total = std.text.str_width(text)
+        if caret_cells < total {
+            out.push_str("\u{1b}[${total - caret_cells}D")
+        }
+        return out
+    }
+    // T-58: 折行口径 = GUTTER + usable；绝对列 = GUTTER + 内容列
+    let unit = block_unit(cols)
+    let rows = Vec.new<u64>()
+    let starts = Vec.new<u64>()
+    let widths = Vec.new<u64>()
+    let at: u64 = 0
+    loop {
+        let end = text.find_from("\n", at) ?? text.len()
+        let w = GUTTER + 2 + std.text.str_width(text[at..end])
+        let phys = if unit == 0 { 1 } else { (w + unit - 1) / unit }
+        rows.push(if phys == 0 { 1 } else { phys })
+        starts.push(at)
+        widths.push(w)
+        if end == text.len() { break }
+        at = end + 1
+    }
+    // 光标行列：按字节前缀数换行定行，行内 str_width 定显示列（+2 列前缀）
+    let caret = if caret_cells > text.len() { text.len() } else { caret_cells }
+    let prefix = text[0..caret]
+    let caret_row = std.bytes.count_byte(std.bytes.of_str(prefix).view_of(), 10u8)
+    let line_start = match std.bytes.rfind_byte(std.bytes.of_str(prefix).view_of(), 10u8) {
+        .Some(i) => i + 1,
+        .None => 0u64,
+    }
+    let caret_col = GUTTER + 2 + std.text.str_width(prefix[line_start..prefix.len()])
+    // 画块：光标从块顶出发，逐行输出（raw 下 \n 需显式 \r 回列首）
+    out.push_str("\r")
+    loop (i: u64 = 0) {
+        let st = starts[i]
+        let en = if i + 1 < starts.len() { starts[i + 1] - 1 } else { text.len() }
+        out.push_str(std.text.repeat(" ", GUTTER))
+        if i == 0 { out.push_str(th.prompt) } else { out.push_str("  ") }
+        out.push_str(text[st..en])
+        out.push_str("\u{1b}[K")
+        if i + 1 >= starts.len() { break }
+        out.push_str("\n\r")
+        continue(i + 1)
+    }
+    // 块尾物理行列 → 光标物理行列，先纵向后横向（同一 (row + col/unit) 口径）
+    let tail_row: u64 = 0
+    for i in 0..rows.len() - 1 { tail_row += rows[i] }
+    // widths 已含 GUTTER+2 列前缀
+    let last_w = widths[widths.len() - 1]
+    let u = if unit == 0 { 1 } else { unit }
+    let tail_phys_row = tail_row + last_w / u
+    let tail_col = if unit == 0 { last_w } else { last_w % u }
+    let caret_phys_row = caret_row + caret_col / u
+    let caret_phys_col = if unit == 0 { caret_col } else { caret_col % u }
+    if tail_phys_row > caret_phys_row { out.push_str("\u{1b}[${tail_phys_row - caret_phys_row}A") }
+    if caret_phys_row > tail_phys_row { out.push_str("\u{1b}[${caret_phys_row - tail_phys_row}B") }
+    if caret_phys_col > tail_col { out.push_str("\u{1b}[${caret_phys_col - tail_col}C") }
+    if tail_col > caret_phys_col { out.push_str("\u{1b}[${tail_col - caret_phys_col}D") }
+    return out
+}
+
+/// T-51: 多行提示符块清场核心。光标现停在块尾（redraw_seq 落点），
+/// 按物理行上移到块顶，逐行 \r + ESC[K（\n 逐物理行下移），收在块顶列 0。
+/// 调用方保证 text 含 \n（单行走 "\r ESC[K" 旧路径）。
+priv fn block_clear_lines(mut out: std.bytes.Bytes, lines: [str], phys: [u64], total: u64) {
+    loop (i: u64 = 0) {
+        out.push_str("\r\u{1b}[K")
+        if i + 1 >= lines.len() { break }
+        loop (k: u64 = 0) {
+            if k >= phys[i] { break }
+            out.push_str("\n")
+            continue(k + 1)
+        }
+        continue(i + 1)
+    }
+    if total > 1 { out.push_str("\u{1b}[${total - 1}A") }
+}
+
+/// 各逻辑行物理行数（2 列前缀 + 显示宽，向上取整至少 1；cols=0 不折行）。
+priv fn block_phys_rows(lines: [str], cols: u64) -> Vec<u64> {
+    let phys = Vec.new<u64>()
+    let unit = block_unit(cols)
+    for l in lines {
+        let w = GUTTER + 2 + std.text.str_width(l)
+        phys.push(if unit == 0 { 1 } else { std.num.max<u64>(1, (w + unit - 1) / unit) })
+    }
+    return phys
+}
+
+/// T-51: 提交点清整个提示符块（无状态规格对照面；T-54 起真路径走
+/// Editor.submit_clear 几何状态，此面仅测试锁字节形态，priv 不出包）。
+/// 光标提交时在块尾：上移到块顶后逐行清，收在块顶列 0。单行 "\r ESC[K" 旧形态。
+priv fn submit_clear_seq(text: str, cols: u64) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    if !text.contains("\n") {
+        out.push_str("\r\u{1b}[K")
+        return out
+    }
+    let lines = text.split("\n")
+    let phys = block_phys_rows(lines.view_of(), cols)
+    let total: u64 = 0
+    for p in phys.view_of() { total += p }
+    let unit = block_unit(cols)
+    let last_w = GUTTER + 2 + std.text.str_width(lines[lines.len() - 1])
+    let tail_extra = if unit != 0 && last_w > 0 && last_w % unit == 0 { 1 } else { 0 }
+    let up = total - 1 + tail_extra
+    if up > 0 { out.push_str("\u{1b}[${up}A") }
+    block_clear_lines(mut out, lines.view_of(), phys.view_of(), total)
+    return out
+}
+
+/// VT 进入序列（键盘协议 + bracketed paste；绝不写 1049）。
+/// T-54: 恢复终端自动折行 ?7h——VT 直写字节无软件折行，长行靠 DECAWM
+/// 自然折行不裁边（fx 关 ?7l 是因其自有网格渲染器负责折行，这里没有）。
+pub fn enter_seq() -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    b.push_str("\u{1b}[>4;2m\u{1b}[>1u\u{1b}[?2004h\u{1b}[?7h")
+    return b
+}
+
+/// VT 退出恢复序列（enter 的逆序逆操作）。
+pub fn leave_seq() -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    b.push_str("\u{1b}[?7h\u{1b}[?2004l\u{1b}[<u\u{1b}[>4;0m")
+    return b
+}
+
+/// T-54: 上次渲染后的提示符块几何：caret 物理行列（相对块顶）+ 块总物理行数。
+@derive(Copy, std.Eq, std.Show)
+pub struct BlockGeom {
+    /// caret 所在物理行相对块顶的行数
+    pub caret_row: u64,
+    /// caret 物理列（0 基；CJK 按 2 列）
+    pub caret_col: u64,
+    /// 块总物理行数（含折行）
+    pub total: u64,
+}
+
+/// T-54: 一次块渲染的产物：重绘序列 + 新几何。
+pub struct Rendered {
+    pub seq: std.bytes.Bytes,
+    pub geom: BlockGeom,
+}
+
+/// T-54: 显示列 c（0 基，可等于行宽 w）→ 物理行。DECAWM 延迟折行：
+/// c 恰为行尾且行宽为 cols 整数倍时光标留在末列（pending wrap 被 ESC[K 清）。
+priv fn disp_row(c: u64, w: u64, cols: u64) -> u64 {
+    if cols == 0 { return 0 }
+    if c == w && c > 0 && c % cols == 0 { return c / cols - 1 }
+    return c / cols
+}
+
+/// 同 disp_row 口径的物理列。
+priv fn disp_col(c: u64, w: u64, cols: u64) -> u64 {
+    if cols == 0 { return c }
+    if c == w && c > 0 && c % cols == 0 { return cols - 1 }
+    return c % cols
+}
+
+/// T-54: 提示符块渲染（几何状态版）。caret 为字节偏移；prev = 上次渲染几何
+/// （None = 屏上无块，当前光标行即块顶）。先从上次 caret 物理行回块顶，
+/// 逐逻辑行重画（行内超 cols 由终端 DECAWM 折行），新块变矮清掉多余物理行，
+/// 最后把光标移到新 caret 物理位置。单行 fits 首绘与旧单行字节完全一致。
+pub fn block_render(text: str, caret: u64, cols: u64, prev: Option<BlockGeom>, th: Theme) -> Rendered {
+    let out = std.bytes.Bytes.new()
+    // 从上次 caret 物理位置回块顶（T-51 回归修复：多行时 caret 通常不在块顶）
+    if prev is .Some(g) {
+        if g.caret_row > 0 { out.push_str("\u{1b}[${g.caret_row}A") }
+    }
+    // T-58: 折行口径 = GUTTER + usable；绝对列 = GUTTER + 内容列
+    let unit = block_unit(cols)
+    let lines = text.split("\n")
+    let phys = Vec.new<u64>()
+    let widths = Vec.new<u64>()
+    let total: u64 = 0
+    for l in lines.view_of() {
+        let w = GUTTER + 2 + std.text.str_width(l)
+        widths.push(w)
+        let p = if unit == 0 { 1 } else { std.num.max<u64>(1, (w + unit - 1) / unit) }
+        phys.push(p)
+        total += p
+    }
+    // 光标逻辑行/行内显示列（字节前缀拆行，str_width 定列，CJK=2）
+    let cb = std.num.min(caret, text.len())
+    let prefix = text[0..cb]
+    let caret_row = std.bytes.count_byte(std.bytes.of_str(prefix).view_of(), 10u8)
+    let line_start = match std.bytes.rfind_byte(std.bytes.of_str(prefix).view_of(), 10u8) {
+        .Some(i) => i + 1,
+        .None => 0u64,
+    }
+    let caret_col = GUTTER + 2 + std.text.str_width(prefix[line_start..prefix.len()])
+    let caret_w = widths[caret_row]
+    let rows_before: u64 = 0
+    for i in 0..caret_row { rows_before += phys[i] }
+    // caret 恰在行尾且行宽整列倍：pending wrap 口径折到末列（别多进一行）
+    let caret_phys_row = rows_before + disp_row(caret_col, caret_w, unit)
+    let caret_phys_col = disp_col(caret_col, caret_w, unit)
+    // 画块：逐行 gutter + 前缀 + 文本 + 清行尾（raw 下 \n 需显式 \r 回列首）。
+    // 单行 fits 首绘走旧单行字节形态（\r + gutter + ❯ + 文本 ESC[K + 同行回跳）
+    let single_fast = prev is .None && lines.len() == 1 && (unit == 0 || widths[0] <= unit)
+    if single_fast {
+        out.push_str("\r")
+        out.push_str(std.text.repeat(" ", GUTTER))
+        out.push_str(th.prompt)
+        out.push_str(lines[0])
+        out.push_str("\u{1b}[K")
+        // 恰整列宽：末字符留末列（pending wrap），同行回跳按末列算
+        let cc = disp_col(caret_col, widths[0], unit)
+        let tail = disp_col(widths[0], widths[0], unit)
+        if tail > cc { out.push_str("\u{1b}[${tail - cc}D") }
+        return Rendered { seq: out, geom: BlockGeom { caret_row: 0, caret_col: cc, total: 1 } }
+    }
+    out.push_str("\r")
+    loop (i: u64 = 0) {
+        out.push_str(std.text.repeat(" ", GUTTER))
+        if i == 0 { out.push_str(th.prompt) } else { out.push_str("  ") }
+        out.push_str(lines[i])
+        out.push_str("\u{1b}[K")
+        if i + 1 >= lines.len() { break }
+        out.push_str("\n\r")
+        continue(i + 1)
+    }
+    // 块尾物理行列（最后字符所在位置；pending wrap 已被 ESC[K 清）
+    let last_w = widths[widths.len() - 1]
+    let tail_row = total - 1
+    let tail_col = disp_col(last_w, last_w, unit)
+    let cur_col = tail_col
+    // 新块比上次矮：逐物理行下移清掉旧块多出的行（别擦到块外），回块尾行 col0
+    if prev is .Some(g) {
+        if g.total > total {
+            loop (k: u64 = 0) {
+                if k >= g.total - total { break }
+                out.push_str("\n\r\u{1b}[K")
+                continue(k + 1)
+            }
+            out.push_str("\u{1b}[${g.total - total}A\r")
+            cur_col = 0
+        }
+    }
+    // 块尾 → 新 caret：先纵向后横向（同一物理行列口径）
+    if tail_row > caret_phys_row { out.push_str("\u{1b}[${tail_row - caret_phys_row}A") }
+    if caret_phys_row > tail_row { out.push_str("\u{1b}[${caret_phys_row - tail_row}B") }
+    if caret_phys_col > cur_col { out.push_str("\u{1b}[${caret_phys_col - cur_col}C") }
+    if cur_col > caret_phys_col { out.push_str("\u{1b}[${cur_col - caret_phys_col}D") }
+    return Rendered { seq: out, geom: BlockGeom { caret_row: caret_phys_row, caret_col: caret_phys_col, total: total } }
+}
+
+/// T-54: 按上次渲染几何清整块：从 caret 物理行回块顶，逐物理行清尾
+/// （含折行），收在块顶下一新行 col0（you:/回显从新行开始）。
+pub fn submit_clear_geom(g: BlockGeom) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    if g.caret_row > 0 { out.push_str("\u{1b}[${g.caret_row}A") }
+    loop (i: u64 = 0) {
+        out.push_str("\r\u{1b}[K")
+        if i + 1 >= g.total { break }
+        out.push_str("\n")
+        continue(i + 1)
+    }
+    if g.total > 1 { out.push_str("\u{1b}[${g.total - 1}A") }
+    out.push_str("\n\r")
+    return out
+}
