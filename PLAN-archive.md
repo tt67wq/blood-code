@@ -97,3 +97,9 @@ tape 回放：`BLOOD_CODE_RECORD=<path>` 录二进制 tape（头 magic + 帧 `(d
 - 根因：`vt/frame.blood` 增量路径把 `rows[row]`（已含 gutter+prompt 前导）当逻辑行，`cur_col = disp_col(GUTTER+2+行宽, …)` 多叠 GUTTER+2，随后多发 `ESC[4D`。
 - 修：`cur_col = disp_col(rw, rw, unit)`（rw = 行显示宽 = 写完后的绝对列）。3 条新测试（hint→键入、改行+行中光标、逐字键入）。
 - 顺带：`scripts/tui_golden.py` 首帧读取加 `need_output`——慢启动时 0.2s 静止窗先到，键入被行规程回显成 `/help` 假红（把 IDLE_WAIT 压到 0.005 可稳定复现）。
+
+### T-163 补修（同日，用户复测仍左偏）
+
+- 首个修法只覆盖 `Theme.plain()`（提示符无 ANSI）的测试，真实 dark/light 主题 `prompt = "ESC[1;38;5;255m❯ESC[0m "` 含 SGR。
+- `std.text.str_width` 不是 ANSI 感知：把 `ESC[1;38;5;255m` 等转义字节当可见宽 → 行宽偏大 → 光标回跳十几列，落到行首。
+- 修：增量路径行宽改 `vt.vis_width`（markdown.blood 的 ANSI 感知宽度，CSI/OSC 零宽）。3 条 dark 主题测试（hint→键入、改行+行中光标、逐字键入）；pty 逐字键入实测每步都收在 `ESC[K`，不再有回跳。
