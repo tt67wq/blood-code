@@ -239,9 +239,8 @@ match resume_find_word(arg) {
     .None => (),
 }
 if !arg.is_empty() {
-    let ids = Vec.new<str>()
-    for i in 0..n { ids.push(cands[i].id.clone()) }
-    let .Some(id) = pick_hit(arg, ids.view_of()) else {
+    // T-161 PR #32: 精确 id 在全部候选里找（不受 20 条展示上限）；序号仍限可见
+    let .Some(id) = direct_resume_id(arg, cands.view_of(), n) else {
         out.line("no such session: ${arg}")
         return
     }
@@ -321,7 +320,7 @@ return out
 
 /// T-157: /new：新建会话目录与日志，上下文全清。
 fn slash_new(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, mut ctx: VtContext) -> SlashOutcome
-    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process }
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio }
     fails { std.sys.IoError }
 {
     let out = SlashOutcome.new()
@@ -338,8 +337,12 @@ t.reset_seq = 0
 t.turn = 1
 t.msg = ""
 t.history.clear()
+// T-161 PR #18: 新会话编号从 0 起
+ctx.user_count = 0
 // T-65: new session has no persisted title yet (auto-title next turn)
 t.title = ""
+// T-161 PR #33: 清掉终端旧标题
+if !ctx.title.is_empty() { title_clear(mut ctx.out) }
 ctx.title = ""
 // T-38: 新会话无实测计数
 ctx.last_prompt_tokens = 0

@@ -194,6 +194,15 @@ fn input_state_of(ed: view vt.Editor, mode: InputMode, had_bytes: bool, complete
     return InputState { mode: mode, text: vt.Editor.text(ed), complete_idx: complete_idx, complete_origin: complete_origin.clone(), had_bytes: had_bytes, skill_names: names.to_vec(), suggestion: vt.Editor.visible_suggestion(ed) }
 }
 
+/// T-161 PR #26: 空回车取消 /resume 待选（不切会话、不发消息、不入历史）。
+/// 返回 true = 本次提交被取消消费（调用方不再走提交路径）。
+fn blank_cancels_pick(text: str, mut ctx: VtContext) -> bool {
+    if !(ctx.resume_pick is .Some(_)) { return false }
+    if !(vt.classify_line(text) is .Ignore) { return false }
+    ctx.resume_pick = .None
+    return true
+}
+
 /// cooked 两个提交点（整行 / EOF 残行）的唯一实现：入共享历史 →
 /// slash 分派或引擎回合。返回 true = 要求退出（/quit /exit）。
 fn cooked_submit_line(text: str, mut hist: vt.Editor, mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, raw: bool, mut pending: std.bytes.Bytes, mut ctx: VtContext) -> bool
@@ -342,6 +351,8 @@ fn cooked_drive(mut hist: vt.Editor, on_submit: str -> (), callback: bool, mut t
             let line = take_line(mut pending)
             match line {
                 .Some(raw_line) => {
+                    // T-161 PR #26: 待选期空回车 → 清待选，本行消费掉
+                    if !callback && blank_cancels_pick(raw_line, mut ctx) { break }
                     let st = InputState { mode: .Cooked, text: raw_line.clone() }
                     let cmds = input_step(st, .Line { text: raw_line })
                     for c in cmds.view_of() {
@@ -477,6 +488,10 @@ fn suggest_drive(mut ed: vt.Editor, mut t: Turn, mut messages: Vec<gateway.ChatM
         // skill 名候选每次按键后注入（纯 step 不查盘）
         let names = skill_names(t.home)
         for e in edits.view_of() {
+            // T-161 PR #26: 待选期空回车 → 清待选并重绘（循环尾统一重绘覆盖）
+            if e is .Submit { text } {
+                let _ = blank_cancels_pick(text, mut ctx)
+            }
             let ev = InputEvent.Edit { edit: e.clone() }
             let st = input_state_of(ed, .Suggest, had_bytes, complete_idx, complete_origin.to_str() ?? "", names.view_of())
             let cmds = input_step(st, ev)

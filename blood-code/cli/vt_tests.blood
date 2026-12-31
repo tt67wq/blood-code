@@ -5253,12 +5253,13 @@ test "vt t161 pr18: /resume recount user_count from target history; /new resets;
             let td = std.r#test.TempDir.with_prefix("t161c")?
             defer td.close()?
             let home = td.join("home")?
-            let old_dir = t49_make_session(home.clone(), "t161-old", "/work/dir", "旧问题甲", "旧答复甲")?
+            let old_dir = t49_make_session(home, "t161-old", "/work/dir", "旧问题甲", "旧答复甲")?
             // 摘要不占号：首问 + 尾段提问各占一号（与启动恢复同口径）
             let old_log = session.Log.open_existing(old_dir)?
-            old_log.append_checkpoint(3, "旧摘要")?
+            // 带 id 摘要块（/compact 真实形态）：块消息不占号
+            old_log.append_checkpoint(4, "", session.CheckpointScope {}, [session.SummaryBlock { id: 1, from_seq: 2, to_seq: 4, level: 0, summary: "旧摘要" }])?
             old_log.append_user(2, "尾段提问")?
-            let cur_dir = t49_make_session(home.clone(), "t161-cur", "/work/dir", "当前问题", "当前答复")?
+            let cur_dir = t49_make_session(home, "t161-cur", "/work/dir", "当前问题", "当前答复")?
             let cur_log = session.Log.open_existing(cur_dir)?
             let settings = config.Settings { provider: "magpie", base_url: "http://127.0.0.1:1/v1", model: "fake-model" }
             let t = Turn { msg: "", settings: settings, home: home.clone(), id: "t161-cur", dir: cur_dir, log: cur_log }
@@ -5293,8 +5294,8 @@ test "vt t161 pr33: /resume to an untitled session clears the terminal title" {
             let td = std.r#test.TempDir.with_prefix("t161t")?
             defer td.close()?
             let home = td.join("home")?
-            let _ = t49_make_session(home.clone(), "t161-old", "/work/dir", "q", "a")?
-            let cur_dir = t49_make_session(home.clone(), "t161-cur", "/work/dir", "q", "a")?
+            let _ = t49_make_session(home, "t161-old", "/work/dir", "q", "a")?
+            let cur_dir = t49_make_session(home, "t161-cur", "/work/dir", "q", "a")?
             let cur_log = session.Log.open_existing(cur_dir)?
             let settings = config.Settings { provider: "magpie", base_url: "http://127.0.0.1:1/v1", model: "fake-model" }
             let t = Turn { msg: "", settings: settings, home: home.clone(), id: "t161-cur", dir: cur_dir, log: cur_log, title: "旧标题" }
@@ -5317,10 +5318,10 @@ test "vt t161 pr33: /resume to a titled session writes its OSC 2 title" {
             let td = std.r#test.TempDir.with_prefix("t161s")?
             defer td.close()?
             let home = td.join("home")?
-            let old_dir = t49_make_session(home.clone(), "t161-old", "/work/dir", "q", "a")?
+            let old_dir = t49_make_session(home, "t161-old", "/work/dir", "q", "a")?
             let old_log = session.Log.open_existing(old_dir)?
             old_log.append_title("新标题")?
-            let cur_dir = t49_make_session(home.clone(), "t161-cur", "/work/dir", "q", "a")?
+            let cur_dir = t49_make_session(home, "t161-cur", "/work/dir", "q", "a")?
             let cur_log = session.Log.open_existing(cur_dir)?
             let settings = config.Settings { provider: "magpie", base_url: "http://127.0.0.1:1/v1", model: "fake-model" }
             let t = Turn { msg: "", settings: settings, home: home.clone(), id: "t161-cur", dir: cur_dir, log: cur_log, title: "旧标题" }
@@ -5343,7 +5344,7 @@ test "vt t161 pr33: /new clears the terminal title when one was set" {
             let td = std.r#test.TempDir.with_prefix("t161n")?
             defer td.close()?
             let home = td.join("home")?
-            let cur_dir = t49_make_session(home.clone(), "t161-cur", "/work/dir", "q", "a")?
+            let cur_dir = t49_make_session(home, "t161-cur", "/work/dir", "q", "a")?
             let cur_log = session.Log.open_existing(cur_dir)?
             let settings = config.Settings { provider: "magpie", base_url: "http://127.0.0.1:1/v1", model: "fake-model" }
             let t = Turn { msg: "", settings: settings, home: home.clone(), id: "t161-cur", dir: cur_dir, log: cur_log }
@@ -5367,8 +5368,8 @@ test "vt t161 pr26: blank Enter cancels /resume pick; the next number is a messa
             let td = std.r#test.TempDir.with_prefix("t161b")?
             defer td.close()?
             let home = td.join("home")?
-            let _ = t49_make_session(home.clone(), "t161-old", "/ws", "q", "a")?
-            let cur_dir = t49_make_session(home.clone(), "t161-cur", "/ws", "q", "a")?
+            let _ = t49_make_session(home, "t161-old", "/ws", "q", "a")?
+            let cur_dir = t49_make_session(home, "t161-cur", "/ws", "q", "a")?
             let cur_log = session.Log.open_existing(cur_dir)?
             let settings = config.Settings { provider: "magpie", base_url: "http://127.0.0.1:1/v1", model: "fake-model" }
             let t = Turn { msg: "", settings: settings, home: home.clone(), id: "t161-cur", dir: cur_dir, log: cur_log }
