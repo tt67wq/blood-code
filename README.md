@@ -121,7 +121,7 @@ In raw mode you can edit a draft while the model is responding or a tool is runn
 
 ```
 blood-code/
-  README.md  README.zh-CN.md  PLAN.md  Makefile  fixtures/  assets/(demo.gif)  bin/(gitignored)
+  README.md  README.zh-CN.md  PLAN.md  PLAN-archive.md  Makefile  fixtures/  assets/(demo.gif)  bin/(gitignored)
   blood-code/            # Blood workspace (workspace.blood pins toolchain + grants)
     cli/                 # entry main / engine / VT interaction vt / resume / prompt / slash / skills
     config/              # settings loading

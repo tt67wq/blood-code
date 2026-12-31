@@ -121,7 +121,7 @@ blood-code --model <name> ...      # 覆盖本次运行的模型（不写回 set
 
 ```
 blood-code/
-  README.md  README.zh-CN.md  PLAN.md  Makefile  fixtures/  assets/(demo.gif)  bin/(gitignore)
+  README.md  README.zh-CN.md  PLAN.md  PLAN-archive.md  Makefile  fixtures/  assets/(demo.gif)  bin/(gitignore)
   blood-code/            # Blood workspace（workspace.blood 锁 toolchain + grants）
     cli/                 # 入口 main / 引擎 engine / VT 交互 vt / resume / prompt / slash / skills
     config/              # settings 读取

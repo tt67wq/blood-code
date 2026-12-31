@@ -1,0 +1,85 @@
+# PLAN 留档（PLAN.md 已完成项明细）
+
+从 PLAN.md 拆出（2026-12-30 PLAN 瘦身）。新条目前缀照旧：`- T-<n> \`<merge sha>\`（<测试数>）：<要点>`。
+
+- T-138 `a58ba4a`（808）：#49 `--stdin` 单轮消息（`Args.stdin`；与位置消息/`--list`/`--slim` 冲突 BadArgs，可与 `--resume <id>` 组合；stdin `from_utf8_lossy`，空白→NoMessage；usage 抽 `USAGE`）+8 测试。
+- T-140 `6f6d857`（816）：#24 `Log.open_existing` 单读字节，非空且末字节非 `\n` → `BadLine{line=完整行数+1}`（`replay` 只读路径不变）+4 测试。
+- T-159 `03d08b8`（883）：P5 帧差绘制 + 空闲零写 —— `vt.FramePainter`（frame.blood 207 行）+ `redraw_prompt_diff`；suggest_drive/bare_drive 每 tick 走帧差；tui_lab `idle` 场景（`idle MS`/`assert_quiet` 步）；`vt/frame_tests.blood` 8 条 + `cli/vt_frame_tests.blood` 2 条。
+- T-158 `13d3bec`（872）：P4 vt.blood 拆 5 同包模块（vt.blood 2848→99 行，纯搬家；符号集 135→135、旧行 0 缺失）；`vt_structure_tests.blood` 2 条守卫（vt.blood ≤400 行、5 模块存在）。
+- T-157 `e5dc9a4`（870）：P3 dispatch_slash 表驱动 —— 268 → 46 行分发器 + 15 个 `slash_*` handler；`vt_slash_tests.blood` 6 条。
+- T-156 `9564e36`（864）：P2 输入循环合一 —— 纯 `input_step(st, ev) -> Vec<InputCmd>` + `input_advance`；`run_input_loop(mode, …, cooked_callback)` 一个 driver（bare_drive/cooked_drive/suggest_drive）；cooked 两处 `submit_slash_or_text` 合 `cooked_submit_line`；`vt_input_tests.blood` 12 条。
+- T-155 `25de5f9`（852）：P1 VtOut 单一输出口 —— `cli/vt_out.blood`（VtSink Live/Capture；`VtOut.live()` 默认；write_bytes/write_str `?`、*_ignore 吞错；capture 测试面 priv）；`vt.blood` 38 处直写清零（ctx.out 注入 + *_to 变体），audit 69→33 sites（白名单删 vt.blood 10 条）；+9 测试。
+- T-153 `1e39618`（843）：P0 验证基座① —— `scripts/tui_lab.py` 真 PTY lab（6 场景 help/resume-empty/compact-empty/help-resize/unknown-slash/type-no-enter；静止等待 wait_stable；tape `BCTP\x01` 录制 + `--replay` 离线回放 + 屏等硬断言；`--record/--list/--scenario/--bin`）；`scripts/test_tui_lab.py` 48 条；`fixtures/tui_lab/`；Makefile tui-lab/tui-lab-test/audit/audit-test。
+- T-154 `469c65c`（843）：P0 验证基座② —— `scripts/audit_writes.py` 终端直接写审计（8 种 Stdio 写 primitive，跳过 `*_tests.blood`/`spike_*`，`.blood` 缓存目录不误扫）；`scripts/audit_writes_allowlist.json` 22 条 file+function 锁住当前 69 处写点；`scripts/test_audit_writes.py` 20 条。
+- T-152 `041d2e9`（843）：flaky 根治（vt 侧）—— `vt_test_port(tag)` 同款 pid 槽 + 探绑；`vt_tests.blood` 39 处硬编码端口清零（并发 2×3 轮 181/181 绿）。
+- T-150 `e1ba91d`（843）：#41 Ctrl+G 外部编辑器 —— `ExternalEdit` 键位（legacy 0x07/kitty g+CTRL，busy 吞掉）；`editor_core` 抽出与 `/editor` 共用；真 tty 退 raw→编辑器→重进 raw 回填不提交；+5 测试。
+- T-151 `93e316e`（838）：flaky 根治（engine 侧）—— `test_port(tag)` 按 pid 取端口槽 + 探绑顺延；`engine_tests.blood` 56 处硬编码端口清零（并发 2×3 轮 61/61 绿）；`vt_tests.blood` 39 处待 T-150 后处理。
+- T-149 `32ca325`（838）：真终端 golden —— `scripts/tui_golden.py`（pty 起 `bin/blood-code` + 最小 VT 屏解析）比对 `fixtures/tui_golden/{help,resume-empty,compact-empty}.txt`；`make tui-golden`。
+- T-148 `5c57c36`（838）：flaky 治理 —— 8 个假网关端口被两测试共用（并发 bind 撞车→IoError），vt 侧改 41000–41007 全局唯一；确定性复现+3 轮整跑绿（`flaky.md`）。
+- T-147 `a4ce050`（829）：#51 `/resume --find <词>` 按标题/首问筛（ASCII 大小写不敏感、中文原样、取前 20、pick 只含命中）；`resume_list_rows` 抽出复用；+4 测试。
+- T-146 `cbdedfc`（838）：#36 `--fork <id> [--turn <n>]`（`session/fork.blood` 走 SessionCopy；turn n 须末帧为 assistant 文本；stdout 只打新 id）；+9 测试。
+- T-144 `1e3760e`（825）：#50 `/compact <说明>`：`Action.Compact{focus}`；`summarize_prompt_with_anchor(..., focus="")` 锚点后材料前插「本次保留重点」块（focus 空逐字节不变）；`compact_now`/`maybe_compact` 透传；+4 测试。
+- T-145 `4e776fd`（821）：`make probe` 复测盘：`scripts/probe.py`（parse 指标 / run 跑固定任务写 `.agents/probes/`）+ `scripts/test_probe.py` 7 条 + `make probe/probe-test`（无图：单轮 CLI 不支持附图）。
+- T-143 `f177e49`（821）：#38 `--continue ["一句话"]`；`continue_id(home,cwd)` 取 cwd 下 mtime 最新且 `open_existing` 通过的会话（跳过坏行/缺换行）；冲突 `--resume/--list/--slim/--stdin` → BadArgs；+4 测试。
+- T-142 `77bf371`（817）：#8 补完：VT `/resume` 候选行 title 优先、回落 preview（同 `session_rows` 规则）+1 测试。
+- T-141 `2de869f`（812）：#8 `SessionInfo.title`；`preview_and_title` 单次 replay 同取首问+标题；`session_rows`/`--list` 表头 → `TITLE`，标题优先回落 preview +4 测试。
+- T-139 `2545e72`（800）：#11 摘要材料 tool 消息带 `tool_call_id:` 行；模板加 `## 任务进展`（五→六小节）；`push_summary_template`/`push_summary_materials` 抽公共 helper 消掉 T-126 两处 prompt 复制。
+- T-137 `73d7f77`（800）：静默失败审计（`audit.md` 80 处逐条定性 S=74/F=6/X=0）；6 处 T-130 类 `?? ""` 吞非法 UTF-8 改 `from_utf8_lossy`（take_line/cooked EOF×2/busy 粘贴/Editor 粘贴/overflow_400）+5 回归；20 处 `catch { _ =>` 加注。高价值区清空。
+- T-136 `df23d90`（795）：user 行 rail 与 ` you #N ` 徽标间改两空格（`user_line`）；`vt/fuzz_tests.blood` t131 checker 对极窄列（usable<11 徽标折行）改字符守恒 + 宽度上界，cols=0 仍逐字节。
+- T-134 `dbbcf84`（795）：compactor 纯函数性质测试（`compactor/fuzz_tests.blood` 7 条 tape 测试，tests-only）：触发点/估算/plan 不变量/锚点 prompt 剥离后逐字节等价。
+- T-135 `5e34d41`（788）：SSE 分片 + tool_call JSON fuzz（`gateway/fuzz_tests.blood` + `cli/fuzz_tests.blood` 6 条 tape 测试，tests-only）：三面分片等价、随机 chunk JSON、arguments 分片重组、`script_of` 随机 JSON、`tool_calls_array` 往返。
+- T-133 `9b49976`（782）：Lua 沙箱 fuzz（`lua/fuzz_tests.blood` 10 条 tape 测试，tests-only）：随机脚本字节、text 1MiB 多字节边界、tools.call 桥垃圾/超大回复、watch 中断。
+- T-131 `1f81ac7`（772）：vt 渲染 fuzz + LineState 性质测试（`vt/fuzz_tests.blood` 10 条 tape 测试）；**修真 bug**：ESC 后接非 ASCII 时 `i+2` 切片落进 UTF-8 中间 → 只吞 ESC（`wrap_with_pad`/`clip_vis`/`wrap_user`/`vis_width`/`wrap_vis` 五处）。
+- T-132 `719d0f3`（762）：session v2 JSONL fuzz —— `session/fuzz_tests.blood` 8 条 tape 性质测试（tests-only）：seal/crc 往返、随机字节/翻 bit/逐字节截断/重排混垃圾、写读字节幂等（MemFs+Fixed 钟）、blocks 折叠 ≤4 覆盖连续 id 唯一。
+- T-130 `3b8dfcc`（754）：`lua/host.blood` `stack_str` 非法 UTF-8 改 `std.text.from_utf8_lossy`（U+FFFD），不再静默吞 `text()` 输出（T-129 复测挖出）。
+- T-128 `6150bbd`（751）：user content 尾附 `[attached images: <abs…>]`（wire = 落盘帧；屏幕行与自动标题仍原文）。
+- T-127 `a5c10ac`（749）：SYSTEM_PROMPT [3] 写明轮次代价 + 批量脚本示例 + grep 优先 / 分段读 + 一条 shell 跑多条校验。
+- T-126 `eace338`（748）：压缩链四项（无 window 时 `auto_compact_tokens` 当预算；折叠阈值 4096→16384；任务锚点进摘要/折叠 prompt；offload 后 covers 对齐）。
+- T-125 `610ceed`（744）：终端视觉分层（▎/┊ 竖条、`blood-code:` bold+accent、答案前空行、预览 4 行/70 列、`Line.role`）。
+- T-124 `6825fbd`（727）：#17 子进程分段等待+双管排空、#22 Lua text 1 MiB 按 join 后精确计、#29 `image_mime` 嗅探、#28 拒写末端软链。
+- T-123 `fea1acc`（719）：`/context` 并进 `/status`（7 行 + `context: used/window/budget (pct)`）；旧命令留隐藏别名。
+- T-122 `c7e6996`（715）：#48 失败尾段 8192B、#4 续聊图片、#5 图片计入保留预算、#2 首帧 JSON 转义。
+- T-120 `4e4c43c`（701）：#6 read_file 末尾完整 UTF-8（`utf8_rewind_incomplete`）。
+- T-118 `7a55c29`（698）：压缩触发校准到实测 prompt_tokens；footer `compact@` 显示真实触发点。
+- T-116 `fd83eae`（690）：#30 取消工具批次补未执行结果帧。
+- T-113 `fae921e`（681）：工具卡片头宽度饱和减法（长工具名不再下溢）。
+- T-112 `0b7b10d`（688）：#23/#16 截断/断流门禁（`finish_reason=length` sticky，不执行工具）。
+- T-110 `61cec9e`（679）：#19 围栏标题下溢（饱和减法）。
+- T-108 `328bd44`（678）：#15 粘贴新图片避让历史槽位（`clipboard_image_slot`）。
+- T-106 `37ec289`（676）：会话内 `/resume` 重绘最近 20 条（`RESUME_REDRAW_MAX`）。
+- T-102/T-104 `2cfb982`（672）：`--list` 加 WORKSPACE 列（session_created 首帧 cwd）。
+- T-97 `2eee9e9`（670）：#47 `read_file {offset, limit}` + `next_offset` 续读。
+- T-99 `0bc8afb`（659）：Chat Completions 流式超时（idle 60s，不再 60s 切断长思考）。
+- T-96 `1121664`（658）：ISSUE-6 误判中断（看取消令牌，不嗅输出串）。
+- T-94 `ed6dde3`（656）：#44 中断保存已显示回复（partial 拼接）。
+- T-92 `4e60fda`（652）：`/copy` 写临时 md + 路径进剪贴板。
+- T-90 `1cfd51a`（648）：`--model <name>` 参数（known_models 校验 + effort 前置校验）。
+- T-87 `e6d10f1`：`/expand` + 块 id（`[conversation summary] b{id} seq from..to`）。
+- T-83 `6784804` / T-85 `e2526ad`：摘要块化（SummaryBlock）+ 多代折叠（>4 块或 >4KiB 折 level+1）。
+- PR #43/#51/#57 `a2ee10b`：`/context --source` 原文查询 + `reset_through_seq` + `slash_word_end` 切词。
+- PR #14 `c8cd847`：`--slim <id>`（SessionCopy 复制首问+最新块+尾段）。
+- PR #55 `1116b71` + #56 `710c587`（含 #39）：回合中草稿/排队（Enter 排队，下一模型请求前 drain）。
+- T-81 `e6f3610`：大工具结果外置 BLAKE3 CAS（>16384 外置，2KB 预览+路径；缺 blob 回退原文）。
+- T-69/T-71 `e72b4a7`：宽表格排版（`Line.table` + `fit_widths` + 窄屏 key:value 回退）。
+- T-73→T-79 `0ba507e`：theme 对齐 fx（fx_dark/fx_light 色板、`~/.fx/themes/*.json`、996n 探测）。
+- 更早（T-16..T-61 等）：摘要质量模板 + 首条 user 保留、`/context`、glob_files UTF-8 崩溃修复、VT 外观 — 细节见 git log。
+
+## vt.blood 优化方案原文（2026-12-30，T-153..T-159 已全部落地）
+
+诊断：`cli/vt.blood` 2508 行 / 96 函数 / 369 分支关键字；`VtContext` 24 字段（全文件 93 行引用）；直接 `Stdio.write_out` 29 处；输入循环 4 套（raw_loop / raw_edit_loop / raw_suggest_loop / cooked_loop）；大函数 dispatch_slash 274 行、raw_suggest_loop 238、vt_turn 116、raw_edit_loop 89、submit_slash_or_text 87、resume_into 78。复杂在「输出散、循环多、slash 巨型 match」，不在几何（vt/main.blood 不动）。
+
+六步（每步先有验证兜底）：
+- P0 验证基座：`scripts/tui_lab.py` 真 PTY 场景 + 静止等待 + 不变量 + tape 回放；`scripts/audit_writes.py` 直接写审计（白名单）。
+- P1 VtOut 单一输出口：新建 `cli/vt_out.blood`，29 处 write_out → 0，测试可注入 sink。
+- P2 输入循环合一：`step(state, event) -> [Cmd]` 纯函数 + 一个 driver，raw/cooked 共用；`submit_slash_or_text` 两个调用点合一。
+- P3 slash 表驱动：`dispatch_slash` 274 → ≤60 行，每命令一个 handler。
+- P4 拆文件：vt_session / vt_slash / vt_render / vt_editor_x / vt_resume；vt.blood ≤ 400 行。（2026-12-30 决定：VtContext 字段不拆——134 处构造点，收益低，只拆文件。）
+- P5 差异绘制：`redraw_prompt` 只发变化行；trace 字节数当指标；空闲 0 字节。
+
+验证方案借 fx（`/Users/admin/Project/Zig/fx`）：分层（纯函数测试 → tmux/pty Render Lab → FX_RECORD tape 回放 → 原生只作人证）；`waitForStableGrid`/quiescence 静止等待；analyzer 不变量；`audit-direct-writes.ts` 写点白名单；frame fixed-point + terminal diff。
+
+tape 回放：`BLOOD_CODE_RECORD=<path>` 录二进制 tape（头 magic + 帧 `(delta_ms, kind, payload)`；kind = stdout/stdin/resize/sigint/marker）；replay 把 stdout 帧喂给 VT 网格解析器，resize 帧调 resize，逐帧/最终屏与 golden 比。
+
+验收（每任务）：`blood check`；`BLOOD_NO_VERDICT_CACHE=1 blood test` ≥843 全绿；`blood lint` 实际警告 ≤76；`make build`；原 3 个 tui golden 逐字节不变。T-153/T-154 可并行；T-155→T-159 都动 vt.blood 必须串行。
+
+不做：vt/main.blood 的几何（wrap/LineState/block_render）、markdown、theme。
