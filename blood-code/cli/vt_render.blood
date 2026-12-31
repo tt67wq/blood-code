@@ -1,0 +1,302 @@
+namespace cli
+
+// T-158 P4: vt 渲染面（自 vt.blood 纯搬家，语义不变）。
+// ctx/status/context 文本行、emit_*、redraw_prompt、主题探测、OSC 状态/标题。
+
+/// T-46: OSC 7501 报告直写 stdout（不进 vt.Line——不入 history/回放，
+/// 非支持终端只会忽略）。只在 stdout 是终端时发；写失败静默（提示性协议，
+/// 不该打断回合）。
+fn status_write(text: str, mut out: VtOut) needs { std.sys.Stdio } {
+    if !std.sys.Stdio.is_tty(1) { return }
+    out.write_str_ignore(text)
+}
+
+/// T-46: 退出清空（移除终端上所有程序的记录）。
+fn status_clear(mut out: VtOut) needs { std.sys.Stdio } {
+    status_write(vt.clear_seq(), mut out)
+}
+
+// ---- T-47: rex 命名（tab/window label 不跟 OSC 2 自动同步，必须调 rex）----
+
+/// T-47 fix: 改当前 tab（window label）而不是 session label——`rex window
+/// rename <title>` 默认选 $REX_BLOCK 所在 window（实测只动该 tab）。
+/// 仅当 $REX_BLOCK 非空（rex 终端注入）才 spawn（标题单独 argv，不拼 shell）；
+/// 无 REX_BLOCK / 找不到 rex / 非 0 退出一律静默（true = 已执行或按契约静默跳过），
+/// 绝不影响回合。
+fn rex_rename(title: str) -> bool needs { std.sys.Env, std.sys.Process } {
+    let block = std.sys.Env.var("REX_BLOCK") ?? ""
+    if block.is_empty() { return true }
+    let cmd = std.sys.command("rex")
+    std.sys.arg(mut cmd, "window")
+    std.sys.arg(mut cmd, "rename")
+    std.sys.arg(mut cmd, title)
+    let ok = try { let _ = std.sys.Process.run(cmd)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+        std.sys.Nonzero { .. } => false,
+    }
+    return ok
+}
+
+/// T-47: OSC 2 终端标题直写 stdout（与 T-46 status_write 同样 tty gating；
+/// 内容经 vt.title_seq 清洗，控制字符进不了序列）。
+fn title_write(title: str, mut out: VtOut) needs { std.sys.Stdio } {
+    if !std.sys.Stdio.is_tty(1) { return }
+    out.write_str_ignore(vt.title_seq(title))
+}
+
+/// T-47: 退出清空终端标题。
+fn title_clear(mut out: VtOut) needs { std.sys.Stdio } {
+    if !std.sys.Stdio.is_tty(1) { return }
+    out.write_str_ignore(vt.title_clear_seq())
+}
+
+/// T-47: 设标题单点（自动推导与 /rename 共用）：冻结在 ctx.title；
+/// 仅 rex 终端（$REX_BLOCK 非空）调改名执行面 rex_rename（Process 服务
+/// 可注入：测试提供间谍层记录 argv，不真调 rex）；OSC 2 与 rex 无关照写。
+fn set_session_title(title: str, mut ctx: VtContext) needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    ctx.title = title.clone()
+    if ctx.rex_tab { let _ = rex_rename(title) }
+    title_write(title, mut ctx.out)
+}
+
+/// TurnEvent → vt.Ev 镜像（vt 不依赖 cli，方向单向）。
+pub fn ev_of(ev: view TurnEvent) -> vt.Ev {
+    return match ev {
+        .Delta { text } => vt.Ev.Delta { text: text.clone() },
+        .Thinking { text } => vt.Ev.Thinking { text: text.clone() },
+        .ToolStart { name, id, script } => vt.Ev.ToolStart { name: name.clone(), id: id.clone(), script: script.clone() },
+        .ToolDone { id, result, calls, ms } => {
+            let rows = Vec.new<vt.NestedCall>()
+            for c in calls.view_of() {
+                rows.push(vt.NestedCall { name: c.name.clone(), args: c.args.clone(), ok: c.ok, ms: c.ms })
+            }
+            vt.Ev.ToolDone { id: id.clone(), result: result.clone(), calls: rows, ms: ms }
+        },
+        .Compacted { summary } => vt.Ev.Compacted { summary: summary.clone() },
+        .Warning { text } => vt.Ev.Warning { text: text.clone() },
+    }
+}
+
+/// gateway.ChatMessage → vt.HistMsg（只取预填字段）。
+pub fn hist_of(msgs: [gateway.ChatMessage]) -> Vec<vt.HistMsg> {
+    let out = Vec.new<vt.HistMsg>()
+    for m in msgs {
+        out.push(vt.HistMsg { role: m.role.clone(), content: m.content.clone() })
+    }
+    return out
+}
+
+/// T-58: 输出终端宽（stdout winsize；失败 → 0 = 未知，只加 gutter 不软件折行）。
+fn out_cols() -> u64 needs { std.sys.Stdio, std.os.Libc } {
+    if !std.sys.Stdio.is_tty(1) { return 0 }
+    return term_cols().to_u64()
+}
+
+/// T-58: 一条内容 → gutter + ANSI 感知折行后的物理行列表（raw 期 \n → \r\n）。
+/// T-64: user > 0 走 wrap_user（每物理行 rail）。
+/// T-71: table 来自 vt.Line.table（仅预排且不超宽的表格行跳过重折）。
+/// T-125: 其余按 Line.role 选竖条（Assistant ▎ / Thinking ┊ / Plain 2 空格）。
+priv fn margined_rows(text: str, raw: bool, cols: u64, th: vt.Theme, user: u64, table: bool, role: vt.LineRole) -> Vec<str> {
+    let rows = if user > 0 { vt.wrap_user(text, user, cols, th) } else { vt.wrap_role(text, cols, th, role, table) }
+    if !raw { return rows }
+    let out = Vec.new<str>()
+    for r in rows.view_of() {
+        out.push(r.replace("\n", "\r\n"))
+    }
+    return out
+}
+
+/// vt.Line 列落到标准流：Warning → stderr，其余 stdout（只追加）。
+/// T-58: 内容统一左 gutter 2 列 + 右留白 2 列（ANSI 感知软件折行）。
+/// T-155: 单一输出口 VtOut（ctx.out 注入；live 默认逐字节直写 Stdio）。
+fn emit_lines_to(lines: [vt.Line], th: vt.Theme, mut out: VtOut) needs { std.sys.Stdio, std.os.Libc } fails { std.sys.IoError } {
+    let cols = out_cols()
+    for l in lines {
+        for row in margined_rows(l.text, false, cols, th, l.user, l.table, l.role).view_of() {
+            if l.err {
+                out.write_err_bytes(std.bytes.of_str(row).view_of())?
+            } else {
+                out.write_str(row)?
+            }
+        }
+    }
+}
+
+/// raw 期输出：OPOST 关，\n 不回车，统一转 \r\n（ cooked 期原样）。
+fn emit_lines_raw(lines: [vt.Line], raw: bool, th: vt.Theme) needs { std.sys.Stdio, std.os.Libc } fails { std.sys.IoError } {
+    let live = VtOut.live()
+    emit_lines_raw_to(lines, raw, th, mut live)?
+}
+
+/// T-155: emit_lines_raw 的 VtOut 面。
+fn emit_lines_raw_to(lines: [vt.Line], raw: bool, th: vt.Theme, mut out: VtOut) needs { std.sys.Stdio, std.os.Libc } fails { std.sys.IoError } {
+    let cols = out_cols()
+    for l in lines {
+        for row in margined_rows(l.text, raw, cols, th, l.user, l.table, l.role).view_of() {
+            if l.err {
+                out.write_err_bytes(std.bytes.of_str(row).view_of())?
+            } else {
+                out.write_str(row)?
+            }
+        }
+    }
+}
+
+/// D: /context 的分项占用（纯数据，调用方拼行）。
+/// 每条消息只用一次估算（与 compactor.estimate_tokens 同口径：字符/4 + 每图 1000），
+/// 按类别归入互斥项；images 是其中附件部分的单独标注（便于看「图占了多大」），
+/// 不是额外加项。
+pub struct ContextBreakdown {
+    pub system: u64,
+    pub summary: u64,
+    pub recent: u64,
+    pub tool_results: u64,
+    pub images: u64,
+    pub messages_n: u64,
+    pub summaries_n: u64,
+    pub tool_n: u64,
+}
+
+/// D: 按消息角色/摘要前缀拆分当前上下文 token 估算。
+/// - system: messages[0] 当 role == "system" 的那条；
+/// - summary: `[conversation summary]` 开头的消息（含带 id/seq 头的块消息与旧摘要）；
+/// - tool_results: role == "tool" 的消息；
+/// - recent: 其余（最近原文：user 尾巴 + assistant）。
+/// images 只统计附件估算，和四类之和相等（不重复计）。
+pub fn context_breakdown(messages: [gateway.ChatMessage]) -> ContextBreakdown {
+    let b = ContextBreakdown { system: 0u64, summary: 0u64, recent: 0u64, tool_results: 0u64, images: 0u64, messages_n: 0u64, summaries_n: 0u64, tool_n: 0u64 }
+    for i in 0..messages.len() {
+        let m = messages[i]
+        let img_tok = m.images.len() * 1000u64
+        let tok = (m.content.len() + m.tool_calls_json.len()) / 4u64 + img_tok
+        b.messages_n += 1
+        b.images += img_tok
+        if i == 0 && m.role == "system" {
+            b.system += tok
+        } else if m.role == "user" && m.content.starts_with("[conversation summary]") {
+            b.summary += tok
+            b.summaries_n += 1
+        } else if m.role == "tool" {
+            b.tool_results += tok
+            b.tool_n += 1
+        } else {
+            b.recent += tok
+        }
+    }
+    return b
+}
+
+/// T-123: /status（及隐藏别名 /context）的上下文三行（总览带百分数 + 分项 + 消息数）。
+/// `used` 由调用方给（实测优先，无实测回退粗估）。
+pub fn context_lines(messages: [gateway.ChatMessage], used: u64, budget: u64, window: u64) -> Vec<str> {
+    let b = context_breakdown(messages)
+    let den = if window == 0 { budget } else { window }
+    let pct = if den == 0 { 0 } else { (used * 100 + den / 2) / den }
+    let out = Vec.new<str>()
+    // 风格对齐 /status：每行 "key: value"，单位写 tokens，无装饰性缩进/圆点
+    out.push("context: ${used} used / ${den} window / ${budget} budget tokens (${pct}%)")
+    out.push("breakdown: system ${b.system} / summary ${b.summary} (${b.summaries_n}) / recent ${b.recent} / tool ${b.tool_results} (${b.tool_n}) / images ${b.images}")
+    out.push("messages: ${b.messages_n}")
+    return out
+}
+
+/// T-123: /status 输出行（4 行头 + context_lines 3 行）。
+/// `measured` 为网关实测 prompt_tokens；0 回退 compactor 粗估。
+pub fn status_lines(t: Turn, messages: [gateway.ChatMessage], budget: u64, measured: u64) -> Vec<str> {
+    let used = if measured > 0 { measured } else { compactor.estimate_tokens(messages) }
+    let window = if t.settings.context_window == 0 { budget } else { t.settings.context_window }
+    let effort = if t.settings.effort.is_empty() { "(unset)" } else { t.settings.effort.clone() }
+    let out = Vec.new<str>()
+    out.push("session: ${t.id}")
+    out.push("model: ${t.settings.model}")
+    out.push("provider: ${t.settings.provider}")
+    out.push("effort: ${effort}")
+    for line in context_lines(messages, used, budget, window).view_of() {
+        out.push(line.clone())
+    }
+    return out
+}
+
+/// T-43/T-57: 提示符重绘统一入口：待发图存在时插 "[image #N] " 占位；
+/// 无图且空输入时显示 dim placeholder（有输入/占位则不显示）。
+fn redraw_prompt(mut ed: vt.Editor, images: [str]) -> std.bytes.Bytes {
+    return vt.Editor.redraw_hint(mut ed, image_placeholder(images), true)
+}
+
+/// T-60/T-77: 主题背景探测（raw enter 后、首绘前；cooked fallback 不探测）。
+/// NO_COLOR / exact light|dark pin → 跳过；发 OSC 11（ESC]11;?ESC\）与
+/// color-scheme 查询（ESC[?996n），最多等 ~150ms；回复优先 997;1n/2n，
+/// 否则 OSC 11 亮度；窗口内用户键入的其它字节剥离回复后原序返回
+/// （调用方喂回编辑器，不丢不乱序）。无回复/超时 → 保持现主题。
+fn theme_probe_queries() -> str {
+    return "\u{1b}]11;?\u{1b}\\\u{1b}[?996n"
+}
+
+fn probe_osc11_theme(mut ctx: VtContext) -> std.bytes.Bytes
+    needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.os.Libc }
+{
+    let leftover = std.bytes.Bytes.new()
+    if ctx.theme_explicit { return leftover }
+    if (std.sys.Env.var("NO_COLOR") ?? "") != "" { return leftover }
+    let explicit = std.sys.Env.var("BLOOD_CODE_THEME") ?? ""
+    if vt.is_pin_theme(explicit) { return leftover }
+    ctx.out.write_str_ignore(theme_probe_queries())
+    let acc = std.bytes.Bytes.new()
+    let scratch: [u8; 256] = [0; 256]
+    let deadline = std.perf.now_ns() + 150_000_000
+    loop {
+        let now = std.perf.now_ns()
+        if now >= deadline { break }
+        let left = (deadline - now + 999_999) / 1_000_000
+        let wait_ms: i32 = if left > 2_147_483_647 { 2_147_483_647 } else { left.to_i64().to_i32() }
+        let ready = std.os.term_poll(0, std.os.POLLIN, wait_ms)
+        if ready <= 0 { break }
+        let n = try { std.os.Libc.read(0, mut scratch)? } catch { std.os.Errno { .. } => 0 }
+        if n == 0 { break }
+        acc.push_bytes(scratch[0..n.to_u64()])
+        let reply_text = acc.to_str() ?? ""
+        let scheme = vt.parse_color_scheme_reply(reply_text)
+        let osc11 = vt.parse_osc11_reply(reply_text)
+        let decided = vt.probe_light_from_replies(scheme, osc11)
+        if decided is .Some(want_light) {
+            let wanted: Option<str> = match ctx.theme_name {
+                .Some(n) => .Some(n.clone()),
+                .None => .None,
+            }
+            let home = std.sys.Env.var_non_empty("HOME") ?? ""
+            let tc = vt.truecolor_supported(std.sys.Env.var("COLORTERM"), std.sys.Env.var("TERM_PROGRAM"))
+            ctx.theme = vt.theme_for_osc11(home, wanted, vt.ResolveMode { light: want_light, truecolor: tc })
+            break
+        }
+    }
+    // 回复字节剥离；其余（用户键入）原序保留
+    let kept = vt.strip_osc11_reply(acc.view_of())
+    leftover.push_bytes(kept.view_of())
+    return leftover
+}
+
+// ---- T-63: 输入栏 suggestion in-flight（vt_turn 键盘泵同款线性收尾）----
+
+/// Markdown 渲染行落屏：本回合第一条渲染行前加 S_MD（一次性）。
+/// T-125: 答案开始前先补一个空行（Plain，不折行不加竖条）。
+priv fn emit_md_lines(lines: Vec<vt.Line>, raw: bool, mut prefixed: bool, th: vt.Theme) needs { std.sys.Stdio, std.os.Libc } fails { std.sys.IoError } {
+    let live = VtOut.live()
+    emit_md_lines_to(lines, raw, mut prefixed, th, mut live)?
+}
+
+/// T-155: emit_md_lines 的 VtOut 面。
+priv fn emit_md_lines_to(lines: Vec<vt.Line>, raw: bool, mut prefixed: bool, th: vt.Theme, mut out: VtOut) needs { std.sys.Stdio, std.os.Libc } fails { std.sys.IoError } {
+    if !prefixed && lines.len() > 0 {
+        prefixed = true
+        emit_lines_raw_to([vt.Line { text: "\n", err: false }], raw, th, mut out)?
+        let first = vt.Line { text: "${th.s_md}${lines[0].text}", err: lines[0].err, table: lines[0].table, role: lines[0].role }
+        emit_lines_raw_to([first], raw, th, mut out)?
+        if lines.len() > 1 {
+            emit_lines_raw_to(lines.view_of()[1..lines.len()], raw, th, mut out)?
+        }
+        return
+    }
+    emit_lines_raw_to(lines.view_of(), raw, th, mut out)?
+}
