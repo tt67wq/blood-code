@@ -103,3 +103,10 @@ tape 回放：`BLOOD_CODE_RECORD=<path>` 录二进制 tape（头 magic + 帧 `(d
 - 首个修法只覆盖 `Theme.plain()`（提示符无 ANSI）的测试，真实 dark/light 主题 `prompt = "ESC[1;38;5;255m❯ESC[0m "` 含 SGR。
 - `std.text.str_width` 不是 ANSI 感知：把 `ESC[1;38;5;255m` 等转义字节当可见宽 → 行宽偏大 → 光标回跳十几列，落到行首。
 - 修：增量路径行宽改 `vt.vis_width`（markdown.blood 的 ANSI 感知宽度，CSI/OSC 零宽）。3 条 dark 主题测试（hint→键入、改行+行中光标、逐字键入）；pty 逐字键入实测每步都收在 `ESC[K`，不再有回跳。
+
+## T-164（2026-12-31）resume 块摘要消息渲染
+
+- 现象：`/resume` 或 `--resume` 后历史重绘把 `/compact` 摘要块显示成 `you #4 [conversation summary] b94 seq 4531..4612` + 整段原始 markdown（`## 任务目标 …`），且块摘要占用了 `you #N` 编号（与 `ctx.user_count` 口径不一致）。
+- 根因：T-106 的摘要判据只认旧平铺头 `"[conversation summary]\n"`；T-87 的块消息头是 `"[conversation summary] bN seq A..B\n…"`，两条判据都没命中 → 走普通 user 分支（`user_line` + `user_n += 1`）。
+- 修：`vt/main.blood` 新增 `is_summary_msg`（前缀 `[conversation summary]`，平铺/块同判）与 `summary_text`（去掉头与换行/空格）；`count_user_msgs`、`prefill_recent_lines`（total / skipped / user_n / 渲染）统一用它 → dim `· [conversation summary] …` 摘要行，不占编号。
+- 测试 3 条（`vt/main_tests.blood` 2 + `cli/vt_tests.blood` 1：块摘要 dim 行、不占号、`prefill_recent_lines` 计数与编号、`/resume` 重绘线路）；red 3/3 → green 3/3，全量 909 → 912。

@@ -51,7 +51,7 @@ blood-code/            # 仓库根：PLAN.md fixtures/ Makefile bin/(gitignore)
 
 ## 7. 里程碑台账
 
-M0–M5 + T-16..T-163 完成；当前 909 测试绿，blood 0.0.26。逐条留档（sha + 测试数）见 `PLAN-archive.md`。
+M0–M5 + T-16..T-164 完成；当前 912 测试绿，blood 0.0.26。逐条留档（sha + 测试数）见 `PLAN-archive.md`。
 
 ### 未完成
 
@@ -106,7 +106,8 @@ M0–M5 + T-16..T-163 完成；当前 909 测试绿，blood 0.0.26。逐条留�
 
 ### 已完成（留档）
 
-逐条明细（T-16..T-163 的 sha、测试数、要点）见 `PLAN-archive.md`；近期：
+逐条明细（T-16..T-164 的 sha、测试数、要点）见 `PLAN-archive.md`；近期：
+- T-164 `56e523d`+`a8c1532`（912）：resume 预填/重绘把 `/compact` 块摘要（`[conversation summary] bN seq A..B…`）当普通 user 消息渲染成 `you #N` 并占编号；摘要判据改为前缀 `[conversation summary]`（旧平铺头与块消息头同判）→ dim 摘要行、不占编号。
 - T-163 `fe76f55`+`（补）`（909）：修增量重绘光标落点（`vt/frame.blood` 行宽即绝对列不再叠 GUTTER+2；行宽改 `vis_width` —— dark/light 提示符带 SGR，`str_width` 把转义当可见宽导致光标左偏）；`scripts/tui_golden.py` 首帧等首输出再起静止窗（修慢启动时键入被行规程回显的假红）。
 - T-161 `ef1024f`（899）/ T-162 `867550d`（890）（合并后 903 绿）：PR 清理——10 个 open PR 的 fix 在现 main 重新落地（/resume 7 项：64KiB UTF-8 截断、精确 id 越 20 条、cwd 先筛后读 preview、切会话编号/标题、空回车取消待选、argv 多余参数；vt/config/skills 3 项：粘贴 CR、settings 读错区分、未闭合 frontmatter）。
 - T-160 `4d896cd`（886）：vt/main.blood 几何纯搬家（wrap→`vt/wrap.blood`、block_geom→`vt/block_geom.blood`；main 1898→1230 行）。
