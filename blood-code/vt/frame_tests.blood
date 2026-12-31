@@ -35,18 +35,32 @@ test "vt t159 painter: identical frame emits zero bytes" {
     assert third.len() == 0
 }
 
-test "vt t159 painter: one-char change rewrites only that line, not the others" {
-    let ed = t159_painter_ed(80)
+test "vt t159 painter: one-char change rewrites only the changed row, not the others" {
+    // 单逻辑行折行块（cols=10）：改末尾一簇 → 只重写末物理行；
+    // 多逻辑行块的文本变化按 T-51 锁保持整块字节（另见下一条）。
+    let ed = t159_painter_ed(10)
     let p = FramePainter.new()
-    let _ = p.paint(mut ed, "abc\nde\nf", 3, "")
-    let seq = p.paint(mut ed, "abc\ndX\nf", 3, "")
+    let long = "甲乙丙丁戊己庚辛"
+    let _ = p.paint(mut ed, long, std.bytes.of_str(long).len(), "")
+    let changed = "甲乙丙丁戊己庚壬"
+    let seq = p.paint(mut ed, changed, std.bytes.of_str(changed).len(), "")
     let s = seq.to_str()?
     assert s.len() > 0
-    assert s.contains("dX")
-    assert !s.contains("abc")
-    assert !s.contains("\nf")
-    // 末行未变：不含对末行的重写
-    assert !s.contains("  f\u{1b}[K")
+    assert s.contains("壬")
+    assert !s.contains("甲乙")
+}
+
+test "vt t159 painter: multiline text change keeps legacy full-block bytes (T-51 lock)" {
+    let ed = t159_painter_ed(80)
+    let p = FramePainter.new()
+    let _ = p.paint(mut ed, "abc\nde\nf", 10, "")
+    let seq = p.paint(mut ed, "abc\ndX\nf", 10, "")
+    let want = block_render("abc\ndX\nf", 10, 80, ed.geom, Theme.plain())
+    // 与整块路径字节一致（从 caret 回块顶重画）
+    assert seq.view_of() == want.seq.view_of()
+    // 同帧再画 0 字节
+    let again = p.paint(mut ed, "abc\ndX\nf", 10, "")
+    assert again.len() == 0
 }
 
 test "vt t159 painter: wrapped block tail change rewrites only last physical row" {
@@ -98,5 +112,5 @@ test "vt t159 painter: caret-only move emits motion but no line rewrite" {
     let s = seq.to_str()?
     assert s.len() > 0
     assert !s.contains("abc")
-    assert ed.geom is .Some(g) && g.caret_col < 5
+    assert ed.geom is .Some(g) && g.caret_col == 5
 }

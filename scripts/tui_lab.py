@@ -14,7 +14,9 @@ then frames delta_ms i32 + kind u8 + len u32 + payload, LE):
 
 CLI:
   python3 scripts/tui_lab.py                 run all scenarios (0/1/2)
-  python3 scripts/tui_lab.py --list          list scenario names
+  python3 scripts/tui_lab.py --list          list scenario names (steps:
+      wait_stable / keys / key / resize / idle MS / assert_quiet /
+      screen_contains / screen_not_contains / golden)
   python3 scripts/tui_lab.py --scenario NAME run one scenario (repeatable)
   python3 scripts/tui_lab.py --record        re-record tapes + goldens
   python3 scripts/tui_lab.py --replay TAPE   offline replay, no binary needed
@@ -496,7 +498,32 @@ class Runner:
                 return
             prev = cur
 
+    def idle(self, ms: int) -> None:
+        """T-159: drain out bytes for a fixed silent window; count them.
+
+        No keys are sent. The byte count is kept for assert_quiet().
+        """
+        self._idle_bytes = 0
+        deadline = time.monotonic() + ms / 1000.0
+        while True:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                break
+            chunk = self._poll_read(min(0.05, left))
+            if chunk is not None:
+                self._idle_bytes += len(chunk)
+            if self.eof:
+                raise ScenarioFailed("pty hit EOF during idle window")
+
     # -- assertions -----------------------------------------------------
+
+    def assert_quiet(self) -> None:
+        """T-159: the preceding idle(ms) window must contain zero out bytes."""
+        n = getattr(self, "_idle_bytes", None)
+        if n is None:
+            raise ScenarioFailed("assert_quiet without a preceding idle step")
+        if n != 0:
+            raise ScenarioFailed("idle window wrote %d out bytes (want 0)" % n)
 
     def screen_contains(self, text: str) -> None:
         if not screen_contains(self.model.text(), text):
@@ -634,6 +661,10 @@ def _run_steps(runner: Runner, scenario: Scenario, record: bool) -> int:
             runner.key(step[1])
         elif op == "resize":
             runner.resize(step[1], step[2])
+        elif op == "idle":
+            runner.idle(step[1])
+        elif op == "assert_quiet":
+            runner.assert_quiet()
         elif op == "screen_contains":
             runner.screen_contains(step[1])
         elif op == "screen_not_contains":

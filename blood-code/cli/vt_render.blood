@@ -225,6 +225,19 @@ fn redraw_prompt(mut ed: vt.Editor, images: [str]) -> std.bytes.Bytes {
     return vt.Editor.redraw_hint(mut ed, image_placeholder(images), true)
 }
 
+/// T-159: 帧差重绘入口（driver 循环用）：同帧 0 字节、只写变化行；
+/// 空输入走 hint（placeholder/ghost），其余走 painter.paint。
+/// 外部路径改写屏幕（submit_clear/enter/leave/整块 redraw）后须 invalidate。
+fn redraw_prompt_diff(mut p: vt.FramePainter, mut ed: vt.Editor, images: [str]) -> std.bytes.Bytes {
+    let prefix = image_placeholder(images)
+    if prefix.is_empty() && vt.Editor.text(ed).is_empty() {
+        return p.hint(mut ed)
+    }
+    let text = vt.Editor.text(ed)
+    let caret = ed.line.input.caret()
+    return p.paint(mut ed, text, caret, prefix)
+}
+
 /// T-60/T-77: 主题背景探测（raw enter 后、首绘前；cooked fallback 不探测）。
 /// NO_COLOR / exact light|dark pin → 跳过；发 OSC 11（ESC]11;?ESC\）与
 /// color-scheme 查询（ESC[?996n），最多等 ~150ms；回复优先 997;1n/2n，

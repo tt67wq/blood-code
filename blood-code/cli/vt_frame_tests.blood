@@ -15,7 +15,7 @@ test "vt t159 wiring: bare_drive idle ambiguity ticks write zero bytes" {
         let out = vt_out_capture()
         let ed = vt.Editor.new(80, vt.Theme.plain())
         let got = Vec.new<str>()
-        let code = bare_drive(ed, { text => got.push(text.clone()) }, 1_000_000, mut out)?
+        let code = bare_drive(mut ed, { text => got.push(text.clone()) }, 1_000_000, mut out)?
         assert code == 0
         let s = vt_out_stdout_text(out)?
         // 首绘 placeholder 允许；ESC 到期 Clear 的空转 tick 之后不得再有整块重发：
@@ -33,12 +33,10 @@ test "vt t159 wiring: bare_drive keystroke redraw is smaller than full block red
         let out = vt_out_capture()
         let ed = vt.Editor.new(80, vt.Theme.plain())
         let got = Vec.new<str>()
-        let code = bare_drive(ed, { text => got.push(text.clone()) }, 1_000_000, mut out)?
+        let code = bare_drive(mut ed, { text => got.push(text.clone()) }, 1_000_000, mut out)?
         assert code == 0
         let s = vt_out_stdout_text(out)?
-        // 第二次键入 'b' 的重绘不得再整块重发 'a'（差异绘制只写变化部分）
-        let at_b = s.rfind_byte(std.bytes.of_str("b").view_of(), 0) ?? s.len()
-        // 全帧里 "ab" 连排出现 ≤1 次（首绘 'a' 后增量只补 'b' 或只重写该行一次）
+        // 差异绘制：'a'、'ab' 两次键入的总写入 < 旧整块路径三次整块重绘
         let full = block_full_redraw_len()
         assert s.len() < full
     }
