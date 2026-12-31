@@ -156,3 +156,41 @@ test "vt t163 painter: typing char by char keeps the caret at the right end" {
         continue(i + 1)
     }
 }
+
+fn t163_dark_ed(cols: u16) -> Editor {
+    return Editor.new(cols, Theme.dark())
+}
+
+test "vt t163 painter: styled prompt (dark theme) lands the caret at the end" {
+    let ed = t163_dark_ed(80)
+    let p = FramePainter.new()
+    let _ = p.hint(mut ed)
+    let seq = p.paint(mut ed, "abc", 3, "")
+    let s = seq.to_str()?
+    assert s.contains("abc")
+    assert s.ends_with("\u{1b}[K")
+    assert ed.geom is .Some(g) && g.caret_col == 7
+}
+
+test "vt t163 painter: styled prompt, changed row with mid caret backs up only to the caret column" {
+    let ed = t163_dark_ed(80)
+    let p = FramePainter.new()
+    let _ = p.paint(mut ed, "hello", 5, "")
+    let seq = p.paint(mut ed, "hexlo", 3, "")
+    let s = seq.to_str()?
+    assert s.contains("hexlo")
+    assert s.ends_with("\u{1b}[2D")
+    assert ed.geom is .Some(g) && g.caret_col == 7
+}
+
+test "vt t163 painter: styled prompt, typing char by char keeps the caret at the right end" {
+    let ed = t163_dark_ed(80)
+    let p = FramePainter.new()
+    let _ = p.hint(mut ed)
+    let seq = p.paint(mut ed, "我", 3, "")
+    let s = seq.to_str()?
+    assert s.ends_with("\u{1b}[K")
+    let seq2 = p.paint(mut ed, "我测", 6, "")
+    let s2 = seq2.to_str()?
+    assert s2.ends_with("\u{1b}[K")
+}
