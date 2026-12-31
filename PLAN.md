@@ -55,7 +55,9 @@ M0–M5 + T-16..T-159 完成；当前 883 测试绿，blood 0.0.26。逐条留�
 
 ### 未完成
 
-（当前无。新项来源：issues/ 与 PR 巡检；派发走 `.agents/tasks/T-<n>/` 契约 + manifest。）
+- [ ] T-160 vt/main.blood 几何纯搬家：wrap（~380 行）+ block_geom（~270 行）→ vt/wrap.blood、vt/block_geom.blood（`blood-code/vt/`；S/低）
+
+（新项来源：issues/ 与 PR 巡检；派发走 `.agents/tasks/T-<n>/` 契约 + manifest。）
 
 ### vt.blood 结构优化（T-153..T-159，已完成，详版见 PLAN-archive.md）
 
