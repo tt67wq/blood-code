@@ -25,6 +25,7 @@ fn t157_text(out: view SlashOutcome) -> str {
 }
 
 test "vt t157 slash: /clear handler sets clear flag only, no lines no quit" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
     let td = std.r#test.TempDir.with_prefix("t157c")?
     defer td.close()?
     let dir = td.join("c1")?
@@ -38,9 +39,11 @@ test "vt t157 slash: /clear handler sets clear flag only, no lines no quit" {
     // 对照：dispatch 走同分支结果一致
     let via = dispatch_slash(t157_req("/clear"), mut t, mut messages, 128_000, mut ctx)?
     assert via.clear && !via.quit && via.lines.len() == 0
+    }
 }
 
 test "vt t157 slash: /quit handler sets clear and quit flags" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
     let td = std.r#test.TempDir.with_prefix("t157q")?
     defer td.close()?
     let dir = td.join("q1")?
@@ -54,9 +57,11 @@ test "vt t157 slash: /quit handler sets clear and quit flags" {
     assert via.clear && via.quit && via.lines.len() == 0
     let via2 = dispatch_slash(t157_req("/exit"), mut t, mut messages, 128_000, mut ctx)?
     assert via2.clear && via2.quit
+    }
 }
 
 test "vt t157 slash: /rename empty title prints usage via handler, no OSC on capture" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
     provide { std.sys.Stdio.Capture } {
         std.sys.Stdio.Capture.set_tty(true)
         let td = std.r#test.TempDir.with_prefix("t157r")?
@@ -75,9 +80,11 @@ test "vt t157 slash: /rename empty title prints usage via handler, no OSC on cap
         assert t157_text(via) == "usage: /rename <title>\n"
         assert std.sys.Stdio.Capture.stdout_text()? == ""
     }
+    }
 }
 
 test "vt t157 slash: /image empty path prints usage via handler, pending stays empty" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
     let td = std.r#test.TempDir.with_prefix("t157i")?
     defer td.close()?
     let dir = td.join("i1")?
@@ -90,6 +97,7 @@ test "vt t157 slash: /image empty path prints usage via handler, pending stays e
     let via = dispatch_slash(t157_req("/image"), mut t, mut messages, 128_000, mut ctx)?
     assert t157_text(via) == t157_text(out)
     assert ctx.pending_images.len() == 0
+    }
 }
 
 test "vt t157 slash: /compact without focus on short history says nothing to compact" {

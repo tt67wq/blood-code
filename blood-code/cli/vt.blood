@@ -1744,272 +1744,363 @@ pub fn status_lines(t: Turn, messages: [gateway.ChatMessage], budget: u64, measu
     return out
 }
 
+/// T-157: /status 与 /context（隐藏别名）共用一段；--source 优先，否则 7 行状态。
+fn slash_status(s: Slash, t: view Turn, messages: [gateway.ChatMessage], budget: u64, ctx: view VtContext, mut out: SlashOutcome)
+    needs { std.sys.Fs }
+{
+    if after_slash_word(s.payload, "--source") is .Some(keyword) {
+        for line in context_sources(t, messages, keyword.trim()).view_of() { out.line(line) }
+        return
+    }
+    for line in status_lines(t, messages, budget, ctx.last_prompt_tokens).view_of() {
+        out.line(line)
+    }
+}
+
+/// T-157: /expand <block id|keyword>。
+fn slash_expand(s: Slash, mut t: Turn, mut messages: Vec<gateway.ChatMessage>, mut out: SlashOutcome)
+    needs { std.sys.Fs, std.sys.Clock }
+    fails { std.sys.IoError }
+{
+expand_command(s.payload, mut t, mut messages, mut out)?
+}
+
+/// T-157: /effort [level]。
+fn slash_effort(s: Slash, mut t: Turn, mut out: SlashOutcome) {
+let level = s.payload
+let levels = effort_levels(t.settings.efforts)
+if level.is_empty() {
+    let cur = if t.settings.effort.is_empty() { "(unset)" } else { t.settings.effort.clone() }
+    out.line("current effort: ${cur}")
+    if levels.len() == 0u64 {
+        out.line("no effort levels configured")
+    } else {
+        for lv in levels.view_of() {
+            out.line("  ${lv}")
+        }
+    }
+    return
+}
+match resolve_effort(t.settings.efforts, level) {
+    .Some(wire) => {
+        t.settings.effort = wire
+        out.line("effort set to ${level}")
+    },
+    .None => {
+        let avail = if levels.len() == 0u64 { "(none)" } else { std.text.join(levels, ", ") }
+        out.line("unknown effort level ${level}; available: ${avail}")
+    },
+}
+}
+
+/// T-157: /resume [n|id|--find word]：列会话/直切/按词筛。
+fn slash_resume(s: Slash, mut t: Turn, mut messages: Vec<gateway.ChatMessage>, mut ctx: VtContext, mut out: SlashOutcome)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process }
+    fails { std.sys.IoError }
+{
+// T-49: 列当前路径会话供选择；/resume <n|id> 直切。
+let cwd = std.sys.Env.var("PWD") ?? ""
+let cands = Vec.new<SessionInfo>()
+for e in sessions_in_workspace(t.home, cwd)?.view_of() {
+    if e.id == t.id { continue }
+    cands.push(e.clone())
+}
+let n = std.num.min(cands.len(), 20u64)
+let arg = s.payload.trim()
+// T-147: /resume --find <词>：按标题/首问筛当前目录会话（ASCII 大小写不敏感）
+match resume_find_word(arg) {
+    .Some(word) => {
+        if word.is_empty() {
+            ctx.resume_pick = .None
+            out.line("usage: /resume --find <word>")
+            return
+        }
+        let needle = std.bytes.Bytes.new()
+        for b in std.bytes.of_str(word).view_of() {
+            needle.push_byte(img_ascii_lower(b))
+        }
+        let needle_lower = needle.to_str() ?? ""
+        let hits = Vec.new<SessionInfo>()
+        for e in cands.view_of() {
+            if hits.len() >= 20u64 { break }
+            if resume_find_hit(e.title, needle_lower) || resume_find_hit(e.preview, needle_lower) {
+                hits.push(e.clone())
+            }
+        }
+        if hits.len() == 0 {
+            ctx.resume_pick = .None
+            out.line("no session matching: ${word}")
+            return
+        }
+        resume_list_rows(hits.view_of(), mut out, mut ctx)
+        return
+    },
+    .None => (),
+}
+if !arg.is_empty() {
+    let ids = Vec.new<str>()
+    for i in 0..n { ids.push(cands[i].id.clone()) }
+    let .Some(id) = pick_hit(arg, ids.view_of()) else {
+        out.line("no such session: ${arg}")
+        return
+    }
+    resume_into(id, mut t, mut messages, mut ctx, mut out)?
+    return
+}
+if n == 0 {
+    ctx.resume_pick = .None
+    out.line("no sessions in this path")
+    return
+}
+resume_list_rows(cands[..n], mut out, mut ctx)
+}
+
+/// T-157: /skills [name]：列表或启用注入。
+fn slash_skills(s: Slash, mut t: Turn, mut messages: Vec<gateway.ChatMessage>, mut out: SlashOutcome)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock }
+    fails { std.sys.IoError, std.Malformed }
+{
+let cwd = std.sys.Env.var("PWD") ?? ""
+let found = discover_skills(t.home, cwd)?
+let want = s.payload.trim()
+if !want.is_empty() {
+    // T-32: /skills <name> 启用该 skill —— 读 SKILL.md 正文作为 user 消息
+    // 注入 messages（跨回合常驻，等同 fx $skill 提及）。
+    let hit: Option<Skill> = .None
+    for sk in found.view_of() {
+        if sk.name == want { hit = .Some(sk.clone()) }
+    }
+    let .Some(sk) = hit else {
+        out.line("skill not found: ${want}")
+        return
+    }
+    let body = std.sys.Fs.read_text(sk.path)?
+    let msg = skill_content_message(sk, body)
+    // T-36: skill 消息与真实 user 帧同口径落盘（t.turn），否则 covered_seq
+    // 首条即失配返回 0，checkpoint covers=0 → resume 全量重放（压缩失效）。
+    // 写帧失败走 ? 上报（dispatch_slash 已 fails IoError）：不注入 messages、
+    // 不打印 skill enabled，内存/磁盘不留半截状态（vt_turn 同款语义）。
+    t.log.append_user(t.turn, msg)?
+    messages.push(gateway.ChatMessage { role: "user", content: msg })
+    out.line("skill enabled: ${sk.name} (${sk.path})")
+    return
+}
+if found.len() == 0u64 {
+    out.line("no skills found (checked .claude/skills, .agents/skills, ~/.claude/skills, ~/.agents/skills)")
+    return
+}
+out.line("skills (${found.len()}):")
+for sk in found.view_of() {
+    let desc = if sk.description.is_empty() { "(no description)" } else { sk.description }
+    out.line("  ${sk.name}: ${desc}")
+}
+}
+
+/// T-157: /clear：只置清屏标志。
+fn slash_clear() -> SlashOutcome {
+    let out = SlashOutcome.new()
+out.clear = true
+return out
+}
+
+/// T-157: /reset：messages 只留 system，显示口径清零。
+fn slash_reset(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, mut ctx: VtContext) -> SlashOutcome {
+    let out = SlashOutcome.new()
+reset_messages(mut messages)
+t.reset_seq = t.log.seq_now()
+// T-38: 历史已清空，旧实测计数不再代表当前上下文
+ctx.last_prompt_tokens = 0
+// T-39: 旧回复不再属于当前上下文
+ctx.last_reply = ""
+// T-43: 待发图不再属于当前上下文（文件留盘不删）
+ctx.pending_images.clear()
+out.line("context reset")
+return out
+}
+
+/// T-157: /new：新建会话目录与日志，上下文全清。
+fn slash_new(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, mut ctx: VtContext) -> SlashOutcome
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process }
+    fails { std.sys.IoError }
+{
+    let out = SlashOutcome.new()
+let nid = new_id()
+let dir = "${sessions_dir(t.home)}/${nid}"
+std.sys.Fs.make_dir_all(dir)?
+// T-49: 新会话 workspace 同样记录启动 cwd
+let cwd = std.sys.Env.var("PWD") ?? ""
+let log = session.Log.create(dir, nid, cwd)?
+t.id = nid.clone()
+t.dir = dir
+t.log = log
+t.reset_seq = 0
+t.turn = 1
+t.msg = ""
+t.history.clear()
+// T-65: new session has no persisted title yet (auto-title next turn)
+t.title = ""
+ctx.title = ""
+// T-38: 新会话无实测计数
+ctx.last_prompt_tokens = 0
+// T-39: 新会话没有可复制的回复
+ctx.last_reply = ""
+// T-43: 待发图不跨会话
+ctx.pending_images.clear()
+// T-49: 旧待选不再有效
+ctx.resume_pick = .None
+messages.clear()
+messages.push(gateway.ChatMessage { role: "system", content: system_prompt() })
+out.line("new session ${nid}")
+return out
+}
+
+/// T-157: /compact [focus]：立即压缩，focus 透传摘要请求。
+fn slash_compact(focus: str, mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, mut ctx: VtContext) -> SlashOutcome
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, std.tasks.Tasks }
+    fails { std.sys.IoError, std.Malformed }
+{
+    let out = SlashOutcome.new()
+let events = Vec.new<vt.Line>()
+let oc = compact_now(t.settings.clone(), mut t, mut messages, budget, { ev => {
+    for l in vt.event_lines(ev_of(ev), ctx.theme).view_of() {
+        events.push(vt.Line { text: l.text.clone(), err: l.err })
+    }
+} }, focus)?
+for l in events.view_of() {
+    out.lines.push(vt.Line { text: l.text.clone(), err: l.err })
+}
+if !oc.compacted && !oc.summary_failed {
+    out.line("nothing to compact")
+}
+return out
+}
+
+/// T-157: /copy：复制本进程 last_reply 到剪贴板。
+fn slash_copy(t: view Turn, ctx: view VtContext) -> SlashOutcome
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process }
+{
+    let out = SlashOutcome.new()
+// T-92: 只用本进程的 last_reply（不翻历史帧）；payload 忽略。
+if ctx.last_reply.is_empty() {
+    out.line(copy_result_line("", "", false, false))
+    return out
+}
+let dir = copy_tmp_dir()
+let path = copy_file_path(dir, t.id)
+let wrote = write_copy_file(path, ctx.last_reply)
+if !wrote {
+    out.line("Failed to write ${path}")
+    return out
+}
+let clip = copy_to_clipboard(path)
+out.line(copy_result_line(ctx.last_reply, path, wrote, clip))
+return out
+}
+
+/// T-157: /paste：取剪贴板图挂待发。
+fn slash_paste(mut t: Turn, mut ctx: VtContext) -> SlashOutcome
+    needs { std.sys.Fs, std.sys.Process }
+{
+    let out = SlashOutcome.new()
+out.line(attach_clipboard_image(mut t, mut ctx))
+return out
+}
+
+/// T-157: /image <path>：按路径挂图（空 path 用法行由 attach_image_path 打）。
+fn slash_image(path: str, mut t: Turn, mut ctx: VtContext) -> SlashOutcome
+    needs { std.sys.Fs }
+{
+    let out = SlashOutcome.new()
+// T-48: 挂图不立即发消息；提示符占位由 pending_images 自动显示
+out.line(attach_image_path(path, mut t, mut ctx))
+return out
+}
+
+/// T-157: /rename <title>：空参用法行；有参持久化 + OSC 2 + rex。
+fn slash_rename(title: str, mut t: Turn, mut ctx: VtContext) -> SlashOutcome
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio }
+    fails { std.sys.IoError }
+{
+    let out = SlashOutcome.new()
+// T-47: 空参数打印用法；有参数设标题 + 改名回调 + OSC 2
+let want = title.trim()
+if want.is_empty() {
+    out.line("usage: /rename <title>")
+    return out
+}
+// T-65: persist manual title so resume never auto-overwrites it
+t.log.append_title(want)?
+set_session_title(want, mut ctx)
+out.line("renamed to \"${want}\"")
+return out
+}
+
+/// T-157: /editor：空草稿起步，核心流程与 Ctrl+G 共用。
+fn slash_editor(t: view Turn, mut ctx: VtContext) -> SlashOutcome
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process }
+{
+    let out = SlashOutcome.new()
+// T-52: /editor 空草稿起步（现行为沿用）；核心流程与 Ctrl+G 共用。
+let lines = editor_core(t.dir, "", mut ctx)
+for l in lines.view_of() {
+    out.line(l)
+}
+return out
+}
+
+/// T-157: /quit /exit：清屏并退出主循环。
+fn slash_quit() -> SlashOutcome {
+    let out = SlashOutcome.new()
+out.clear = true
+out.quit = true
+return out
+}
+
+/// T-157: 薄分发器——classify_action → 每命令一个 handler（逻辑原样在 handler 内）。
 pub fn dispatch_slash(s: Slash, mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, mut ctx: VtContext) -> SlashOutcome
     needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, std.tasks.Tasks  }
     fails { std.sys.IoError, std.Malformed }
 {
-    let out = SlashOutcome.new()
     match classify_action(s) {
         .Output { lines } => {
-            // help / unknown 的行由 classify_action 填好；status/effort/resume 在这里填。
+            // help / unknown 的行由 classify_action 填好；其余按命令名分派。
+            let out = SlashOutcome.new()
             if lines.len() > 0u64 {
-                for line in lines.view_of() {
-                    out.line(line)
-                }
+                for line in lines.view_of() { out.line(line) }
                 return out
             }
-            // T-123: /status 与 /context（隐藏别名）共用一段；--source 优先，否则 7 行状态。
             if s.name == "status" || s.name == "context" {
-                if after_slash_word(s.payload, "--source") is .Some(keyword) {
-                    for line in context_sources(t, messages.view_of(), keyword.trim()).view_of() { out.line(line) }
-                    return out
-                }
-                for line in status_lines(t, messages.view_of(), budget, ctx.last_prompt_tokens).view_of() {
-                    out.line(line)
-                }
+                slash_status(s, t, messages.view_of(), budget, ctx, mut out)
                 return out
             }
             if s.name == "expand" {
-                expand_command(s.payload, mut t, mut messages, mut out)?
+                slash_expand(s, mut t, mut messages, mut out)?
                 return out
             }
             if s.name == "effort" {
-                let level = s.payload
-                let levels = effort_levels(t.settings.efforts)
-                if level.is_empty() {
-                    let cur = if t.settings.effort.is_empty() { "(unset)" } else { t.settings.effort.clone() }
-                    out.line("current effort: ${cur}")
-                    if levels.len() == 0u64 {
-                        out.line("no effort levels configured")
-                    } else {
-                        for lv in levels.view_of() {
-                            out.line("  ${lv}")
-                        }
-                    }
-                    return out
-                }
-                match resolve_effort(t.settings.efforts, level) {
-                    .Some(wire) => {
-                        t.settings.effort = wire
-                        out.line("effort set to ${level}")
-                    },
-                    .None => {
-                        let avail = if levels.len() == 0u64 { "(none)" } else { std.text.join(levels, ", ") }
-                        out.line("unknown effort level ${level}; available: ${avail}")
-                    },
-                }
+                slash_effort(s, mut t, mut out)
                 return out
             }
             if s.name == "resume" {
-                // T-49: 列当前路径会话供选择；/resume <n|id> 直切。
-                let cwd = std.sys.Env.var("PWD") ?? ""
-                let cands = Vec.new<SessionInfo>()
-                for e in sessions_in_workspace(t.home, cwd)?.view_of() {
-                    if e.id == t.id { continue }
-                    cands.push(e.clone())
-                }
-                let n = std.num.min(cands.len(), 20u64)
-                let arg = s.payload.trim()
-                // T-147: /resume --find <词>：按标题/首问筛当前目录会话（ASCII 大小写不敏感）
-                match resume_find_word(arg) {
-                    .Some(word) => {
-                        if word.is_empty() {
-                            ctx.resume_pick = .None
-                            out.line("usage: /resume --find <word>")
-                            return out
-                        }
-                        let needle = std.bytes.Bytes.new()
-                        for b in std.bytes.of_str(word).view_of() {
-                            needle.push_byte(img_ascii_lower(b))
-                        }
-                        let needle_lower = needle.to_str() ?? ""
-                        let hits = Vec.new<SessionInfo>()
-                        for e in cands.view_of() {
-                            if hits.len() >= 20u64 { break }
-                            if resume_find_hit(e.title, needle_lower) || resume_find_hit(e.preview, needle_lower) {
-                                hits.push(e.clone())
-                            }
-                        }
-                        if hits.len() == 0 {
-                            ctx.resume_pick = .None
-                            out.line("no session matching: ${word}")
-                            return out
-                        }
-                        resume_list_rows(hits.view_of(), mut out, mut ctx)
-                        return out
-                    },
-                    .None => (),
-                }
-                if !arg.is_empty() {
-                    let ids = Vec.new<str>()
-                    for i in 0..n { ids.push(cands[i].id.clone()) }
-                    let .Some(id) = pick_hit(arg, ids.view_of()) else {
-                        out.line("no such session: ${arg}")
-                        return out
-                    }
-                    resume_into(id, mut t, mut messages, mut ctx, mut out)?
-                    return out
-                }
-                if n == 0 {
-                    ctx.resume_pick = .None
-                    out.line("no sessions in this path")
-                    return out
-                }
-                resume_list_rows(cands[..n], mut out, mut ctx)
+                slash_resume(s, mut t, mut messages, mut ctx, mut out)?
                 return out
             }
             if s.name == "skills" {
-                let cwd = std.sys.Env.var("PWD") ?? ""
-                let found = discover_skills(t.home, cwd)?
-                let want = s.payload.trim()
-                if !want.is_empty() {
-                    // T-32: /skills <name> 启用该 skill —— 读 SKILL.md 正文作为 user 消息
-                    // 注入 messages（跨回合常驻，等同 fx $skill 提及）。
-                    let hit: Option<Skill> = .None
-                    for sk in found.view_of() {
-                        if sk.name == want { hit = .Some(sk.clone()) }
-                    }
-                    let .Some(sk) = hit else {
-                        out.line("skill not found: ${want}")
-                        return out
-                    }
-                    let body = std.sys.Fs.read_text(sk.path)?
-                    let msg = skill_content_message(sk, body)
-                    // T-36: skill 消息与真实 user 帧同口径落盘（t.turn），否则 covered_seq
-                    // 首条即失配返回 0，checkpoint covers=0 → resume 全量重放（压缩失效）。
-                    // 写帧失败走 ? 上报（dispatch_slash 已 fails IoError）：不注入 messages、
-                    // 不打印 skill enabled，内存/磁盘不留半截状态（vt_turn 同款语义）。
-                    t.log.append_user(t.turn, msg)?
-                    messages.push(gateway.ChatMessage { role: "user", content: msg })
-                    out.line("skill enabled: ${sk.name} (${sk.path})")
-                    return out
-                }
-                if found.len() == 0u64 {
-                    out.line("no skills found (checked .claude/skills, .agents/skills, ~/.claude/skills, ~/.agents/skills)")
-                    return out
-                }
-                out.line("skills (${found.len()}):")
-                for sk in found.view_of() {
-                    let desc = if sk.description.is_empty() { "(no description)" } else { sk.description }
-                    out.line("  ${sk.name}: ${desc}")
-                }
+                slash_skills(s, mut t, mut messages, mut out)?
                 return out
             }
             return out
         },
-        .Clear => {
-            out.clear = true
-            return out
-        },
-        .Reset => {
-            reset_messages(mut messages)
-            t.reset_seq = t.log.seq_now()
-            // T-38: 历史已清空，旧实测计数不再代表当前上下文
-            ctx.last_prompt_tokens = 0
-            // T-39: 旧回复不再属于当前上下文
-            ctx.last_reply = ""
-            // T-43: 待发图不再属于当前上下文（文件留盘不删）
-            ctx.pending_images.clear()
-            out.line("context reset")
-            return out
-        },
-        .New { .. } => {
-            let nid = new_id()
-            let dir = "${sessions_dir(t.home)}/${nid}"
-            std.sys.Fs.make_dir_all(dir)?
-            // T-49: 新会话 workspace 同样记录启动 cwd
-            let cwd = std.sys.Env.var("PWD") ?? ""
-            let log = session.Log.create(dir, nid, cwd)?
-            t.id = nid.clone()
-            t.dir = dir
-            t.log = log
-            t.reset_seq = 0
-            t.turn = 1
-            t.msg = ""
-            t.history.clear()
-            // T-65: new session has no persisted title yet (auto-title next turn)
-            t.title = ""
-            ctx.title = ""
-            // T-38: 新会话无实测计数
-            ctx.last_prompt_tokens = 0
-            // T-39: 新会话没有可复制的回复
-            ctx.last_reply = ""
-            // T-43: 待发图不跨会话
-            ctx.pending_images.clear()
-            // T-49: 旧待选不再有效
-            ctx.resume_pick = .None
-            messages.clear()
-            messages.push(gateway.ChatMessage { role: "system", content: system_prompt() })
-            out.line("new session ${nid}")
-            return out
-        },
-        .Compact { focus } => {
-            let events = Vec.new<vt.Line>()
-            let oc = compact_now(t.settings.clone(), mut t, mut messages, budget, { ev => {
-                for l in vt.event_lines(ev_of(ev), ctx.theme).view_of() {
-                    events.push(vt.Line { text: l.text.clone(), err: l.err })
-                }
-            } }, focus)?
-            for l in events.view_of() {
-                out.lines.push(vt.Line { text: l.text.clone(), err: l.err })
-            }
-            if !oc.compacted && !oc.summary_failed {
-                out.line("nothing to compact")
-            }
-            return out
-        },
-        .Copy => {
-            // T-92: 只用本进程的 last_reply（不翻历史帧）；payload 忽略。
-            if ctx.last_reply.is_empty() {
-                out.line(copy_result_line("", "", false, false))
-                return out
-            }
-            let dir = copy_tmp_dir()
-            let path = copy_file_path(dir, t.id)
-            let wrote = write_copy_file(path, ctx.last_reply)
-            if !wrote {
-                out.line("Failed to write ${path}")
-                return out
-            }
-            let clip = copy_to_clipboard(path)
-            out.line(copy_result_line(ctx.last_reply, path, wrote, clip))
-            return out
-        },
-        .Paste => {
-            out.line(attach_clipboard_image(mut t, mut ctx))
-            return out
-        },
-        .Image { path } => {
-            // T-48: 挂图不立即发消息；提示符占位由 pending_images 自动显示
-            out.line(attach_image_path(path, mut t, mut ctx))
-            return out
-        },
-        .Rename { title } => {
-            // T-47: 空参数打印用法；有参数设标题 + 改名回调 + OSC 2
-            let want = title.trim()
-            if want.is_empty() {
-                out.line("usage: /rename <title>")
-                return out
-            }
-            // T-65: persist manual title so resume never auto-overwrites it
-            t.log.append_title(want)?
-            set_session_title(want, mut ctx)
-            out.line("renamed to \"${want}\"")
-            return out
-        },
-        .Editor => {
-            // T-52: /editor 空草稿起步（现行为沿用）；核心流程与 Ctrl+G 共用。
-            let lines = editor_core(t.dir, "", mut ctx)
-            for l in lines.view_of() {
-                out.line(l)
-            }
-            return out
-        },
-        .Quit => {
-            out.clear = true
-            out.quit = true
-            return out
-        },
+        .Clear => return slash_clear(),
+        .Reset => return slash_reset(mut t, mut messages, mut ctx),
+        .New { .. } => return slash_new(mut t, mut messages, mut ctx)?,
+        .Compact { focus } => return slash_compact(focus, mut t, mut messages, budget, mut ctx)?,
+        .Copy => return slash_copy(t, ctx),
+        .Paste => return slash_paste(mut t, mut ctx),
+        .Image { path } => return slash_image(path, mut t, mut ctx),
+        .Rename { title } => return slash_rename(title, mut t, mut ctx)?,
+        .Editor => return slash_editor(t, mut ctx),
+        .Quit => return slash_quit(),
     }
 }
 
