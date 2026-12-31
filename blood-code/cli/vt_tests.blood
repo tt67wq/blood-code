@@ -88,6 +88,7 @@ test "vt wiring: ev_of maps all five TurnEvent shapes to vt.Ev" {
 }
 
 test "vt wiring: cooked loop submits, ignores blanks, quits on q and EOF" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
     provide { std.sys.Stdio.Capture } {
         std.sys.Stdio.Capture.set_tty(true)
         std.sys.Stdio.Capture.feed_text("第一句\n\n  \nq\n")
@@ -99,6 +100,8 @@ test "vt wiring: cooked loop submits, ignores blanks, quits on q and EOF" {
         let out = std.sys.Stdio.Capture.stdout_text()?
         assert out.contains("❯")
     }
+    }
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
     provide { std.sys.Stdio.Capture } {
         std.sys.Stdio.Capture.set_tty(true)
         std.sys.Stdio.Capture.feed_text("句子\n")
@@ -108,15 +111,18 @@ test "vt wiring: cooked loop submits, ignores blanks, quits on q and EOF" {
         assert got.len() == 1
         assert got[0] == "句子"
     }
+    }
 }
 
 test "vt wiring: cooked loop prints status line via on_turn callback face" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
     provide { std.sys.Stdio.Capture } {
         std.sys.Stdio.Capture.set_tty(true)
         std.sys.Stdio.Capture.feed_text("q\n")
         let got = Vec.new<str>()
         let _ = cooked_loop({ text => got.push(text.clone()) }, vt.Theme.dark())?
         assert got.is_empty()
+    }
     }
 }
 
@@ -5187,6 +5193,7 @@ test "t137: take_line lossy-decodes invalid bytes instead of dropping the line" 
 // ---- T-137: 静默失败审计修复回归（?? "" 吞非法 UTF-8 → lossy）----
 
 test "t137: cooked EOF residual line with invalid byte still submits lossy text" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
     provide { std.sys.Stdio.Capture } {
         std.sys.Stdio.Capture.set_tty(true)
         std.sys.Stdio.Capture.feed(b"\xe4\xb8\xad\xff")
@@ -5195,6 +5202,7 @@ test "t137: cooked EOF residual line with invalid byte still submits lossy text"
         assert quit == 0
         assert got.len() == 1
         assert got[0] == "中\u{FFFD}"
+    }
     }
 }
 

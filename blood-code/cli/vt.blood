@@ -451,14 +451,18 @@ fn cooked_submit_line(text: str, mut hist: vt.Editor, mut t: Turn, mut messages:
 /// 在飞建议 + super+v），决策全部来自 input_step，执行面只做 I/O。
 /// 返回进程退出码（当前恒 0：q/Ctrl+C/Ctrl+D/EOF 正常退出）。
 fn run_input_loop(mode: InputMode, mut ed: vt.Editor, on_submit: str -> (), now_ns: u64,
-                  mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, mut ctx: VtContext) -> u8
+                  mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, mut ctx: VtContext,
+                  cooked_callback: bool = false) -> u8
     needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, std.sys.Random, lua.LuaC, std.Unsafe, std.mem.Arena, std.os.Libc, std.tasks.Tasks, std.sys.ProcSys }
+    fails { std.sys.IoError, std.Malformed }
 {
     if mode == .Bare {
-        return bare_drive(mut ed, on_submit, now_ns, mut ctx.out) ?? 1
+        return bare_drive(mut ed, on_submit, now_ns, mut ctx.out)?
     }
     if mode == .Cooked {
-        return cooked_drive(mut ed, mut t, mut messages, budget, mut ctx) ?? 1
+        // cooked_callback=true（cooked_loop_to）：提交只回调；
+        // false（vt_run_cooked）：提交走 cooked_submit_line（slash/引擎）
+        return cooked_drive(mut ed, on_submit, cooked_callback, mut t, mut messages, budget, mut ctx)?
     }
     return suggest_drive(mut ed, mut t, mut messages, budget, mut ctx)
 }
@@ -549,9 +553,11 @@ fn bare_drive(mut ed: vt.Editor, on_submit: str -> (), now_ns: u64, mut out: VtO
     return 0
 }
 
-/// Cooked 执行面（vt_run_cooked 主体）：整行事件源；slash 分派/回合走
-/// cooked_submit_line 单点；写失败上抛（旧 `?` 语义）。
-fn cooked_drive(mut hist: vt.Editor, mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, mut ctx: VtContext) -> u8
+/// Cooked 执行面（vt_run_cooked 主体 + cooked_loop 回调面共用）：整行事件源；
+/// on_submit 为 .Some 时提交只回调（Capture 可测面，无 Turn/回合），
+/// .None 时走 cooked_submit_line 单点（slash 分派/引擎回合）。
+/// 写失败上抛（旧 `?` 语义）。
+fn cooked_drive(mut hist: vt.Editor, on_submit: str -> (), callback: bool, mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, mut ctx: VtContext) -> u8
     needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, std.sys.Random, lua.LuaC, std.Unsafe, std.mem.Arena, std.os.Libc, std.tasks.Tasks, std.sys.ProcSys }
     fails { std.sys.IoError, std.Malformed }
 {
@@ -569,7 +575,11 @@ fn cooked_drive(mut hist: vt.Editor, mut t: Turn, mut messages: Vec<gateway.Chat
                     for c in cmds.view_of() {
                         match c {
                             .SubmitText { text } => {
-                                if cooked_submit_line(text, mut hist, mut t, mut messages, budget, false, mut pending, mut ctx)? { quitting = true }
+                                if callback {
+                                    on_submit(text)
+                                } else if cooked_submit_line(text, mut hist, mut t, mut messages, budget, false, mut pending, mut ctx)? {
+                                    quitting = true
+                                }
                             },
                             .Exit { .. } => quitting = true,
                             _ => (),
@@ -590,7 +600,11 @@ fn cooked_drive(mut hist: vt.Editor, mut t: Turn, mut messages: Vec<gateway.Chat
                     match c {
                         .RecordHistory { text } => hist.line.record_history(text),
                         .SubmitText { text } => {
-                            let _ = cooked_submit_line(text, mut hist, mut t, mut messages, budget, false, mut pending, mut ctx)?
+                            if callback {
+                                on_submit(text)
+                            } else {
+                                let _ = cooked_submit_line(text, mut hist, mut t, mut messages, budget, false, mut pending, mut ctx)?
+                            }
                         },
                         .Exit { .. } => quitting = true,
                         _ => (),
@@ -806,53 +820,30 @@ fn suggest_drive(mut ed: vt.Editor, mut t: Turn, mut messages: Vec<gateway.ChatM
 /// cooked 行读交互循环（Stdio 服务面，Capture 可测）：
 /// "> " 提示符 → read_in 攒行 → classify → 提交回调 / q 退出 / EOF 退出。
 /// 行编辑/回显/Ctrl+C(SIGINT)/Ctrl+D(EOF) 全由终端 cooked 模式承担。
-pub fn cooked_loop(on_submit: str -> (), th: vt.Theme) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+pub fn cooked_loop(on_submit: str -> (), th: vt.Theme) -> u8
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, std.sys.Random, lua.LuaC, std.Unsafe, std.mem.Arena, std.os.Libc, std.tasks.Tasks, std.sys.ProcSys }
+    fails { std.sys.IoError, std.Malformed }
+{
     let live = VtOut.live()
     cooked_loop_to(on_submit, th, mut live)?
 }
 
-/// T-155: cooked_loop 的 VtOut 面。
-fn cooked_loop_to(on_submit: str -> (), th: vt.Theme, mut out: VtOut) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
-    let pending = std.bytes.Bytes.new()
-    loop {
-        out.write_str("  ${th.prompt}")?
-        loop {
-            let line = take_line(mut pending)
-            match line {
-                .Some(raw) => {
-                    // T-156: 决策走纯 step（回调面：SubmitText → on_submit）
-                    let st = InputState { mode: .Cooked, text: raw.clone() }
-                    let cmds = input_step(st, .Line { text: raw })
-                    let quit = false
-                    for c in cmds.view_of() {
-                        match c {
-                            .SubmitText { text } => on_submit(text),
-                            .Exit { .. } => quit = true,
-                            _ => (),
-                        }
-                    }
-                    if quit { return 0 }
-                    break
-                },
-                .None => (),
-            }
-            let n = std.sys.Stdio.read_in(mut pending)?
-            if n == 0 {
-                // EOF：把残行当最后一行处理，然后退出
-                // T-137 修复: EOF 残行 lossy 解码，非法字节不吞掉整行提交
-                let tail = if pending.len() > 0 { std.text.from_utf8_lossy(pending.view_of()) } else { "" }
-                let st = InputState { mode: .Cooked, text: tail.clone() }
-                let cmds = input_step(st, .Line { text: tail, eof: true })
-                for c in cmds.view_of() {
-                    match c {
-                        .SubmitText { text } => on_submit(text),
-                        _ => (),
-                    }
-                }
-                return 0
-            }
-        }
-    }
+/// T-155: cooked_loop 的 VtOut 面。T-156 收尾：不再自持 loop 骨架——
+/// VtOut/Theme 适配后走共用 driver 的 .Cooked 分支（on_submit 透传，
+/// 提交只回调，不碰 Turn/slash/引擎；哑 Turn 仅占位，回调面永不触及）。
+fn cooked_loop_to(on_submit: str -> (), th: vt.Theme, mut out: VtOut) -> u8
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup, std.sys.Random, lua.LuaC, std.Unsafe, std.mem.Arena, std.os.Libc, std.tasks.Tasks, std.sys.ProcSys }
+    fails { std.sys.IoError, std.Malformed }
+{
+    let hist = vt.Editor.new(80, th.clone())
+    let ctx = VtContext { theme: th.clone(), out: out.clone() }
+    // 回调面永不触及 Turn/messages：哑值占位（不建日志、不发请求、不写盘；
+    // Log.from_frames 空帧纯构造，无 Fs/Clock）。
+    let t = Turn { msg: "", settings: config.Settings { provider: "", base_url: "", model: "" }, home: "", id: "", dir: "", log: session.Log.from_frames("", []) }
+    let messages = Vec.new<gateway.ChatMessage>()
+    let code = run_input_loop(.Cooked, mut hist, on_submit, 0, mut t, mut messages, 0, mut ctx, true)?
+    out = ctx.out
+    return code
 }
 
 /// 从缓冲取出一整行（\n 结尾，剥 \r\n）；没有完整行返回 None。
@@ -2398,7 +2389,11 @@ fn raw_suggest_loop(mut ed: vt.Editor, mut t: Turn, mut messages: Vec<gateway.Ch
 {
     // T-156: 决策统一走 input_step；本函数只剩兼容壳（chunk/quitting/轮换
     // 参数由 driver 内部持有，旧签名保留给调用方）。
-    return run_input_loop(.Suggest, mut ed, { _text => () }, 0, mut t, mut messages, budget, mut ctx)
+    // Suggest 面无失败路径（suggest_drive 不 fail）；壳层兜底保旧签名无 fails。
+    return try { run_input_loop(.Suggest, mut ed, { _text => () }, 0, mut t, mut messages, budget, mut ctx)? } catch {
+        std.sys.IoError { .. } => 1,
+        std.Malformed { .. } => 1,
+    }
 }
 
 /// raw 自绘主循环：回合中由泵编辑草稿，join 后再交回空闲循环。
@@ -2451,7 +2446,7 @@ fn vt_run_cooked(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u6
     // 历史浏览在 raw 自绘路径生效（契约允许的降级，见 task T-41 §6）。
     let hist = vt.Editor.new(80, ctx.theme.clone())
     // T-156: 整行事件源 + cooked_submit_line 单点提交，都在共用 driver 里
-    let code = cooked_drive(mut hist, mut t, mut messages, budget, mut ctx)?
+    let code = run_input_loop(.Cooked, mut hist, { _text => () }, 0, mut t, mut messages, budget, mut ctx)?
     // T-46: 退出清空所有程序记录
     status_clear(mut ctx.out)
     // T-47: 退出清空终端标题
