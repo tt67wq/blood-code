@@ -1,7 +1,7 @@
 namespace cli
 
 test "context source: explicit flag reads the active checkpoint locally and reset hides it" {
-    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, http.LiteralLookup, std.tasks.PoolTasks } {
+    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, tls.Unaudited, http.LiteralLookup, std.tasks.PoolTasks } {
         let t = slash_turn_for("/s", "s", "fake")?
         t.log.append_user(1, "pin")?
         t.log.append_assistant(1, "earlier")?
@@ -42,7 +42,7 @@ test "context source: explicit flag reads the active checkpoint locally and rese
 }
 
 test "context source: /status --source works and matches the hidden /context alias" {
-    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, http.LiteralLookup, std.tasks.PoolTasks } {
+    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, tls.Unaudited, http.LiteralLookup, std.tasks.PoolTasks } {
         let t = slash_turn_for("/s", "s", "fake")?
         t.log.append_user(1, "pin")?
         t.log.append_assistant(1, "earlier")?

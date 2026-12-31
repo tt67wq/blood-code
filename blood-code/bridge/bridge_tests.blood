@@ -37,7 +37,7 @@ fn list_str(v: std.json.Value, i: u64) -> str fails { std.NotFound } {
 }
 
 test "dispatch: unknown tool returns error JSON, not a failure" {
-    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, http.LiteralLookup, std.tasks.PoolTasks } {
+    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, tls.Unaudited, http.LiteralLookup, std.tasks.PoolTasks } {
         let out = bridge.dispatch("no_such_tool", "{}")
         let v = result_json(out)?
         assert field_str(v, "error")? == "unknown tool: no_such_tool"
@@ -45,7 +45,7 @@ test "dispatch: unknown tool returns error JSON, not a failure" {
 }
 
 test "dispatch: bad args JSON returns error JSON" {
-    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, http.LiteralLookup, std.tasks.PoolTasks } {
+    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, tls.Unaudited, http.LiteralLookup, std.tasks.PoolTasks } {
         let out = bridge.dispatch("read_file", "not json")
         let v = result_json(out)?
         assert field_str(v, "error")?.len() > 0
@@ -53,7 +53,7 @@ test "dispatch: bad args JSON returns error JSON" {
 }
 
 test "dispatch: write_file then read_file roundtrip on SimFs, parents created" {
-    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, http.LiteralLookup, std.tasks.PoolTasks } {
+    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, tls.Unaudited, http.LiteralLookup, std.tasks.PoolTasks } {
         let w = bridge.dispatch("write_file", "{\"path\":\"/w/a/b/hello.txt\",\"content\":\"hello bridge\"}")
         let wv = result_json(w)?
         assert field_bool(wv, "ok")? == true
@@ -68,7 +68,7 @@ test "dispatch: write_file then read_file roundtrip on SimFs, parents created" {
 }
 
 test "dispatch: edit_file replaces a unique match" {
-    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, http.LiteralLookup, std.tasks.PoolTasks } {
+    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, tls.Unaudited, http.LiteralLookup, std.tasks.PoolTasks } {
         std.sys.Fs.make_dir_all("/e")?
         std.sys.write_text("/e/f.txt", "alpha beta gamma")?
         let out = bridge.dispatch("edit_file", "{\"path\":\"/e/f.txt\",\"old\":\"beta\",\"new\":\"BETA\"}")
@@ -78,7 +78,7 @@ test "dispatch: edit_file replaces a unique match" {
 }
 
 test "dispatch: edit_file rejects zero or multiple matches" {
-    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, http.LiteralLookup, std.tasks.PoolTasks } {
+    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, tls.Unaudited, http.LiteralLookup, std.tasks.PoolTasks } {
         std.sys.Fs.make_dir_all("/e2")?
         std.sys.write_text("/e2/f.txt", "dup dup")?
         let multi = bridge.dispatch("edit_file", "{\"path\":\"/e2/f.txt\",\"old\":\"dup\",\"new\":\"x\"}")
@@ -91,7 +91,7 @@ test "dispatch: edit_file rejects zero or multiple matches" {
 }
 
 test "dispatch: grep_files finds literal substring hits with line numbers" {
-    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, http.LiteralLookup, std.tasks.PoolTasks } {
+    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, tls.Unaudited, http.LiteralLookup, std.tasks.PoolTasks } {
         std.sys.Fs.make_dir_all("/g/sub")?
         std.sys.write_text("/g/a.txt", "first line\nneedle here\nlast")?
         std.sys.write_text("/g/sub/b.txt", "no hit")?
@@ -107,7 +107,7 @@ test "dispatch: grep_files finds literal substring hits with line numbers" {
 }
 
 test "dispatch: glob_files matches * and ** relative to path" {
-    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, http.LiteralLookup, std.tasks.PoolTasks } {
+    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, tls.Unaudited, http.LiteralLookup, std.tasks.PoolTasks } {
         std.sys.Fs.make_dir_all("/gl/sub")?
         std.sys.write_text("/gl/top.blood", "x")?
         std.sys.write_text("/gl/sub/deep.blood", "x")?
@@ -132,7 +132,7 @@ test "dispatch: glob_files matches * and ** relative to path" {
 }
 
 test "dispatch: glob_files matches non-ASCII paths and patterns without utf8_boundary" {
-    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, http.LiteralLookup, std.tasks.PoolTasks } {
+    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, tls.Unaudited, http.LiteralLookup, std.tasks.PoolTasks } {
         // PLAN: glob_files 对中文/emoji 路径与模式段不再 utf8_boundary 崩溃
         std.sys.Fs.make_dir_all("/中文目录/子目录")?
         std.sys.write_text("/中文目录/说明.md", "x")?
@@ -174,7 +174,7 @@ test "dispatch: glob_files matches non-ASCII paths and patterns without utf8_bou
 }
 
 test "dispatch: run_command really runs /bin/zsh -c echo" {
-    provide { std.sys.Host, http.tls.Live, http.LiteralLookup, std.tasks.PoolTasks } {
+    provide { std.sys.Host, http.tls.Live, tls.Unaudited, http.LiteralLookup, std.tasks.PoolTasks } {
         let out = bridge.dispatch("run_command", "{\"command\":\"echo bridge-ok\"}")
         let v = result_json(out)?
         assert field_u64(v, "exit_code")? == 0
@@ -183,7 +183,7 @@ test "dispatch: run_command really runs /bin/zsh -c echo" {
 }
 
 test "dispatch: run_command reports nonzero exit without failing" {
-    provide { std.sys.Host, http.tls.Live, http.LiteralLookup, std.tasks.PoolTasks } {
+    provide { std.sys.Host, http.tls.Live, tls.Unaudited, http.LiteralLookup, std.tasks.PoolTasks } {
         let out = bridge.dispatch("run_command", "{\"command\":\"echo boom >&2; exit 3\"}")
         let v = result_json(out)?
         assert field_u64(v, "exit_code")? == 3
@@ -192,7 +192,7 @@ test "dispatch: run_command reports nonzero exit without failing" {
 }
 
 test "dispatch: web_fetch invalid url returns error JSON" {
-    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, http.LiteralLookup, std.tasks.PoolTasks } {
+    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, tls.Unaudited, http.LiteralLookup, std.tasks.PoolTasks } {
         let out = bridge.dispatch("web_fetch", "{\"url\":\"not a url\"}")
         assert field_str(result_json(out)?, "error")?.len() > 0
     }
@@ -201,7 +201,7 @@ test "dispatch: web_fetch invalid url returns error JSON" {
 // ---- T-24: 桥内长命令可被 cancel 杀掉（不等 30s 默认超时）----
 
 test "dispatch t24: run_command with live cancelled token aborts the child fast" {
-    provide { std.sys.Host, http.tls.Live, http.LiteralLookup, std.tasks.PoolTasks } {
+    provide { std.sys.Host, http.tls.Live, tls.Unaudited, http.LiteralLookup, std.tasks.PoolTasks } {
         let src = std.tasks.CancelSource.new()
         defer src.close()
         scope {
@@ -221,7 +221,7 @@ test "dispatch t24: run_command with live cancelled token aborts the child fast"
 }
 
 test "dispatch t24: run_command with quiet token runs to completion unchanged" {
-    provide { std.sys.Host, http.tls.Live, http.LiteralLookup, std.tasks.PoolTasks } {
+    provide { std.sys.Host, http.tls.Live, tls.Unaudited, http.LiteralLookup, std.tasks.PoolTasks } {
         let src = std.tasks.CancelSource.new()
         defer src.close()
         let out = dispatch_cancel("run_command", "{\"command\":\"echo calm-t24\"}", .Some(src.token()))
@@ -246,7 +246,7 @@ fn rf_repeat(unit: str, times: u64) -> str {
 }
 
 test "read_file t97: default behavior unchanged (whole file, missing error, >1MiB truncated)" {
-    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, http.LiteralLookup, std.tasks.PoolTasks } {
+    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, tls.Unaudited, http.LiteralLookup, std.tasks.PoolTasks } {
         std.sys.Fs.make_dir_all("/rf")?
         std.sys.write_text("/rf/small.txt", "hello\nworld\n")?
         let v = result_json(bridge.dispatch("read_file", "{\"path\":\"/rf/small.txt\"}"))?
@@ -265,7 +265,7 @@ test "read_file t97: default behavior unchanged (whole file, missing error, >1Mi
 }
 
 test "read_file t97: offset starts at line and offset+limit paginates with next_offset" {
-    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, http.LiteralLookup, std.tasks.PoolTasks } {
+    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, tls.Unaudited, http.LiteralLookup, std.tasks.PoolTasks } {
         std.sys.Fs.make_dir_all("/rf")?
         std.sys.write_text("/rf/lines.txt", "l1\nl2\nl3\nl4\nl5\n")?
         let a = result_json(bridge.dispatch("read_file", "{\"path\":\"/rf/lines.txt\",\"offset\":2}"))?
@@ -286,7 +286,7 @@ test "read_file t97: offset starts at line and offset+limit paginates with next_
 }
 
 test "read_file t97: limit alone starts from line 1" {
-    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, http.LiteralLookup, std.tasks.PoolTasks } {
+    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, tls.Unaudited, http.LiteralLookup, std.tasks.PoolTasks } {
         std.sys.Fs.make_dir_all("/rf")?
         std.sys.write_text("/rf/lines.txt", "a\nb\nc\n")?
         let v = result_json(bridge.dispatch("read_file", "{\"path\":\"/rf/lines.txt\",\"limit\":2}"))?
@@ -297,7 +297,7 @@ test "read_file t97: limit alone starts from line 1" {
 }
 
 test "read_file t97: paging with next_offset reaches EOF and concatenates to the original" {
-    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, http.LiteralLookup, std.tasks.PoolTasks } {
+    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, tls.Unaudited, http.LiteralLookup, std.tasks.PoolTasks } {
         std.sys.Fs.make_dir_all("/rf")?
         let original = "one\n\nthree\r\nfour\nfive"
         std.sys.write_text("/rf/page.txt", original)?
@@ -324,7 +324,7 @@ test "read_file t97: paging with next_offset reaches EOF and concatenates to the
 }
 
 test "read_file t97: CRLF, blank lines, missing final newline, UTF-8 are byte-exact" {
-    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, http.LiteralLookup, std.tasks.PoolTasks } {
+    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, tls.Unaudited, http.LiteralLookup, std.tasks.PoolTasks } {
         std.sys.Fs.make_dir_all("/rf")?
         let content = "第一行\r\n\r\nline3 中文😀\nlast"
         std.sys.write_text("/rf/utf.txt", content)?
@@ -344,7 +344,7 @@ test "read_file t97: CRLF, blank lines, missing final newline, UTF-8 are byte-ex
 }
 
 test "read_file t97: a line crossing the 64 KiB chunk boundary stays complete (even mid UTF-8)" {
-    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, http.LiteralLookup, std.tasks.PoolTasks } {
+    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, tls.Unaudited, http.LiteralLookup, std.tasks.PoolTasks } {
         std.sys.Fs.make_dir_all("/rf")?
         let prefix = rf_repeat("0123456789", 6553u64)
         prefix.push("\n")
@@ -367,7 +367,7 @@ test "read_file t97: a line crossing the 64 KiB chunk boundary stays complete (e
 }
 
 test "read_file t97: offset past EOF returns empty content without truncated" {
-    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, http.LiteralLookup, std.tasks.PoolTasks } {
+    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, tls.Unaudited, http.LiteralLookup, std.tasks.PoolTasks } {
         std.sys.Fs.make_dir_all("/rf")?
         std.sys.write_text("/rf/two.txt", "a\nb\n")?
         let v = result_json(bridge.dispatch("read_file", "{\"path\":\"/rf/two.txt\",\"offset\":10}"))?
@@ -384,7 +384,7 @@ test "read_file t97: offset past EOF returns empty content without truncated" {
 }
 
 test "read_file t97: over 1 MiB truncates at a line boundary and can continue" {
-    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, http.LiteralLookup, std.tasks.PoolTasks } {
+    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, tls.Unaudited, http.LiteralLookup, std.tasks.PoolTasks } {
         std.sys.Fs.make_dir_all("/rf")?
         let unit = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_-"
         assert unit.len() == 64u64
@@ -408,7 +408,7 @@ test "read_file t97: over 1 MiB truncates at a line boundary and can continue" {
 }
 
 test "read_file t97: a single line over 1 MiB returns error JSON with the next offset" {
-    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, http.LiteralLookup, std.tasks.PoolTasks } {
+    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, tls.Unaudited, http.LiteralLookup, std.tasks.PoolTasks } {
         std.sys.Fs.make_dir_all("/rf")?
         let unit = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_-"
         let huge = rf_repeat(unit, 16_385u64)
@@ -432,7 +432,7 @@ test "read_file t97: a single line over 1 MiB returns error JSON with the next o
 }
 
 test "read_file t97: offset 0 and limit 0 are rejected as error JSON" {
-    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, http.LiteralLookup, std.tasks.PoolTasks } {
+    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, tls.Unaudited, http.LiteralLookup, std.tasks.PoolTasks } {
         std.sys.Fs.make_dir_all("/rf")?
         std.sys.write_text("/rf/f.txt", "a\nb\n")?
         let z = result_json(bridge.dispatch("read_file", "{\"path\":\"/rf/f.txt\",\"offset\":0}"))?
@@ -451,7 +451,7 @@ test "read_file t97: offset 0 and limit 0 are rejected as error JSON" {
 // ---- T-120 (#6): whole-file read keeps a complete trailing multibyte UTF-8 char at EOF / the 1 MiB cap ----
 
 test "read_file t120: whole-file read keeps a trailing multibyte char with no newline" {
-    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, http.LiteralLookup, std.tasks.PoolTasks } {
+    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, tls.Unaudited, http.LiteralLookup, std.tasks.PoolTasks } {
         std.sys.Fs.make_dir_all("/rf")?
         std.sys.write_text("/rf/cafe.txt", "café")?
         let v = result_json(bridge.dispatch("read_file", "{\"path\":\"/rf/cafe.txt\"}"))?
@@ -469,7 +469,7 @@ test "read_file t120: whole-file read keeps a trailing multibyte char with no ne
 }
 
 test "read_file t120: 1 MiB boundary cases" {
-    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, http.LiteralLookup, std.tasks.PoolTasks } {
+    provide { std.sim.SimDisk(), std.sim.SimHost, std.sim.SimClockStore(), std.sim.SimTapeStore(), std.sim.SimNetStore(), std.sim.SimEnvStore(), std.sys.TlsRoots.Empty, http.tls.Live, tls.Unaudited, http.LiteralLookup, std.tasks.PoolTasks } {
         std.sys.Fs.make_dir_all("/rf")?
         let a_1048574 = rf_repeat("a", 1_048_574u64)
         // 恰好 1 MiB、末尾完整多字节字符：不截断，整段保留
@@ -567,7 +567,7 @@ test "shape_output: failure with empty stderr keeps the stdout tail" {
 // ---- T-124 (#17): 可取消命令边等边排空管道，大流量不再假超时 ----
 
 test "run_command t124: large piped output drains while waiting, no false timeout" {
-    provide { std.sys.Host, http.tls.Live, http.LiteralLookup, std.tasks.PoolTasks } {
+    provide { std.sys.Host, http.tls.Live, tls.Unaudited, http.LiteralLookup, std.tasks.PoolTasks } {
         let src = std.tasks.CancelSource.new()
         defer src.close()
         let args = r#"{"command":"printf '%524288s' out; printf '%524287s中' err >&2; exit 0","timeout_ms":3000}"#
@@ -587,7 +587,7 @@ test "run_command t124: large piped output drains while waiting, no false timeou
 // ---- T-124 (#28): 写入前拒绝替换末端软链接（含 dangling）；软链父目录放行 ----
 
 test "write_file and edit_file refuse final symlinks, including dangling links" {
-    provide { std.sys.Host, http.tls.Live, http.LiteralLookup, std.tasks.PoolTasks } {
+    provide { std.sys.Host, http.tls.Live, tls.Unaudited, http.LiteralLookup, std.tasks.PoolTasks } {
         let td = std.r#test.TempDir.with_prefix("t124d1")?
         defer td.close()?
         let src = td.join("src")?
@@ -611,7 +611,7 @@ test "write_file and edit_file refuse final symlinks, including dangling links" 
 }
 
 test "write_file and edit_file allow a symlink parent" {
-    provide { std.sys.Host, http.tls.Live, http.LiteralLookup, std.tasks.PoolTasks } {
+    provide { std.sys.Host, http.tls.Live, tls.Unaudited, http.LiteralLookup, std.tasks.PoolTasks } {
         let td = std.r#test.TempDir.with_prefix("t124d2")?
         defer td.close()?
         let dir = td.join("dir")?

@@ -25,7 +25,7 @@ fn t157_text(out: view SlashOutcome) -> str {
 }
 
 test "vt t157 slash: /clear handler sets clear flag only, no lines no quit" {
-    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, tls.Unaudited, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
     let td = std.r#test.TempDir.with_prefix("t157c")?
     defer td.close()?
     let dir = td.join("c1")?
@@ -43,7 +43,7 @@ test "vt t157 slash: /clear handler sets clear flag only, no lines no quit" {
 }
 
 test "vt t157 slash: /quit handler sets clear and quit flags" {
-    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, tls.Unaudited, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
     let td = std.r#test.TempDir.with_prefix("t157q")?
     defer td.close()?
     let dir = td.join("q1")?
@@ -61,7 +61,7 @@ test "vt t157 slash: /quit handler sets clear and quit flags" {
 }
 
 test "vt t157 slash: /rename empty title prints usage via handler, no OSC on capture" {
-    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, tls.Unaudited, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
     provide { std.sys.Stdio.Capture } {
         std.sys.Stdio.Capture.set_tty(true)
         let td = std.r#test.TempDir.with_prefix("t157r")?
@@ -84,7 +84,7 @@ test "vt t157 slash: /rename empty title prints usage via handler, no OSC on cap
 }
 
 test "vt t157 slash: /image empty path prints usage via handler, pending stays empty" {
-    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, tls.Unaudited, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
     let td = std.r#test.TempDir.with_prefix("t157i")?
     defer td.close()?
     let dir = td.join("i1")?
@@ -101,7 +101,7 @@ test "vt t157 slash: /image empty path prints usage via handler, pending stays e
 }
 
 test "vt t157 slash: /compact without focus on short history says nothing to compact" {
-    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, tls.Unaudited, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
         let td = std.r#test.TempDir.with_prefix("t157k0")?
         defer td.close()?
         let dir = td.join("k0")?
@@ -118,7 +118,7 @@ test "vt t157 slash: /compact without focus on short history says nothing to com
 }
 
 test "vt t157 slash: /compact with focus reaches summary prompt through handler and dispatch" {
-    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, tls.Unaudited, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
         let port: u16 = vt_test_port(57u16)?
         let replies = [sse_reply([delta_chunk("焦点摘要")], true)]
         let td = std.r#test.TempDir.with_prefix("t157k1")?

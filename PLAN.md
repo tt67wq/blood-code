@@ -1,7 +1,7 @@
 # fx → Blood 功能迁移：规划与施工文档
 
 源规格：/Users/admin/Project/Zig/fx（Zig 版，commit 9c8d489bab，版本 0.0.17）。
-目标仓库：本仓库 blood-code（github.com/tt67wq/blood-code）。工具链：blood 0.0.26。
+目标仓库：本仓库 blood-code（github.com/tt67wq/blood-code）。工具链：blood 0.0.28。
 
 ## 1. 定性：功能迁移，不是源码翻译
 
@@ -25,7 +25,7 @@ CLI → agent 循环（`cli/engine.blood`，TurnEvent）→ gateway（http+SSE�
 
 ## 4. 风险与红线
 
-- **Blood pre-alpha**：1.0 前不保兼容；`workspace.blood` 锁 toolchain（0.0.26），升级单独排期。
+- **Blood pre-alpha**：1.0 前不保兼容；`workspace.blood` 锁 toolchain（0.0.28），升级单独排期。
 - **并发**：Blood 无隐藏引用计数，Channel/Shared 显式线性，不照抄 Zig 线程结构。
 - **行为遗漏**：夹具没覆盖的边角会丢，自用中缺啥补啥；**会话数据**：写路径先过回放测试。
 - **HashDoS**：模型/网络来的键用 `std.SecureMap`；**无权限门**：模型可直跑任意命令，个人机自担。
@@ -51,7 +51,7 @@ blood-code/            # 仓库根：PLAN.md fixtures/ Makefile bin/(gitignore)
 
 ## 7. 里程碑台账
 
-M0–M5 + T-16..T-165 完成；当前 913 测试绿，blood 0.0.26。逐条留档（sha + 测试数）见 `PLAN-archive.md`。
+M0–M5 + T-16..T-165 完成；当前 913 测试绿，blood 0.0.28。逐条留档（sha + 测试数）见 `PLAN-archive.md`。
 
 ### 未完成
 
@@ -90,6 +90,7 @@ M0–M5 + T-16..T-165 完成；当前 913 测试绿，blood 0.0.26。逐条留�
 - **假网关 cancel 坑（T-21）**：`Net.accept_nonblocking` 不查 cancel token；cancel 后 `Net.connect` poke 一下 listener 再 join；replies 末尾加 done 哨兵
 - **Blood 闭包传参坑（T-22）**：多行块闭包 `{ x => { ... } }` 后不能再跟实参；捕获闭包不能 let 绑定；cancel 参数放闭包形参之前
 - 测量教训：宽字符行比对以 raw 字节为权威；termios 恢复以子进程内 stty 为权威；流式判定用内容 hash 采样 + 长任务 ≥1.5s 窗
+- **blood 0.0.28（T-166）**：根 `Grant` 必须带 `source:`；`http.tls.Live` 只是适配层，必须显式提供 `tls.Tls`——main 用 `tls.awslc.Sys`+`tls.awslc.Live`（`cli` 配 `tls.awslc` allow_ffi dep，cap `.Fs/.Random`），单测统一 `tls.Unaudited`（纯 Blood、零 host 能力）；`http.tls`/`tls` 直接依赖后要删旧的 `via:["http","tls"]` 根 Grant；`terminal` 裸 LF 由 KEY_ENTER 改解成 Ctrl-J（`vt/main.blood` 的 `legacy_lf` 改写已永不触发，留着无害）。
 - codemode 预算头是 Lua `-- @options:`；macOS 无 timeout（python subprocess 包超时）；`rex window ls --json` 字段是 `label`；skill 发现只认 4 根（.claude/.agents skills）
 
 ### PR 台账（tt67wq/blood-code，2026-12-30）
@@ -107,6 +108,7 @@ M0–M5 + T-16..T-165 完成；当前 913 测试绿，blood 0.0.26。逐条留�
 ### 已完成（留档）
 
 逐条明细（T-16..T-165 的 sha、测试数、要点）见 `PLAN-archive.md`；近期：
+- T-166 `ddcf46a`（913）：工具链 blood 0.0.26 → 0.0.28（跨 0.0.27/0.0.28 破坏性变更）——根 `Grant` 补 `source: .Blood`；`http.tls.Live` 改为显式 `tls.Tls` 层：main 提供 `tls.awslc.Sys`+`tls.awslc.Live`（`cli` 加 `tls.awslc` FFI dep），测试统一 `tls.Unaudited`（224 个 provide 位）；`http.tls` 包加直依赖 `tls`（caps `.Fs`），删掉旧的 `via: ["http","tls"]` 根 Grant；`package.lock` 全量迁到 0.0.28 提交；`terminal` 裸 LF 解码改 Ctrl-J（既有 `is_ctrl_j` 已兼容）。
 - T-165 `b314e38`+`1719b0b`（913）：键入后 Tab 补全用陈旧 origin 覆盖新键入（`/skills con<Tab>` → `/skills `）——T-156 统一 driver 后普通字符键入是 `.Continue`、不入 `ed.edits`，轮换只在编辑事件上重置；driver 改按字节批次收口（`rotation_after_bytes`），新增 tui_lab `skills-tab` 场景。
 - T-164 `56e523d`+`a8c1532`（912）：resume 预填/重绘把 `/compact` 块摘要（`[conversation summary] bN seq A..B…`）当普通 user 消息渲染成 `you #N` 并占编号；摘要判据改为前缀 `[conversation summary]`（旧平铺头与块消息头同判）→ dim 摘要行、不占编号。
 - T-163 `fe76f55`+`（补）`（909）：修增量重绘光标落点（`vt/frame.blood` 行宽即绝对列不再叠 GUTTER+2；行宽改 `vis_width` —— dark/light 提示符带 SGR，`str_width` 把转义当可见宽导致光标左偏）；`scripts/tui_golden.py` 首帧等首输出再起静止窗（修慢启动时键入被行规程回显的假红）。
