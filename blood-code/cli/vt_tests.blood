@@ -5286,6 +5286,45 @@ test "vt t161 pr18: /resume recount user_count from target history; /new resets;
     }
 }
 
+// ---- T-164: /compact 块摘要消息在 resume 重绘里走 dim 摘要行，不占 you #N ----
+
+test "vt t164 resume: /compact block summary redraws as dim summary line, user numbering skips it" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+        provide { std.sys.Stdio.Capture } {
+            let td = std.r#test.TempDir.with_prefix("t164r")?
+            defer td.close()?
+            let home = td.join("home")?
+            let old_dir = t49_make_session(home, "t164-old", "/work/dir", "旧问题甲", "旧答复甲")?
+            let old_log = session.Log.open_existing(old_dir)?
+            old_log.append_checkpoint(4, "", session.CheckpointScope {}, [session.SummaryBlock { id: 1, from_seq: 2, to_seq: 4, level: 0, summary: "## 要点\n- 甲" }])?
+            old_log.append_user(2, "尾段提问")?
+            let cur_dir = t49_make_session(home, "t164-cur", "/work/dir", "当前问题", "当前答复")?
+            let cur_log = session.Log.open_existing(cur_dir)?
+            let settings = config.Settings { provider: "magpie", base_url: "http://127.0.0.1:1/v1", model: "fake-model" }
+            let t = Turn { msg: "", settings: settings, home: home.clone(), id: "t164-cur", dir: cur_dir, log: cur_log }
+            let messages = slash_messages()
+            let ctx = VtContext {}
+            provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("PWD", "/work/dir"), ("HOME", home.clone())])?) } {
+                let out = dispatch_slash(slash_req("/resume t164-old"), mut t, mut messages, 128_000, mut ctx)?
+                assert slash_text(out).contains("resumed t164-old")
+                let summary_lines: u64 = 0
+                let tail_user: u64 = 0
+                for l in out.lines.view_of() {
+                    if l.text.contains("[conversation summary]") {
+                        assert l.user == 0
+                        assert l.text.contains("· [conversation summary] b1 seq 2..4")
+                        assert !l.text.contains(" you #")
+                        summary_lines += 1u64
+                    }
+                    if l.text.contains("尾段提问") { tail_user = l.user }
+                }
+                assert summary_lines == 1
+                assert tail_user == 2
+            }
+        }
+    }
+}
+
 // ---- T-161 PR #33: 切到无标题会话清终端旧标题；/new 同样清 ----
 
 test "vt t161 pr33: /resume to an untitled session clears the terminal title" {

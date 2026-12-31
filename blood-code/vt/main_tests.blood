@@ -1589,6 +1589,38 @@ test "vt t64: count_user_msgs skips summary and empty content" {
     assert count_user_msgs(hist) == 2
 }
 
+test "vt t164: block summary (T-87 /compact) renders as dim summary line and takes no user number" {
+    let th = Theme.dark()
+    let hist = [
+        HistMsg { role: "user", content: "[conversation summary] b4 seq 5..9\n## 要点\n- 甲" },
+        HistMsg { role: "user", content: "新问题" },
+        HistMsg { role: "assistant", content: "新答复" },
+    ]
+    let rows = prefill_lines(hist, th)
+    assert rows.len() == 3
+    // 块摘要走 dim 摘要行：不是旧平铺 "[conversation summary]\n" 头也认，且不占 you #N
+    assert rows[0].user == 0
+    assert rows[0].text == "${th.dim}· [conversation summary] b4 seq 5..9\n## 要点\n- 甲${th.reset}\n"
+    assert rows[1].user == 1u64
+    assert rows[1].text == user_line("新问题", 1u64, th)
+    assert count_user_msgs(hist) == 1
+}
+
+test "vt t164: prefill_recent_lines counts block summary as visible but numbers only real users" {
+    let th = Theme.dark()
+    let hist = Vec.new<HistMsg>()
+    hist.push(HistMsg { role: "user", content: "[conversation summary] b1 seq 1..4\n旧摘要" })
+    hist.push(HistMsg { role: "user", content: "问一" })
+    hist.push(HistMsg { role: "assistant", content: "答一" })
+    hist.push(HistMsg { role: "user", content: "问二" })
+    let rows = prefill_recent_lines(hist.view_of(), th, 80u64, 2u64)
+    assert rows.len() == 3
+    assert rows[0].text == "${th.dim}… 2 earlier messages not shown (total 4)${th.reset}\n"
+    assert rows[1].user == 0
+    assert rows[2].user == 2u64
+    assert rows[2].text == user_line("问二", 2u64, th)
+}
+
 // ---- T-69: Markdown 宽表经 wrap_margined 全链路仍不塌列、不越右缘 ----
 
 test "vt t69: 40-col CJK table survives wrap_margined with aligned cells and right gutter" {
