@@ -55,7 +55,10 @@ M0–M5 + T-16..T-160 完成；当前 886 测试绿，blood 0.0.26。逐条留�
 
 ### 未完成
 
-（当前无。新项来源：issues/ 与 PR 巡检；派发走 `.agents/tasks/T-<n>/` 契约 + manifest。）
+- [ ] T-161 PR 清理 A：/resume 与 CLI 参数（#3 #18 #26 #27 #32 #33 #35）（fx1；M/低）
+- [ ] T-162 PR 清理 B：粘贴 CR + config 读错误 + skills 未闭合 frontmatter（#9 #25 #10）（fx2；S/低）
+
+（新项来源：issues/ 与 PR 巡检；派发走 `.agents/tasks/T-<n>/` 契约 + manifest。）
 
 ### vt.blood 结构优化（T-153..T-159，已完成，详版见 PLAN-archive.md）
 
