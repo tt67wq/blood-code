@@ -90,3 +90,10 @@ tape 回放：`BLOOD_CODE_RECORD=<path>` 录二进制 tape（头 magic + 帧 `(d
 - T-162 `867550d`（red `3146965` / green `c55e8be`，890 测试）：`vt/main.blood` `Editor.feed_bytes` `.Paste` 显式 `\r\n`/`\r`→`\n`（#9）；`config/main.blood` `load()` 区分 `NotFound`→MissingSettings、`>1MiB`→`exceeds the 1 MiB limit`、其余→`cannot read ${path}: <msg>`（#25）；`cli/skills.blood` `parse_skill_frontmatter` 未闭合 `---` → 空元数据按目录名兜底（#10）。
 - T-161 `ef1024f`（red `1ed7b9b` / green `7532f65`，899 测试）：`cli/resume.blood` `first_line_workspace` 先按字节找 `\n` 再 `from_utf8_slice`（#3）；`parse_mode` 拒绝多余位置参数三条文案（#27）；`sessions_in_workspace` 先筛 cwd 再读 preview/title（#35）；`cli/vt_resume.blood` `direct_resume_id` 精确 id 不受 20 条展示上限、16 位数字 id 优先按 id（#32）；`resume_into` 重算 `ctx.user_count`、目标无标题/`/new` 清终端标题（#18 #33）；`cli/vt_session.blood` `blank_cancels_pick` 空回车取消 `/resume` 待选（#26）。red 段 890/899（9 红）实证。
 - 关闭的低价值 8 单：#1 测试夹具路径（仅仓外 cwd 受益）、#21 仅补回溯测试、#31 仅测试、#34 估算显示差、#37 纯文档、#40 纯重构、#45 GitHub Pages 首页、#46 假网关测试竞态重构。
+
+## T-163（2026-12-31）增量重绘光标落点
+
+- 现象：T-159 `FramePainter.paint` 增量路径键入后光标左偏 4 列（用户报「光标永远在左边」）。
+- 根因：`vt/frame.blood` 增量路径把 `rows[row]`（已含 gutter+prompt 前导）当逻辑行，`cur_col = disp_col(GUTTER+2+行宽, …)` 多叠 GUTTER+2，随后多发 `ESC[4D`。
+- 修：`cur_col = disp_col(rw, rw, unit)`（rw = 行显示宽 = 写完后的绝对列）。3 条新测试（hint→键入、改行+行中光标、逐字键入）。
+- 顺带：`scripts/tui_golden.py` 首帧读取加 `need_output`——慢启动时 0.2s 静止窗先到，键入被行规程回显成 `/help` 假红（把 IDLE_WAIT 压到 0.005 可稳定复现）。
