@@ -51,7 +51,7 @@ blood-code/            # 仓库根：PLAN.md fixtures/ Makefile bin/(gitignore)
 
 ## 7. 里程碑台账
 
-M0–M5 + T-16..T-158 完成（详情见 git log 与 .agents/tasks/）；当前 872 测试绿，blood 0.0.26。
+M0–M5 + T-16..T-159 完成（详情见 git log 与 .agents/tasks/）；当前 883 测试绿，blood 0.0.26。
 已完成项见 §8 留档。
 
 ### 未完成
@@ -60,8 +60,7 @@ M0–M5 + T-16..T-158 完成（详情见 git log 与 .agents/tasks/）；当前 
 
 **中价值（质量基建）**
 
-**vt.blood 结构优化（T-159 剩余，方案见下）**
-- [ ] T-159 差异绘制 + 空闲零写（vt/, cli/vt.blood；M/中）
+**vt.blood 结构优化（T-153..T-159 全部完成，方案见下）**
 
 **存疑（部分已在 main，未关闭，待确认）**
 
@@ -76,6 +75,7 @@ M0–M5 + T-16..T-158 完成（详情见 git log 与 .agents/tasks/）；当前 
 - P3 slash 表驱动：`dispatch_slash` 274 → ≤60 行，每命令一个 handler。
 - P4 拆文件：vt_session / vt_slash / vt_render / vt_editor_x / vt_resume；vt.blood ≤ 400 行。（2026-12-30 决定：VtContext 字段不拆——134 处构造点，收益低，只拆文件。）
 - P5 差异绘制：`redraw_prompt` 只发变化行；trace 字节数当指标；空闲 0 字节。
+  - 2026-12-30 落地：`vt.FramePainter`（vt/frame.blood）——同帧 0 字节、caret-only 只发光标、单逻辑行变化只重写变化行、首绘/行数变化走 block_render 整块；**多逻辑行（含 \n）文本变化仍整块重绘**（T-51 逐字节锁测试不可改）；`suggest_drive`/`bare_drive` 去 `wait_ns != 0` 空转重写；tui_lab `idle` 场景断言 1s 静默 0 字节。
 
 验证方案借 fx（`/Users/admin/Project/Zig/fx`）：分层（纯函数测试 → tmux/pty Render Lab → FX_RECORD tape 回放 → 原生只作人证）；`waitForStableGrid`/quiescence 静止等待；analyzer 不变量；`audit-direct-writes.ts` 写点白名单；frame fixed-point + terminal diff。我们已有 843 测试 + `vt/fuzz_tests.blood` + `scripts/tui_golden.py`（3 静态场景）；缺静止等待、tape 回放、写点审计、缩放/流式场景、假网关驱真终端。
 
@@ -117,6 +117,7 @@ tape 回放：`BLOOD_CODE_RECORD=<path>` 录二进制 tape（头 magic + 帧 `(d
 
 - T-138 `a58ba4a`（808）：#49 `--stdin` 单轮消息（`Args.stdin`；与位置消息/`--list`/`--slim` 冲突 BadArgs，可与 `--resume <id>` 组合；stdin `from_utf8_lossy`，空白→NoMessage；usage 抽 `USAGE`）+8 测试。
 - T-140 `6f6d857`（816）：#24 `Log.open_existing` 单读字节，非空且末字节非 `\n` → `BadLine{line=完整行数+1}`（`replay` 只读路径不变）+4 测试。
+- T-159 `03d08b8`（883）：P5 帧差绘制 + 空闲零写 —— `vt.FramePainter`（frame.blood 207 行）+ `redraw_prompt_diff`；suggest_drive/bare_drive 每 tick 走帧差；tui_lab `idle` 场景（`idle MS`/`assert_quiet` 步）；`vt/frame_tests.blood` 8 条 + `cli/vt_frame_tests.blood` 2 条。
 - T-158 `13d3bec`（872）：P4 vt.blood 拆 5 同包模块（vt.blood 2848→99 行，纯搬家；符号集 135→135、旧行 0 缺失）；`vt_structure_tests.blood` 2 条守卫（vt.blood ≤400 行、5 模块存在）。
 - T-157 `e5dc9a4`（870）：P3 dispatch_slash 表驱动 —— 268 → 46 行分发器 + 15 个 `slash_*` handler；`vt_slash_tests.blood` 6 条。
 - T-156 `9564e36`（864）：P2 输入循环合一 —— 纯 `input_step(st, ev) -> Vec<InputCmd>` + `input_advance`；`run_input_loop(mode, …, cooked_callback)` 一个 driver（bare_drive/cooked_drive/suggest_drive）；cooked 两处 `submit_slash_or_text` 合 `cooked_submit_line`；`vt_input_tests.blood` 12 条。
