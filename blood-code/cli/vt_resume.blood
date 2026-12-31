@@ -49,6 +49,23 @@ fn pick_hit(arg: str, ids: [str]) -> Option<str> {
     return .None
 }
 
+/// T-161 PR #32: 直切允许精确 id 超出菜单（20 条展示上限只限列表）。
+/// 16 位十六进制 id 也可能全是数字：非纯数字或 16 位长 → 先在全部候选找
+/// 精确 id；1..visible 的序号 → 切第 k 条；纯数字越界且非 id → None。
+fn direct_resume_id(arg: str, candidates: [SessionInfo], visible: u64) -> Option<str> {
+    let k = try { std.num.parse_u64(arg)? } catch {
+        std.Malformed { .. } => 0u64,
+        std.Overflow { .. } => 0u64,
+    }
+    if k == 0 || arg.len() == 16 {
+        for row in candidates {
+            if row.id == arg { return .Some(row.id.clone()) }
+        }
+    }
+    if k >= 1 && k <= visible { return .Some(candidates[k - 1].id.clone()) }
+    return .None
+}
+
 /// T-106: /resume 后重绘最近多少条可见历史消息。
 pub const RESUME_REDRAW_MAX: u64 = 20
 
@@ -96,13 +113,27 @@ fn resume_into(id: str, mut t: Turn, mut messages: Vec<gateway.ChatMessage>, mut
     // T-65: target session's persisted title (if any) replaces the old one
     let stored_title = session.title_of(frames.view_of())
     t.title = stored_title.clone()
+    // T-161 PR #18: 编号接续——可见 user 数（摘要不占号）。摘要含 T-87 带
+    // id/seq 头的块消息（"[conversation summary] bN seq …"），vt.count_user_msgs
+    // 只认旧平铺头，这里先滤块消息再同口径计数（vt/ 不在本任务 ownership）。
+    let visible = Vec.new<vt.HistMsg>()
+    for m in hist_of(t.history.view_of()).view_of() {
+        if m.role == "user" && m.content.starts_with("[conversation summary] b") { continue }
+        visible.push(m.clone())
+    }
+    ctx.user_count = vt.count_user_msgs(visible.view_of())
     // 会话级状态重置（status 报告器去重状态可留，不清）
     t.reset_seq = 0
     ctx.last_prompt_tokens = 0
     ctx.last_reply = ""
     ctx.pending_images.clear()
-    ctx.title = ""
-    if !stored_title.is_empty() { set_session_title(stored_title, mut ctx) }
+    // T-161 PR #33: 目标无标题时清掉终端旧标题（不再残留旧会话名）
+    if stored_title.is_empty() {
+        if !ctx.title.is_empty() { title_clear(mut ctx.out) }
+        ctx.title = ""
+    } else {
+        set_session_title(stored_title, mut ctx)
+    }
     ctx.resume_pick = .None
     out.line("resumed ${id} (${messages.len()} messages)")
     // T-106: 重绘目标会话最近 20 条可见消息（resumed 行之后：提示行 → 最近消息）。

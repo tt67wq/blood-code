@@ -1051,3 +1051,35 @@ test "t146 fork_session: missing source prints one error line and exits 1" {
 test "t146 usage documents --fork and --turn" {
     assert cli.USAGE.contains("--fork <id> [--turn <n>]")
 }
+
+// ---- T-161 PR #27: 拒绝多余位置参数 ----
+
+test "t161 pr27: argv parsing rejects extra words in a fresh message" {
+    let why = try { let _ = cli.parse_args(["review", "only"])?
+        ""
+    } catch { cli.BadArgs { why } => why }
+    assert why.contains("quote")
+}
+
+test "t161 pr27: argv parsing rejects extra words after --resume" {
+    let why = try { let _ = cli.parse_args(["--resume", "abc", "alpha", "beta"])?
+        ""
+    } catch { cli.BadArgs { why } => why }
+    assert why.contains("quote")
+}
+
+test "t161 pr27: argv parsing rejects extra arguments after --list" {
+    let why = try { let _ = cli.parse_args(["--list", "extra"])?
+        ""
+    } catch { cli.BadArgs { why } => why }
+    assert why.contains("--list")
+}
+
+test "t161 pr27: argv parsing preserves a single message with --effort before or after it" {
+    let msg = "  review  only\n保留空格  "
+    let a = cli.parse_args(["--effort", "high", msg.clone()])?
+    assert a.mode == "ask" && a.message == msg && a.effort == "high"
+    let r = cli.parse_args(["--resume", "abc", msg.clone(), "--effort", "high"])?
+    assert r.mode == "resume" && r.id == "abc" && r.message == msg && r.effort == "high"
+}
+

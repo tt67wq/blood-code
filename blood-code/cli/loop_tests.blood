@@ -250,3 +250,59 @@ test "t127 system prompt: round cost, batch example, grep-before-read, one shell
     assert p.contains("for f in ...; do ...; done")
     assert p.contains("别一条命令一轮")
 }
+
+// ---- T-161 PR #3: 64KiB 头截断切开 UTF-8 字符不丢 workspace ----
+
+test "t161 pr3: workspace survives a partial UTF-8 character in the next frame" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sim.SimClockStore(), std.sim.SimClock } {
+        let dir = cli.resume_dir("/home", "long")
+        let _ = cli.open_log("/home", "long", "/proj/甲")?
+        let path = "${dir}/log.jsonl"
+        let first = std.sys.Fs.read_text(path)?
+        let prefix = "{\"v\":1,\"seq\":2,\"ts\":0,\"kind\":\"item\",\"turn\":1,\"type\":\"user\",\"data\":{\"text\":\""
+        // 第 65536 字节恰是 中 的三字节之首（下一帧被头截断切开）
+        let pad = std.text.repeat("x", 65_535u64 - first.len() - prefix.len())
+        let next = session.seal("${prefix}${pad}中\"}")
+        std.sys.write_text(path, "${first}${next}")?
+        let rows = cli.sessions_in_workspace("/home", "/proj/甲")?
+        assert rows.len() == 1 && rows[0].id == "long"
+        assert rows[0].preview == std.text.repeat("x", 60)
+    }
+}
+
+test "t161 pr3: workspace still requires a complete first line within 64 KiB" {
+    provide { std.sim.SimDisk(), std.sys.SimFs } {
+        let first = "{\"kind\":\"session_created\",\"workspace\":\"/ws\"}"
+        let dir = resume_dir("/home", "long")
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.write_text("${dir}/log.jsonl", "${first}${std.text.repeat(" ", 65_536)}\n")?
+        assert sessions_in_workspace("/home", "/ws")?.is_empty()
+    }
+}
+
+// ---- T-161 PR #35: workspace 先筛后读，排序/字段与 recent_sessions 一致 ----
+
+test "t161 pr35: sessions_in_workspace keeps mtime/id order and full fields across workspaces" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sim.SimClockStore(), std.sim.SimClock } {
+        let _ = cli.record_turn("/home", "a1", "/proj/x", "问甲", "答甲")?
+        std.sim.ClockCtrl.advance(1_000_000_000)
+        let _ = cli.record_turn("/home", "b1", "/proj/y", "问乙", "答乙")?
+        std.sim.ClockCtrl.advance(1_000_000_000)
+        let _ = cli.record_turn("/home", "a2", "/proj/x", "问丙", "答丙")?
+        let rows = cli.sessions_in_workspace("/home", "/proj/x")?
+        assert rows.len() == 2
+        assert rows[0].id == "a2" && rows[1].id == "a1"
+        assert rows[0].preview.contains("问丙") && rows[1].preview.contains("问甲")
+        assert rows[0].workspace == "/proj/x" && rows[1].workspace == "/proj/x"
+        assert rows[0].mtime_ns >= rows[1].mtime_ns
+        // 同 mtime（SimFs 不动时钟）按 id 降序，与 recent_sessions 同规则
+        let _ = cli.record_turn("/home", "c9", "/proj/x", "问丁", "答丁")?
+        let _ = cli.record_turn("/home", "c1", "/proj/x", "问戊", "答戊")?
+        let rows2 = cli.sessions_in_workspace("/home", "/proj/x")?
+        assert rows2.len() == 4
+        assert rows2[0].id == "c9" && rows2[1].id == "c1"
+        // --list 全量语义不变
+        assert cli.recent_sessions("/home")?.len() == 5
+    }
+}
+
