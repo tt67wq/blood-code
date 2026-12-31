@@ -306,8 +306,14 @@ def _write_all(fd: int, data: bytes) -> None:
         view = view[n:]
 
 
-def _read_for(fd: int, deadline: float, idle: float = None) -> bytes:
-    """Read until EOF, deadline, or (when idle is set) output quiescence."""
+def _read_for(fd: int, deadline: float, idle: float = None,
+              need_output: bool = False) -> bytes:
+    """Read until EOF, deadline, or (when idle is set) output quiescence.
+
+    need_output: wait (up to deadline) for the first chunk before the idle
+    window starts. Without it a slow process start looks like quiescence and
+    keys are typed before raw mode — the line discipline echoes them at row 0.
+    """
     out = bytearray()
     last = time.monotonic()
     while True:
@@ -315,7 +321,8 @@ def _read_for(fd: int, deadline: float, idle: float = None) -> bytes:
         if now >= deadline:
             raise ScenarioTimeout()
         wait = 0.05
-        if idle is not None:
+        quiet = idle is not None and (bool(out) or not need_output)
+        if quiet:
             wait = min(wait, max(0.0, idle - (now - last)))
         r, _, _ = select.select([fd], [], [], wait)
         if r:
@@ -327,7 +334,7 @@ def _read_for(fd: int, deadline: float, idle: float = None) -> bytes:
                 break
             out.extend(chunk)
             last = time.monotonic()
-        elif idle is not None and time.monotonic() - last >= idle:
+        elif quiet and time.monotonic() - last >= idle:
             break
     return bytes(out)
 
@@ -397,7 +404,7 @@ def run_scenario(binary: Path, cols: int, rows: int, keys: bytes):
         reaped = False
         status = None
         try:
-            raw.extend(_read_for(fd, deadline, idle=IDLE_WAIT))
+            raw.extend(_read_for(fd, deadline, idle=IDLE_WAIT, need_output=True))
             try:
                 _write_all(fd, keys)
             except OSError as exc:

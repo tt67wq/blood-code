@@ -163,8 +163,10 @@ pub fn FramePainter.paint(mut p: FramePainter, mut ed: Editor, text: str, caret:
         out.push_str(rows[row])
         out.push_str("\u{1b}[K")
         cur_row = row
-        let w = GUTTER + 2 + std.text.str_width(rows[row])
-        cur_col = disp_col(w, w, unit)
+        // T-163: rows[row] 自带前导（首行 gutter+prompt，续行是折行残段）且
+        // 写完从 col0 起算，光标绝对列就是行宽本身——别再叠 GUTTER+2。
+        let rw = std.text.str_width(rows[row])
+        cur_col = disp_col(rw, rw, unit)
     }
     // 新 caret 几何（与 block_render 同口径）
     let cb = std.num.min(full_caret, full_text.len())
