@@ -28,8 +28,9 @@ pub fn parse_skill_frontmatter(content: str) -> SkillMeta {
     let collecting_desc = false
     for i in 1..lines.len() {
         let line = lines[i]
-        if line.trim() == "---" { break }
         let t = line.trim()
+        // T-162 (#10): 只有遇到结束标记才算 frontmatter。
+        if t == "---" { return SkillMeta { name: name, description: desc } }
         if collecting_desc {
             // 折叠块：缩进行继续收集；非缩进行到此为止
             if line.starts_with(" ") || line.starts_with("\t") {
@@ -53,7 +54,8 @@ pub fn parse_skill_frontmatter(content: str) -> SkillMeta {
             }
         }
     }
-    return SkillMeta { name: name, description: desc }
+    // 没有结束标记，正文中的 name / description 不算元数据（目录名兜底）。
+    return SkillMeta { name: "", description: "" }
 }
 
 /// 取 `key: value` 的值：去空白、剥一层引号。

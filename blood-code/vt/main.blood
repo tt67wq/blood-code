@@ -1071,6 +1071,9 @@ pub fn Editor.feed_bytes(mut ed: Editor, bytes: [u8], now: u64) -> u64 {
                 stalled = 0
                 // T-137 修复: 粘贴 lossy 解码，非法字节不吞掉整段粘贴
                 let raw = std.text.from_utf8_lossy(std.bytes.Bytes.view_span(ed.buf, span))
+                // T-162 (#9): 粘贴内 CRLF 与单独 CR 统一成 LF（先 CRLF 再 CR），
+                // 不依赖下游 paste 的清洗口径。
+                if raw.contains("\r") { raw = raw.replace("\r\n", "\n").replace("\r", "\n") }
                 let _ = ed.line.input.paste(raw)
                 // T-41: 粘贴改变缓冲区 → 退出历史浏览态
                 ed.line.hist_idx = -1
