@@ -117,3 +117,10 @@ tape 回放：`BLOOD_CODE_RECORD=<path>` 录二进制 tape（头 magic + 帧 `(d
 - 根因：T-156 统一 driver（`input_step`/`input_advance`）时，「有新键入 → 结束本轮 Tab 轮换」的重置只留在 `input_advance` 的 `_` 臂；而 `feed_bytes` 只把非 `.Continue` 决策入 `ed.edits`，普通字符键入不产生编辑事件 → 该重置永不触发。下一次 Tab 仍用首次 Tab 的 `complete_origin`（`/skills`）重算候选，把新键入整行覆盖。
 - 修：`cli/vt_session.blood` 新增 `rotation_after_bytes(idx, origin, typed)`（typed = 本批有非 Tab 的新键入）；`bare_drive`/`suggest_drive` 在 feed 之后、处理编辑之前按字节批次收口 `complete_idx`/`complete_origin`；同批含 `.Complete` 或空批不收口。纯 `input_step`/`input_advance` 语义不变。
 - 测试：`cli/vt_input_tests.blood` 纯函数 1 条；`scripts/tui_lab.py` 新场景 `skills-tab`（lab home 造 `~/.claude/skills/conductor`；`/sk<Tab>` → `/skills`，键入 `con` → `/skills con`，Tab → `/skills conductor`）+ 录 tape `fixtures/tui_lab/skills-tab.tape`。red：纯函数未定义、skills-tab `FAIL: screen does not contain '/skills conductor'`；green 后 913/913，门禁全过（lint 41w+35a=76，tui-golden 3/3，tui-lab 8，audit 33/33）。
+
+## T-167（2026-12-31）resume 预填/重绘丢回合留白
+
+- 现象：`--resume` / `/resume` 恢复会话后，user 与 assistant 的消息之间没有空行，整段历史挤在一起；实时对话里每回合本来都有留白。
+- 根因：实时路径显式发空行（`cli/vt_session.blood:875` 在 `user_line` 前 `vt.Line { text: "\n" }`；`cli/vt_render.blood` `emit_md_lines_to` 在本回合首个 assistant 渲染行前先发一行空行 T-125），而 resume 走纯函数 `vt.prefill_recent_lines`，摘要行 / user 行 / assistant 行都是紧挨着 `out.push`，没有任何留白。
+- 修：`vt/main.blood` 新增 `prefill_blank()`（`Line { text: "\n", err: false }`）；`prefill_recent_lines` 在摘要行、user 行、assistant 块（仅当 `assistant_lines_cols` 非空）之前各推一行空行。`prefill_lines`/`prefill_lines_cols`/`startup_lines`/`vt_resume.resume_into`（`/resume` 重绘）都经同一条路径，一并生效。折行层对纯 `"\n"` 行本来就不加 gutter/竖条（`vt/wrap.blood` 空行特判）。
+- 测试：新增 `vt t167: prefill blank-line rhythm matches live turns across full/recent/startup`（全量 8 行空行/消息交替、截断 7 行 hint 后同节奏、startup 10 行）；改 12 条既有 prefill 断言的行数/下标（`vt/main_tests.blood` 10 条 + `cli/vt_tests.blood` 2 条）。全量 913 → 914 绿；门禁：check ok、lint 41w+35a=76（不变）、`make build` ok、tui-golden 3/3、tui-lab 8 场景 EXIT=0、audit 33/33。另用真 PTY `--resume` 两个会话（`18f5fa043d96bfa0`、`18f5a4d561a2b680`）复核：消息块前出现空行。
