@@ -1,0 +1,399 @@
+namespace vt
+
+// ---- T-160: 折行/宽度/行样式（自 main.blood 纯搬家，语义不变）----
+
+/// T-60: 色板移入 Theme（dark 构造锁定原值）。
+const CARD_WIDTH: u64 = 40
+
+const CARD_WIDTH_MAX: u64 = 72
+
+/// T-57: 提示符（❯ 显示宽 1 列 + 空格 = 2 列，与旧 "> " 几何同宽）。
+/// T-57: 空闲空输入 placeholder（dim；不是输入内容，提交清块一并清掉）。
+const PLACEHOLDER: str = "输入消息，/help 查看命令"
+
+/// T-58: 输出左右留白（列）。usable = max(cols - GUTTER - RIGHT, 10)。
+pub const GUTTER: u64 = 2
+
+pub const RIGHT: u64 = 2
+
+/// T-58: 内容可用宽（窄屏 clamp 下限 10；cols=0 未知返回 0 = 不软件折行）。
+pub fn usable_cols(cols: u64) -> u64 {
+    if cols == 0 { return 0 }
+    if cols <= GUTTER + RIGHT + 10 { return 10 }
+    return cols - GUTTER - RIGHT
+}
+
+/// T-58: 提示符块折行口径 = GUTTER + usable（块从 col0 画起，gutter 计入行宽；
+/// 右缘 RIGHT 列仍留白）。cols=0 未知返回 0 = 不折行。
+fn block_unit(cols: u64) -> u64 {
+    let u = usable_cols(cols)
+    if u == 0 { return 0 }
+    return GUTTER + u
+}
+
+/// T-58: ANSI 感知软件折行。SGR/OSC8 零宽不拆断；字符不拆（CJK 宽 2）；
+/// 断点处 SGR 活跃则行尾补 reset、续行 gutter 后重开；OSC8 跨物理行持续；
+/// 无换行残行原样返回（spinner 类路径不折不动）；空行只出 \n。
+/// cols=0（未知宽）只加 gutter 不折行；usable = max(cols-4, 10)。
+/// T-71: table=true 的预排表格行仅在可见宽 ≤ usable 时跳过重折，超宽仍折。
+pub fn wrap_margined_with(line: str, cols: u64, th: Theme, table: bool) -> Vec<str> {
+    return wrap_with_pad(line, cols, th, table, std.text.repeat(" ", GUTTER), "")
+}
+
+/// T-125: 折行内核（wrap_margined_with 同算法）——pad 取代 2 空格 gutter；
+/// blank 非空时空行输出 "${blank}\n"（角色竖条无尾随空格）；
+/// 无换行残行原样返回（不加竖条）；内嵌 \n 逐段递归透传 pad/blank。
+fn wrap_with_pad(line: str, cols: u64, th: Theme, table: bool, pad: str, blank: str) -> Vec<str> {
+    let out = Vec.new<str>()
+    if !line.ends_with("\n") {
+        out.push(line.clone())
+        return out
+    }
+    if line == "\n" {
+        if blank.is_empty() { out.push("\n") } else { out.push("${blank}\n") }
+        return out
+    }
+    // 多条逻辑行（内嵌 \n）：逐行折行；末尾 \n 保留
+    if line[0..line.len() - 1].contains("\n") {
+        let parts = line.split("\n")
+        // split 末尾空段对应结尾 \n：忽略之，逐段补 \n
+        let n = parts.len()
+        let i: u64 = 0
+        while i + 1 < n {
+            for row in wrap_with_pad("${parts[i]}\n", cols, th, table, pad, blank).view_of() {
+                out.push(row.clone())
+            }
+            i += 1
+        }
+        return out
+    }
+    let body = line[0..line.len() - 1]
+    let usable = usable_cols(cols)
+    if table && usable > 0 && vis_width(body) <= usable {
+        out.push("${pad}${body}\n")
+        return out
+    }
+    // 单遍扫描：cur 累积当前物理行内容；w 当前显示宽；active 活跃 SGR 串
+    let cur = ""
+    let w: u64 = 0
+    let active = ""
+    let n = body.len()
+    let i: u64 = 0
+    while i < n {
+        // 转义序列整体吞入（零宽）
+        if body.byte(i) == 27 && i + 1 < n {
+            let nx = body.byte(i + 1)
+            if nx == 91 {
+                // CSI：到终结字节（0x40..0x7e）
+                let j = i + 2
+                while j < n && (body.byte(j) < 0x40 || body.byte(j) > 0x7e) {
+                    j += 1
+                }
+                let end = if j < n { j + 1 } else { n }
+                let seq = body[i..end].clone()
+                if end <= n && j < n && body.byte(j) == 109 {
+                    // SGR：更新活跃状态（0m 清空；其余追加）
+                    if seq == "\u{1b}[0m" || seq == "\u{1b}[m" {
+                        active = ""
+                    } else {
+                        active.push(seq)
+                    }
+                }
+                cur.push(seq)
+                i = end
+                continue
+            }
+            if nx == 93 {
+                // OSC：到 ST（ESC \）或 BEL；零宽整体保留（OSC8 跨行持续）
+                let j = i + 2
+                let end = n
+                while j < n {
+                    if body.byte(j) == 7 {
+                        end = j + 1
+                        break
+                    }
+                    if body.byte(j) == 27 && j + 1 < n && body.byte(j + 1) == 92 {
+                        end = j + 2
+                        break
+                    }
+                    j += 1
+                }
+                cur.push(body[i..end])
+                i = end
+                continue
+            }
+            // 其他 ESC 序列（双字节）零宽保留；ESC 后接非 ASCII 时只吞 ESC，
+            // 后续多字节字符按普通字符处理（i+2 会落在 UTF-8 字符中间）
+            if body.byte(i + 1) < 128 {
+                cur.push(body[i..i + 2])
+                i += 2
+                continue
+            }
+            cur.push(body[i..i + 1])
+            i += 1
+            continue
+        }
+        // 普通字符：按显示宽决定是否先折行
+        let d = std.text.decode_char(body, i)
+        let cw = std.text.str_width(body[i..i + d.len])
+        if usable > 0 && w + cw > usable && w > 0 {
+            // 断点：SGR 活跃则行尾 reset；续行 gutter 后重开
+            let tail = if active.is_empty() { "" } else { th.reset }
+            out.push("${pad}${cur}${tail}\n")
+            cur = ""
+            if !active.is_empty() { cur.push(active) }
+            w = 0
+        }
+        cur.push(body[i..i + d.len])
+        w += cw
+        i += d.len
+    }
+    out.push("${pad}${cur}\n")
+    return out
+}
+
+/// T-125: 预览行可见宽上限（= CARD_WIDTH_MAX - 2；│+空格 前缀 2 列）。
+const PREVIEW_LINE_COLS: u64 = 70
+
+/// T-125: 按显示宽截断（ANSI 零宽整体保留、宽字符不劈半）：
+/// 可见宽 ≤ max_cols 原样返回；否则取可见宽 ≤ max_cols-1 的最长前缀 + …；
+/// 截断处 SGR 活跃（未 reset）则末尾补 reset；max_cols=0 → 空串。
+fn clip_vis(s: str, max_cols: u64) -> str {
+    if max_cols == 0 { return "" }
+    if vis_width(s) <= max_cols { return s.clone() }
+    let limit = max_cols - 1
+    let out = ""
+    let w: u64 = 0
+    let active = ""
+    let n = s.len()
+    let i: u64 = 0
+    while i < n {
+        if s.byte(i) == 27 && i + 1 < n {
+            let nx = s.byte(i + 1)
+            if nx == 91 {
+                // CSI：到终结字节；SGR 更新活跃状态
+                let j = i + 2
+                while j < n && (s.byte(j) < 0x40 || s.byte(j) > 0x7e) { j += 1 }
+                let end = if j < n { j + 1 } else { n }
+                let seq = s[i..end].clone()
+                if j < n && s.byte(j) == 109 {
+                    if seq == "\u{1b}[0m" || seq == "\u{1b}[m" {
+                        active = ""
+                    } else {
+                        active.push(seq)
+                    }
+                }
+                out.push(seq)
+                i = end
+                continue
+            }
+            if nx == 93 {
+                // OSC：到 BEL 或 ST；零宽整体保留
+                let j = i + 2
+                let end = n
+                while j < n {
+                    if s.byte(j) == 7 {
+                        end = j + 1
+                        break
+                    }
+                    if s.byte(j) == 27 && j + 1 < n && s.byte(j + 1) == 92 {
+                        end = j + 2
+                        break
+                    }
+                    j += 1
+                }
+                out.push(s[i..end])
+                i = end
+                continue
+            }
+            // 其他 ESC 双字节序列零宽保留；ESC 后接非 ASCII 时只吞 ESC
+            if s.byte(i + 1) < 128 {
+                out.push(s[i..i + 2])
+                i += 2
+                continue
+            }
+            out.push(s[i..i + 1])
+            i += 1
+            continue
+        }
+        let d = std.text.decode_char(s, i)
+        let cw = std.text.str_width(s[i..i + d.len])
+        if w + cw > limit { break }
+        out.push(s[i..i + d.len])
+        w += cw
+        i += d.len
+    }
+    out.push("…")
+    if !active.is_empty() { out.push("\u{1b}[0m") }
+    return out
+}
+
+/// T-57: 卡片宽度 = clamp(max(头/尾可见宽, 各预览行 │+空格 前缀宽), 40, 72)。
+fn card_width(edge: str, lines: [str], shown: u64, total: u64) -> u64 {
+    let w = std.text.str_width(edge)
+    for i in 0..shown {
+        let lw = 2 + std.text.str_width(lines[i])
+        if lw > w { w = lw }
+    }
+    if total > shown {
+        let more = 2 + std.text.str_width("… (${total - shown} more lines)")
+        if more > w { w = more }
+    }
+    return std.num.clamp(w, CARD_WIDTH, CARD_WIDTH_MAX)
+}
+
+// ---- T-45 user/assistant 行样式（对齐 T-34 ANSI 风格，不加卡片边框）----
+
+/// 用户输入整行（实时 vt_turn 与 prefill 共用；不渲染 markdown）。
+/// T-64: OSC133 A（行首）+ rail ▌ + 反色 you #N 徽标 + OSC133 B（正文前）。
+/// OSC 零宽不占列；plain 零 SGR 但结构字符与 OSC133 保留。
+pub fn user_line(text: str, n: u64, th: Theme) -> str {
+    return "\u{1b}]133;A\u{7}${th.rail}▌${th.reset}  ${th.chip} you #${n} ${th.reset}\u{1b}]133;B\u{7}${text}\n"
+}
+
+/// T-64: user 行折行——每物理行行首 rail（▌ 只染自身，内容 col2 起）；
+/// 首行徽标占宽（rail 后两空格 + " you #N "），续行同 usable 右缘留白；OSC133 零宽
+/// 经 wrap 路径保留（只在首行）。cols=0 只加 rail 不折行。
+pub fn wrap_user(line: str, n: u64, cols: u64, th: Theme) -> Vec<str> {
+    let out = Vec.new<str>()
+    if !line.ends_with("\n") || line == "\n" {
+        out.push(line.clone())
+        return out
+    }
+    // 多条逻辑行（内嵌 \n）：首段带徽标，后续段只 rail
+    if line[0..line.len() - 1].contains("\n") {
+        let parts = line.split("\n")
+        let count = parts.len()
+        let i: u64 = 0
+        while i + 1 < count {
+            if i == 0 {
+                for row in wrap_user("${parts[i]}\n", n, cols, th).view_of() {
+                    out.push(row.clone())
+                }
+            } else {
+                for row in wrap_user_cont("${parts[i]}\n", cols, th).view_of() {
+                    out.push(row.clone())
+                }
+            }
+            i += 1
+        }
+        return out
+    }
+    let body = line[0..line.len() - 1]
+    let usable = usable_cols(cols)
+    // 首行前缀（OSC A/rail/chip/OSC B）已在流内；续行行首补 rail。
+    // 宽度只计可见字符（ESC 序列零宽），chip 可见宽自然计入首行。
+    let pad = "${th.rail}▌${th.reset} "
+    let cur = ""
+    let w: u64 = 0
+    let active = ""
+    let len = body.len()
+    let i: u64 = 0
+    while i < len {
+        if body.byte(i) == 27 && i + 1 < len {
+            let nx = body.byte(i + 1)
+            if nx == 91 {
+                let j = i + 2
+                while j < len && (body.byte(j) < 0x40 || body.byte(j) > 0x7e) {
+                    j += 1
+                }
+                let end = if j < len { j + 1 } else { len }
+                let seq = body[i..end].clone()
+                if end <= len && j < len && body.byte(j) == 109 {
+                    if seq == "\u{1b}[0m" || seq == "\u{1b}[m" {
+                        active = ""
+                    } else {
+                        active.push(seq)
+                    }
+                }
+                cur.push(seq)
+                i = end
+                continue
+            }
+            if nx == 93 {
+                let j = i + 2
+                let end = len
+                while j < len {
+                    if body.byte(j) == 7 {
+                        end = j + 1
+                        break
+                    }
+                    if body.byte(j) == 27 && j + 1 < len && body.byte(j + 1) == 92 {
+                        end = j + 2
+                        break
+                    }
+                    j += 1
+                }
+                cur.push(body[i..end])
+                i = end
+                continue
+            }
+            if body.byte(i + 1) < 128 {
+                cur.push(body[i..i + 2])
+                i += 2
+                continue
+            }
+            cur.push(body[i..i + 1])
+            i += 1
+            continue
+        }
+        let d = std.text.decode_char(body, i)
+        let cw = std.text.str_width(body[i..i + d.len])
+        if usable > 0 && w + cw > usable && w > 0 {
+            let tail = if active.is_empty() { "" } else { th.reset }
+            out.push("${cur}${tail}\n")
+            cur = pad.clone()
+            if !active.is_empty() { cur.push(active) }
+            w = 0
+        }
+        cur.push(body[i..i + d.len])
+        w += cw
+        i += d.len
+    }
+    out.push("${cur}\n")
+    return out
+}
+
+/// 普通非表格输出行的折行入口（table=false）。
+pub fn wrap_margined(line: str, cols: u64, th: Theme) -> Vec<str> {
+    return wrap_margined_with(line, cols, th, false)
+}
+
+/// T-125: 按行角色折行——Assistant 每物理行 ▎（accent 色）、Thinking ┊（dim 色）、
+/// Plain 2 空格。空行只出竖条（无尾随空格）；无换行残行原样返回。
+pub fn wrap_role(line: str, cols: u64, th: Theme, role: LineRole, table: bool) -> Vec<str> {
+    match role {
+        .Plain => return wrap_margined_with(line, cols, th, table),
+        .Assistant => return wrap_with_pad(line, cols, th, table, "${th.ans_rail}▎${th.reset} ", "${th.ans_rail}▎${th.reset}"),
+        .Thinking => return wrap_with_pad(line, cols, th, table, "${th.think_rail}┊${th.reset} ", "${th.think_rail}┊${th.reset}"),
+    }
+}
+
+/// T-64: user 续段（内嵌 \n 的后续逻辑行）：只 rail 无徽标/OSC。
+fn wrap_user_cont(line: str, cols: u64, th: Theme) -> Vec<str> {
+    // 借 wrap_margined 的折行逻辑：先普通折行，再把 gutter 换成 rail
+    let rows = wrap_margined(line, cols, th)
+    let out = Vec.new<str>()
+    let pad = std.text.repeat(" ", GUTTER)
+    let rail = "${th.rail}▌${th.reset} "
+    for r in rows.view_of() {
+        if r.starts_with(pad) {
+            out.push("${rail}${r[2..r.len()]}")
+        } else {
+            out.push(r.clone())
+        }
+    }
+    return out
+}
+
+/// 按显示宽截断（UTF-8 簇边界；CJK=2 列），不折行。
+fn clip_width(s: str, limit: u64) -> str {
+    let at: u64 = 0
+    while at < s.len() {
+        let d = std.text.decode_char(s, at)
+        let next = at + d.len
+        if std.text.str_width(s[0..next]) > limit { break }
+        at = next
+    }
+    return s[0..at].clone()
+}
