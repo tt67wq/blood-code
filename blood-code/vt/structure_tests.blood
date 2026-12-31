@@ -1,0 +1,43 @@
+namespace vt
+
+// ---- T-160 结构守卫（永久保留）----
+// vt/main.blood 几何搬家后必须保持：main ≤1400 行、wrap/block_geom 存在且
+// 含关键函数、main 不再留两份定义。读盘写法照 cli/vt_structure_tests.blood。
+
+fn vt_pkg_structure_read(rel: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    return try { std.sys.Fs.read_text("vt/${rel}")? } catch {
+        std.sys.IoError { .. } => std.sys.Fs.read_text("blood-code/vt/${rel}")?,
+        _ => ?,
+    }
+}
+
+test "vt t160 structure: main.blood stays at most 1400 lines" {
+    provide { std.sys.Host } {
+    let src = vt_pkg_structure_read("main.blood")?
+    let n: u64 = 0
+    for i in 0..src.len() {
+        if src.byte(i) == 10 { n += 1 }
+    }
+    assert n <= 1400
+    }
+}
+
+test "vt t160 structure: wrap.blood and block_geom.blood exist with key functions" {
+    provide { std.sys.Host } {
+    let wrap = vt_pkg_structure_read("wrap.blood")?
+    assert wrap.len() > 0
+    assert wrap.contains("fn wrap_user")
+    let geom = vt_pkg_structure_read("block_geom.blood")?
+    assert geom.len() > 0
+    assert geom.contains("fn block_render")
+    }
+}
+
+test "vt t160 structure: main.blood no longer defines block_render or wrap_user" {
+    provide { std.sys.Host } {
+    let src = vt_pkg_structure_read("main.blood")?
+    assert !src.contains("fn block_render")
+    assert !src.contains("fn wrap_user")
+    }
+}
+
