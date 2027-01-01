@@ -24,7 +24,7 @@ A personal coding agent CLI written in [Blood](https://github.com/anomalyco/bloo
 
 ## Requirements and build
 
-Toolchain: blood **0.0.28** (pinned by `blood-code/workspace.blood`).
+Toolchain: blood **0.0.30** (pinned by `blood-code/workspace.blood`).
 
 ```sh
 make build    # build the CLI binary -> bin/blood-code (gitignored)

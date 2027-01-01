@@ -24,7 +24,7 @@
 
 ## 环境与构建
 
-工具链 blood **0.0.28**（`blood-code/workspace.blood` 锁定）。
+工具链 blood **0.0.30**（`blood-code/workspace.blood` 锁定）。
 
 ```sh
 make build    # 构建 CLI 二进制 -> bin/blood-code（不入库）

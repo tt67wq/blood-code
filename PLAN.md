@@ -1,7 +1,7 @@
 # fx → Blood 功能迁移：规划与施工文档
 
 源规格：/Users/admin/Project/Zig/fx（Zig 版，commit 9c8d489bab，版本 0.0.17）。
-目标仓库：本仓库 blood-code（github.com/tt67wq/blood-code）。工具链：blood 0.0.28。
+目标仓库：本仓库 blood-code（github.com/tt67wq/blood-code）。工具链：blood 0.0.30。
 
 ## 1. 定性：功能迁移，不是源码翻译
 
@@ -25,7 +25,7 @@ CLI → agent 循环（`cli/engine.blood`，TurnEvent）→ gateway（http+SSE�
 
 ## 4. 风险与红线
 
-- **Blood pre-alpha**：1.0 前不保兼容；`workspace.blood` 锁 toolchain（0.0.28），升级单独排期。
+- **Blood pre-alpha**：1.0 前不保兼容；`workspace.blood` 锁 toolchain（0.0.30），升级单独排期。
 - **并发**：Blood 无隐藏引用计数，Channel/Shared 显式线性，不照抄 Zig 线程结构。
 - **行为遗漏**：夹具没覆盖的边角会丢，自用中缺啥补啥；**会话数据**：写路径先过回放测试。
 - **HashDoS**：模型/网络来的键用 `std.SecureMap`；**无权限门**：模型可直跑任意命令，个人机自担。
@@ -51,7 +51,7 @@ blood-code/            # 仓库根：PLAN.md fixtures/ Makefile bin/(gitignore)
 
 ## 7. 里程碑台账
 
-M0–M5 + T-16..T-167 完成；当前 914 测试绿，blood 0.0.28。逐条留档（sha + 测试数）见 `PLAN-archive.md`。
+M0–M5 + T-16..T-168 完成；当前 914 测试绿，blood 0.0.30。逐条留档（sha + 测试数）见 `PLAN-archive.md`。
 
 ### 未完成
 
@@ -90,6 +90,7 @@ M0–M5 + T-16..T-167 完成；当前 914 测试绿，blood 0.0.28。逐条留�
 - **假网关 cancel 坑（T-21）**：`Net.accept_nonblocking` 不查 cancel token；cancel 后 `Net.connect` poke 一下 listener 再 join；replies 末尾加 done 哨兵
 - **Blood 闭包传参坑（T-22）**：多行块闭包 `{ x => { ... } }` 后不能再跟实参；捕获闭包不能 let 绑定；cancel 参数放闭包形参之前
 - 测量教训：宽字符行比对以 raw 字节为权威；termios 恢复以子进程内 stty 为权威；流式判定用内容 hash 采样 + 长任务 ≥1.5s 窗
+- **blood 0.0.30（T-168）**：升级管道 = `blood pkg update` → `blood rewrite --to 0.0.30 --from 0.0.28 --apply` → `blood load .` → check/lint/test；0.0.30 是补丁版（api-diff 0/0/0），大头在 0.0.29。0.0.29 相关 breaking：`http.Tls` connect/connect_start 改收 move `std.os.Fd` 返 `Result`、`std.os.from_raw` 需 `needs { std.os.Libc }`、`std.sys.Poller` move-only、`std.ffi.CStr` scope-bound、`crypto.awslc` dep 需 `caps: [.Random]`（本仓无此依赖）；store 版本齐升：`CACHE_FORMAT` 47→52、`FORM_VERSION` 5→7、`CATALOG_VERSION` 10→11、std-store manifest 6→7、`CLOSE_CACHE_VERSION` 13→16、`hot_state_abi` v14→v15、`hot_box_tag` v2→v3。0.0.30：`OLDEST_CHECKOUT_PIN` 0.0.30（低 pin 须 `BLOOD_TOOLCHAIN=local`）；非 Windows AArch64 要求 Clang 18+/Apple Clang 17+（本机 Apple clang 21.0.0）；lent 局部变量重绑/返回 view 被拒（`view_escapes`）。
 - **blood 0.0.28（T-166）**：根 `Grant` 必须带 `source:`；`http.tls.Live` 只是适配层，必须显式提供 `tls.Tls`——main 用 `tls.awslc.Sys`+`tls.awslc.Live`（`cli` 配 `tls.awslc` allow_ffi dep，cap `.Fs/.Random`），单测统一 `tls.Unaudited`（纯 Blood、零 host 能力）；`http.tls`/`tls` 直接依赖后要删旧的 `via:["http","tls"]` 根 Grant；`terminal` 裸 LF 由 KEY_ENTER 改解成 Ctrl-J（`vt/main.blood` 的 `legacy_lf` 改写已永不触发，留着无害）。
 - **离线 CI（T-166）**：`cli` 依赖 `tls.awslc` 原生包（[anoma.ly](https://anoma.ly) 按 target 下载）→ 离线构建/测试须先联网 `blood pkg fetch`（缓存 git 检出 + native 包）；否则报 `prebuilt native archive … is not cached … cannot download while offline`（空缓存还会先报 `missing or invalid package provenance receipt`）。实测：fetch 后离线 `build`/`test` 均通过；`tls.awslc` 真实 HTTPS 实测 example.com → 200/1.2KB。
 - codemode 预算头是 Lua `-- @options:`；macOS 无 timeout（python subprocess 包超时）；`rex window ls --json` 字段是 `label`；skill 发现只认 4 根（.claude/.agents skills）
@@ -109,6 +110,7 @@ M0–M5 + T-16..T-167 完成；当前 914 测试绿，blood 0.0.28。逐条留�
 ### 已完成（留档）
 
 逐条明细（T-16..T-167 的 sha、测试数、要点）见 `PLAN-archive.md`；近期：
+- T-168 `ff53d3b`（914）：工具链 blood 0.0.28 → 0.0.30（跨 0.0.29/0.0.30；0.0.30 仅补丁，api-diff 0 removed/0 changed/0 added）——`blood pkg update` 13 依赖锁 `c3b7430d145e` → `c28f09053cb2`；`blood rewrite --to 0.0.30 --from 0.0.28 --apply` 只改 `workspace.blood` 的 `toolchain:`（+63 条 note：`http.Tls` connect/connect_start 改 move `Fd`、`std.os.from_raw` 需 `std.os.Libc`、`Poller` move-only、`CStr` scope-bound，逐条核实 0 处源码需改）；`blood load .` 重建本地 store。
 - T-167 `63f395f`（914）：resume（`--resume` / `/resume`）后 user 与 assistant 消息间空行丢失、画面挤在一起——`prefill_recent_lines` 没补实时路径的留白（`vt_session.blood:875` user 前 `"\n"`、`vt_render.blood` `emit_md_lines_to` 首个 assistant 渲染行前 `"\n"`）；新增 `vt.prefill_blank()`，摘要/user/assistant 每个可见块前推一行空行（assistant 空块不推）；`prefill_lines`/`prefill_lines_cols`/`startup_lines`/`/resume` 重绘同路径一并生效。
 - T-166 `ddcf46a`（913）：工具链 blood 0.0.26 → 0.0.28（跨 0.0.27/0.0.28 破坏性变更）——根 `Grant` 补 `source: .Blood`；`http.tls.Live` 改为显式 `tls.Tls` 层：main 提供 `tls.awslc.Sys`+`tls.awslc.Live`（`cli` 加 `tls.awslc` FFI dep），测试统一 `tls.Unaudited`（224 个 provide 位）；`http.tls` 包加直依赖 `tls`（caps `.Fs`），删掉旧的 `via: ["http","tls"]` 根 Grant；`package.lock` 全量迁到 0.0.28 提交；`terminal` 裸 LF 解码改 Ctrl-J（既有 `is_ctrl_j` 已兼容）。
 - T-165 `b314e38`+`1719b0b`（913）：键入后 Tab 补全用陈旧 origin 覆盖新键入（`/skills con<Tab>` → `/skills `）——T-156 统一 driver 后普通字符键入是 `.Continue`、不入 `ed.edits`，轮换只在编辑事件上重置；driver 改按字节批次收口（`rotation_after_bytes`），新增 tui_lab `skills-tab` 场景。
