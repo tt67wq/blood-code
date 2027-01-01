@@ -134,3 +134,12 @@ tape 回放：`BLOOD_CODE_RECORD=<path>` 录二进制 tape（头 magic + 帧 `(d
 - 63 条 note 逐类核实（0 处源码需改）：`http.Tls` 45 条都是 `needs { …, http.Tls, … }` 声明处（只提供 `http.tls.Live` 层，不直接调 connect/connect_start）；`std.os.from_raw` 12 条（`cli/engine.blood` 的 `run_turn` needs 已含 `std.os.Libc`；`lua/lua_tests.blood`、`lua/fuzz_tests.blood` 的 provide 已含 `std.os.Libc`）；`std.sys.Poller` 6 条（`cli/turn_input_tests.blood` 的 `GuidancePoll` layer 签名，未 clone/to_owned）；`CStr` 6 条（`lua/lua.blood`、`lua/host.blood` 的 extern 参数声明）——`blood check` ok，未改任何 .blood 源码。
 - 结果：`blood check` ok；`blood test` 914/914；`blood lint` 41 warning + 19 advice = 60（原 76）；`make build` ok；`make tui-golden` 3/3；`make tui-lab` 8 场景；`make audit` 33/33。
 - 改动文件：`blood-code/workspace.blood`（toolchain）、`blood-code/package.lock`（13 依赖 commit）、`README.md`/`README.zh-CN.md`/`PLAN.md`（版本号与笔记）、`PLAN-archive.md`（本条）。
+
+## T-169（2026-12-31）resume 后 /copy 失效
+
+- 现象：会话 `/resume`（或 `--resume` / `--continue` 启动）后 `/copy` 报 `No assistant reply to copy.`。
+- 根因：`VtContext.last_reply` 只在实时回合完成时写入（`vt_session.blood` `ctx.last_reply = out.final_text`）；`resume_into` 把它清成 `""`，`vt_session` 启动 resume 时默认也是 `""`。`/copy` 只看这个内存字段。
+- 修复：`cli/vt_render.blood` 新增纯函数 `last_assistant_reply(msgs: [gateway.ChatMessage]) -> str`——倒序取末条 role=assistant 且 content 非空的回复（工具轮 `content` 为空的帧跳过）。`vt_resume.resume_into` 与 `vt_session.vt_run` 构造 `VtContext` 时从恢复历史填 `last_reply`（`--resume`/`--continue` 与 `/resume` 都覆盖；fresh / `/reset` / `/new` 仍为空）。
+- 测试（914→917）：`last_assistant_reply` 纯函数（空、末条、跳过空内容 assistant 与 tool 尾帧）；`/resume 1` 后 `last_reply == 目标会话末条回复` 并 `/copy` 写出该内容（原 t49n 断言 `last_reply == ""` 改为 `== "旧答复甲"`）；`--resume` 启动（cooked，SimDisk）喂 `/copy` 写出恢复的回复。
+- 门禁：`blood check` ok；`blood test` 917/917；`blood lint` 41 warning + 19 advice（未增）；`make build` ok；`make tui-golden` 3/3；`make tui-lab` 8；`make audit` 33/33。真 PTY 用真实会话 `18f5a4d561a2b680` 验证 `/copy` 输出 `Copied to …`。
+- 改动文件：`blood-code/cli/vt_render.blood`、`cli/vt_resume.blood`、`cli/vt_session.blood`、`cli/vt_slash.blood`、`cli/vt.blood`（注释）、`cli/vt_tests.blood`（+3 测试）。

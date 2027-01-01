@@ -51,7 +51,7 @@ blood-code/            # 仓库根：PLAN.md fixtures/ Makefile bin/(gitignore)
 
 ## 7. 里程碑台账
 
-M0–M5 + T-16..T-168 完成；当前 914 测试绿，blood 0.0.30。逐条留档（sha + 测试数）见 `PLAN-archive.md`。
+M0–M5 + T-16..T-169 完成；当前 917 测试绿，blood 0.0.30。逐条留档（sha + 测试数）见 `PLAN-archive.md`。
 
 ### 未完成
 
@@ -109,7 +109,8 @@ M0–M5 + T-16..T-168 完成；当前 914 测试绿，blood 0.0.30。逐条留�
 
 ### 已完成（留档）
 
-逐条明细（T-16..T-167 的 sha、测试数、要点）见 `PLAN-archive.md`；近期：
+逐条明细（T-16..T-168 的 sha、测试数、要点）见 `PLAN-archive.md`；近期：
+- T-169 `effdd9b`（917）：resume（`--resume` / `/resume`）后 `/copy` 失效报 `No assistant reply to copy.`——`VtContext.last_reply` 只在实时回合写入、resume 时被清成 `""`；新增 `cli.last_assistant_reply(msgs)`（倒序取末条非空 assistant 回复，工具轮空内容帧跳过），`resume_into` 与 `vt_session` 启动（`--resume` / `--continue`）都从恢复历史填 `last_reply`。3 条新测试：纯函数、`/resume` 后 `/copy` 写出目标会话末条回复、`--resume` 启动 cooked `/copy`。
 - T-168 `ff53d3b`（914）：工具链 blood 0.0.28 → 0.0.30（跨 0.0.29/0.0.30；0.0.30 仅补丁，api-diff 0 removed/0 changed/0 added）——`blood pkg update` 13 依赖锁 `c3b7430d145e` → `c28f09053cb2`；`blood rewrite --to 0.0.30 --from 0.0.28 --apply` 只改 `workspace.blood` 的 `toolchain:`（+63 条 note：`http.Tls` connect/connect_start 改 move `Fd`、`std.os.from_raw` 需 `std.os.Libc`、`Poller` move-only、`CStr` scope-bound，逐条核实 0 处源码需改）；`blood load .` 重建本地 store。
 - T-167 `63f395f`（914）：resume（`--resume` / `/resume`）后 user 与 assistant 消息间空行丢失、画面挤在一起——`prefill_recent_lines` 没补实时路径的留白（`vt_session.blood:875` user 前 `"\n"`、`vt_render.blood` `emit_md_lines_to` 首个 assistant 渲染行前 `"\n"`）；新增 `vt.prefill_blank()`，摘要/user/assistant 每个可见块前推一行空行（assistant 空块不推）；`prefill_lines`/`prefill_lines_cols`/`startup_lines`/`/resume` 重绘同路径一并生效。
 - T-166 `ddcf46a`（913）：工具链 blood 0.0.26 → 0.0.28（跨 0.0.27/0.0.28 破坏性变更）——根 `Grant` 补 `source: .Blood`；`http.tls.Live` 改为显式 `tls.Tls` 层：main 提供 `tls.awslc.Sys`+`tls.awslc.Live`（`cli` 加 `tls.awslc` FFI dep），测试统一 `tls.Unaudited`（224 个 provide 位）；`http.tls` 包加直依赖 `tls`（caps `.Fs`），删掉旧的 `via: ["http","tls"]` 根 Grant；`package.lock` 全量迁到 0.0.28 提交；`terminal` 裸 LF 解码改 Ctrl-J（既有 `is_ctrl_j` 已兼容）。
