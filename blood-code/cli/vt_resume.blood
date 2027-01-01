@@ -125,7 +125,8 @@ fn resume_into(id: str, mut t: Turn, mut messages: Vec<gateway.ChatMessage>, mut
     // 会话级状态重置（status 报告器去重状态可留，不清）
     t.reset_seq = 0
     ctx.last_prompt_tokens = 0
-    ctx.last_reply = ""
+    // T-169: /copy 用目标会话的最后一条 assistant 回复（不只是本进程的）
+    ctx.last_reply = last_assistant_reply(t.history.view_of())
     ctx.pending_images.clear()
     // T-161 PR #33: 目标无标题时清掉终端旧标题（不再残留旧会话名）
     if stored_title.is_empty() {

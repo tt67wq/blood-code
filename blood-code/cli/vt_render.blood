@@ -88,6 +88,16 @@ pub fn hist_of(msgs: [gateway.ChatMessage]) -> Vec<vt.HistMsg> {
     return out
 }
 
+/// T-169: 最近一条 assistant 最终回复原文（resume 后 /copy 用；工具轮空内容帧跳过）。
+pub fn last_assistant_reply(msgs: [gateway.ChatMessage]) -> str {
+    let i = msgs.len()
+    while i > 0 {
+        i -= 1
+        if msgs[i].role == "assistant" && !msgs[i].content.is_empty() { return msgs[i].content.clone() }
+    }
+    return ""
+}
+
 /// T-58: 输出终端宽（stdout winsize；失败 → 0 = 未知，只加 gutter 不软件折行）。
 fn out_cols() -> u64 needs { std.sys.Stdio, std.os.Libc } {
     if !std.sys.Stdio.is_tty(1) { return 0 }

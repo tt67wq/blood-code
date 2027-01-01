@@ -379,12 +379,12 @@ if !oc.compacted && !oc.summary_failed {
 return out
 }
 
-/// T-157: /copy：复制本进程 last_reply 到剪贴板。
+/// T-157: /copy：复制 last_reply（本进程回复或 resume 恢复出的最后一条 assistant）到剪贴板。
 fn slash_copy(t: view Turn, ctx: view VtContext) -> SlashOutcome
     needs { std.sys.Fs, std.sys.Env, std.sys.Process }
 {
     let out = SlashOutcome.new()
-// T-92: 只用本进程的 last_reply（不翻历史帧）；payload 忽略。
+// T-92: 用内存里的 last_reply（resume 时由 T-169 用目标会话末条 assistant 回复填）；payload 忽略。
 if ctx.last_reply.is_empty() {
     out.line(copy_result_line("", "", false, false))
     return out

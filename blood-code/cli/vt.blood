@@ -54,11 +54,11 @@ fn BusyKeys.restore(mut keys: BusyKeys, mut ed: vt.Editor) {
 /// T-38: vt 会话级显示口径上下文。只装上一回合实测的 prompt_tokens
 /// （0 = 无/未知，回退 compactor.estimate_tokens 估算）。只影响状态行与
 /// /status 的显示，不影响 should_compact/压缩阈值；不落盘（本次进程内存活）。
-/// T-39: 另存最近一条 assistant 最终回复原文（/copy 用；"" = 本进程还没有回复）。
+/// T-39: 另存最近一条 assistant 最终回复原文（/copy 用；"" = 无；T-169 resume 时取恢复历史末条 assistant）。
 pub struct VtContext {
     /// 上一回合 SSE usage 尾块实测的输入 token 数（0 = 未知）。
     pub last_prompt_tokens: u64 = 0,
-    /// 最近一条 assistant 最终回复原文（"" = 无；/reset /new 清空）。
+    /// 最近一条 assistant 最终回复原文（"" = 无；/reset /new 清空；resume 从历史末条 assistant 填）。
     pub last_reply: str = "",
     /// T-43: 待发图片（相对会话目录的文件名，如 "images/1.png"）。
     /// /paste 或 raw Cmd+V 取图追加；提交 user 消息时随帧带走并清空；

@@ -1596,6 +1596,82 @@ test "vt t39 copy: vt_turn stores final_text into ctx.last_reply" {
     }
     }
 }
+// ---- T-169: resume 后 /copy 用恢复出来的最后一条 assistant 回复 ----
+
+test "vt t169 copy: last_assistant_reply skips empty assistant frames and tool tails" {
+    // 无 assistant → 空串
+    assert last_assistant_reply([gateway.ChatMessage { role: "system", content: "sys" }]) == ""
+    assert last_assistant_reply([gateway.ChatMessage { role: "user", content: "问" }]) == ""
+    // 最后一条 assistant 非空 → 取它；其后 tool 帧跳过
+    let msgs = [
+        gateway.ChatMessage { role: "user", content: "问一" },
+        gateway.ChatMessage { role: "assistant", content: "答一", tool_calls_json: "[{}]" },
+        gateway.ChatMessage { role: "tool", content: "工具结果", tool_call_id: "c1" },
+        gateway.ChatMessage { role: "assistant", content: "答二" },
+    ]
+    assert last_assistant_reply(msgs) == "答二"
+    // 末尾 assistant 空内容（只剩 tool_calls）→ 回退上一条非空 assistant
+    let msgs2 = [
+        gateway.ChatMessage { role: "assistant", content: "答一" },
+        gateway.ChatMessage { role: "assistant", content: "", tool_calls_json: "[{}]" },
+    ]
+    assert last_assistant_reply(msgs2) == "答一"
+}
+
+test "vt t169 copy: --resume startup seeds last_reply so /copy works" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, tls.Unaudited, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+    provide { std.sys.Stdio.Capture, std.sim.SimDisk(), std.sys.SimFs, std.sim.SimEnvStore(), std.sim.SimSysEnv, std.sys.Process.Test } {
+        std.sys.Stdio.Capture.set_tty(true)
+        std.sim.Env.set_var("HOME", "/home")
+        std.sim.Env.set_var("COLORFGBG", "15;0")
+        std.sim.Env.set_var("TMPDIR", "/tmp")
+        std.sys.Fs.make_dir_all("/tmp")?
+        std.sys.Fs.make_dir_all("/home/.blood-code")?
+        std.sys.write_text("/home/.blood-code/settings.json",
+            "{\"provider\":\"magpie\",\"providers\":{\"magpie\":{\"base_url\":\"http://127.0.0.1:1/v1\"}},\"models\":{\"magpie\":\"fake-model\"}}")?
+        let dir = "/home/.blood-code/sessions/v2/t169-start"
+        std.sys.Fs.make_dir_all(dir)?
+        let log = session.Log.create(dir, "t169-start", "/home")?
+        log.append_user(1, "旧问")?
+        log.append_assistant(1, "启动恢复答复")?
+        std.sys.Stdio.Capture.feed_text("/copy\n/quit\n")
+        let code = vt_session("t169-start")?
+        assert code == 0
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        assert out.contains("Copied to /tmp/blood-code-copy-t169-start.md (clipboard copy failed)")
+        assert std.sys.Fs.read_text("/tmp/blood-code-copy-t169-start.md")? == "启动恢复答复"
+    }
+    }
+}
+
+test "vt t169 copy: /copy after /resume copies the resumed session's last reply" {
+    provide { std.sys.Host, http.DnsLookup, http.tls.Live, tls.Unaudited, lua.LuaC, std.Unsafe, std.mem.Arena, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } {
+        provide { std.sys.Stdio.Capture, std.sys.Process.Test } {
+            let td = std.r#test.TempDir.with_prefix("t169c")?
+            defer td.close()?
+            let home = td.join("home")?
+            let tmpdir = td.join("tmp")?
+            std.sys.Fs.make_dir_all(tmpdir)?
+            let _old_dir = t49_make_session(home.clone(), "t169-old", "/work/dir", "旧问题", "旧答复原文")?
+            let cur_dir = t49_make_session(home.clone(), "t169-cur", "/work/dir", "当前问题", "当前答复")?
+            let cur_log = session.Log.open_existing(cur_dir)?
+            let settings = config.Settings { provider: "magpie", base_url: "http://127.0.0.1:1/v1", model: "fake-model" }
+            let t = Turn { msg: "", settings: settings, home: home.clone(), id: "t169-cur", dir: cur_dir, log: cur_log }
+            let messages = slash_messages()
+            let ctx = VtContext { last_reply: "旧回复" }
+            provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("PWD", "/work/dir"), ("HOME", home.clone()), ("TMPDIR", tmpdir.clone())])?) } {
+                let out = dispatch_slash(slash_req("/resume 1"), mut t, mut messages, 128_000, mut ctx)?
+                assert slash_text(out).contains("resumed t169-old")
+                assert ctx.last_reply == "旧答复原文"
+                let out2 = dispatch_slash(slash_req("/copy"), mut t, mut messages, 128_000, mut ctx)?
+                let path = "${tmpdir}/blood-code-copy-t169-old.md"
+                assert slash_text(out2) == "Copied to ${path} (clipboard copy failed)\n"
+                assert std.sys.Fs.read_text(path)? == "旧答复原文"
+            }
+        }
+    }
+}
+
 // ---- T-41: Up/Down 输入历史接线（红阶段先行）----
 // raw_edit_loop 提交入库；Up/Down 经 Editor.feed_bytes 的同一解码路径。
 // cooked 无按键事件（终端自带行编辑），历史浏览仅 raw 生效（契约声明）。
@@ -3032,9 +3108,9 @@ test "vt t49 slash: /resume <n> switches in-process; old log untouched, new log 
                 assert messages[0].role == "system" && messages[0].content == "sys"
                 assert messages[1].role == "user" && messages[1].content == "旧问题甲"
                 assert messages[2].role == "assistant" && messages[2].content == "旧答复甲"
-                // 会话级状态重置（status 报告器不清）
+                // 会话级状态重置（status 报告器不清）；last_reply 取恢复出的最后一条 assistant
                 assert ctx.last_prompt_tokens == 0
-                assert ctx.last_reply == ""
+                assert ctx.last_reply == "旧答复甲"
                 assert ctx.title == ""
                 assert ctx.pending_images.len() == 0
                 // 旧会话（切换目标）日志只读不动；原当前会话日志也不动

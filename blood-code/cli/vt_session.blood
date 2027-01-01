@@ -743,7 +743,8 @@ fn vt_run(mut t: Turn, mut messages: Vec<gateway.ChatMessage>, budget: u64, them
     // T-38: 显示口径上下文贯穿整个交互会话（slash 与回合共享）。
     // T-47 fix: 唯一真实运行入口，允许改当前 rex tab 标签。
     // T-64: resume 按历史可见 user 数初始化编号（prefill 1..k，实时续 k+1）
-    let ctx = VtContext { rex_tab: true, theme: theme.clone(), theme_explicit: theme_explicit, theme_name: theme_name.clone(), user_count: vt.count_user_msgs(hist_of(t.history.view_of()).view_of()), title: t.title.clone() }
+    // T-169: --resume/--continue 启动同样把历史最后一条 assistant 回复交给 /copy
+    let ctx = VtContext { rex_tab: true, theme: theme.clone(), theme_explicit: theme_explicit, theme_name: theme_name.clone(), user_count: vt.count_user_msgs(hist_of(t.history.view_of()).view_of()), title: t.title.clone(), last_reply: last_assistant_reply(t.history.view_of()) }
     // T-65: resume restores the persisted title (and rex tab label) once.
     if !ctx.title.is_empty() { set_session_title(ctx.title.clone(), mut ctx) }
     if input_mode(entered) == "raw" {
